@@ -139,9 +139,9 @@ def retry_job(job_id):
     e = db.one('SELECT size,mtime FROM episodes WHERE path=?', (j['path'],))
     if not e:
         return False
-    db.run("UPDATE episodes SET bad=0,issues=? WHERE path=?", (json.dumps(
-        [i for i in json.loads(db.one('SELECT issues FROM episodes WHERE path=?', (j['path'],))['issues'])
-         if i.get('src') not in ('encode', 'skip')]), j['path']))
+    keep = [i for i in json.loads(db.one('SELECT issues FROM episodes WHERE path=?', (j['path'],))['issues'])
+            if i.get('src') not in ('encode', 'skip')]
+    db.run("UPDATE episodes SET bad=?,issues=? WHERE path=?", (1 if library.is_bad(keep) else 0, json.dumps(keep), j['path']))
     try:
         db.run('INSERT INTO jobs(path,series,batch,status,created,src_size,src_mtime) VALUES(?,?,?,?,?,?,?)',
                (j['path'], j['series'], _batch_for(j['series']), 'queued', time.time(), e['size'], e['mtime']))

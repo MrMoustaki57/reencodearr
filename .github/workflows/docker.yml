@@ -1,4 +1,4 @@
-# Construit et publie les images sur GitHub Container Registry (ghcr.io).
+# Lance les tests, puis construit et publie les images sur GitHub Container Registry (ghcr.io).
 #   - push sur main : tags <version> (app/config.py ou agent/docker/VERSION), latest et sha-<commit>
 #   - tag Git v1.7.0 (hub) ou agent-v1.0.2 (agent) : tag <version> de l'image concernee
 #   - lancement manuel (onglet Actions -> Images Docker -> Run workflow) : construit et publie les deux images,
@@ -27,8 +27,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Dependances (ffmpeg pour les tests d'encodage en mode CPU)
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+          pip install -r requirements.txt
+      - name: Tests unitaires
+        run: |
+          for t in tests/test_*.py; do
+            echo "::group::$t"; python "$t"; echo "::endgroup::"
+          done
+      - name: Test de bout en bout (hub + deux agents CPU)
+        timeout-minutes: 15
+        run: python tests/e2e.py
+
   build:
     name: ${{ matrix.image }}
+    needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: read

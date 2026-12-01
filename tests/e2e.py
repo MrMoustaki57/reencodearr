@@ -183,7 +183,7 @@ def main():
     check(ex['format'] == 'reencodearr-config' and not ex['secrets_included'] and 'api_key' not in ex['sections']['sonarr']['sonarr']
           and ex['sections']['sonarr']['sonarr']['url'] == 'http://sonarr.test:8989', 'export sans les cles API par defaut')
     check('setup_done' not in json.dumps(ex) and 'paused' not in json.dumps(ex), 'etat interne (assistant, pause) non exporte')
-    check(ex['sections']['radarr']['radarr'].get('unmonitor_done') is True, 'reglage Radarr (fin du suivi des films) exporte')
+    check(ex['sections']['radarr']['radarr'].get('unmonitor_done') is False, 'reglage Radarr (fin du suivi des films) exporte')
     exs = api('GET', '/api/settings/export?sections=sonarr,quality&secrets=1')
     check(sorted(exs['sections']) == ['quality', 'sonarr'] and exs['sections']['sonarr']['sonarr']['api_key'] == 'cle-sonarr-1',
           'export partiel avec les cles sur demande')

@@ -160,7 +160,7 @@ def _clean_info(info):
     for k, n in (('platform', 80), ('version', 20), ('ffmpeg', 260), ('nvenc_error', 200)):
         if info.get(k) is not None:
             out[k] = str(info[k])[:n]
-    for k in ('nvenc', 'self_update'):
+    for k in ('nvenc', 'qsv', 'self_update'):
         if isinstance(info.get(k), bool):
             out[k] = info[k]
     return out
@@ -643,6 +643,11 @@ def _clean_settings(b):
         for k, hi in (('cq', 51), ('lookahead', 64), ('bframes', 4), ('cpu_crf', 51), ('maxrate_pct', 300)):
             if k in q:
                 q[k] = max(0, min(hi, q[k]))
+        if 'qsv_quality' in q:
+            q['qsv_quality'] = max(1, min(51, q['qsv_quality']))
+        if 'qsv_preset' in q and q['qsv_preset'] not in ('veryfast', 'faster', 'fast', 'medium', 'slow', 'slower',
+                                                         'veryslow'):
+            q['qsv_preset'] = 'slow'
         if 'preset' in q and q['preset'] not in ('p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'):
             q['preset'] = 'p6'
         if 'tune' in q and q['tune'] not in ('hq', 'll', 'ull', 'lossless'):
@@ -801,6 +806,7 @@ def _host_view(h, hub_url):
             'platform': info.get('platform'), 'agent_version': info.get('version'),
             'update': agents.view(h, info, hub_url),
             'ffmpeg': info.get('ffmpeg'), 'nvenc': info.get('nvenc'), 'nvenc_error': info.get('nvenc_error'),
+            'qsv': bool(info.get('qsv')),
             'reusable_key': bool(db.one('SELECT 1 FROM enroll_codes WHERE host_id=?', (h['id'],))),
             'running': [{'gpu': r['gpu'], 'series': library.display(r['series']), 'file': r['path'].rsplit('/', 1)[-1],
                          'progress': r['progress'], 'phase': r['phase']} for r in running]}
@@ -892,13 +898,19 @@ command -v curl >/dev/null || { echo "curl est requis."; exit 1; }
 mkdir -p "$DIR"
 curl -fsSL "$HUB/agent/agent.py" -o "$DIR/agent.py"
 FF="$(command -v ffmpeg || true)"
-if [ -z "$FF" ] || ! "$FF" -hide_banner -encoders 2>/dev/null | grep -q hevc_nvenc; then
-  echo "ffmpeg avec NVENC absent : telechargement d'une version statique..."
+ENC="$([ -n "$FF" ] && "$FF" -hide_banner -encoders 2>/dev/null || true)"
+if ! grep -q hevc_nvenc <<<"$ENC" || ! grep -q hevc_qsv <<<"$ENC"; then
+  echo "ffmpeg avec NVENC et Quick Sync absent : telechargement d'une version statique..."
   command -v xz >/dev/null || { echo "xz-utils est requis (apt install xz-utils)."; exit 1; }
   curl -fsSL "$FFMPEG_URL" -o "$DIR/ffmpeg.tar.xz"
   tar -xJf "$DIR/ffmpeg.tar.xz" -C "$DIR" --strip-components=2 --wildcards '*/bin/ffmpeg' '*/bin/ffprobe'
   rm -f "$DIR/ffmpeg.tar.xz"
   FF="$DIR/ffmpeg"
+fi
+# GPU Intel (Quick Sync) : ffmpeg a besoin du pilote VA-API Intel et du runtime oneVPL du systeme
+if grep -qs 0x8086 /sys/class/drm/card*/device/vendor && ! grep -q libmfx-gen <<<"$(ldconfig -p 2>/dev/null || true)"; then
+  echo "GPU Intel detecte : pour l'utiliser (Quick Sync), installez ses bibliotheques puis relancez l'agent :"
+  echo "  sudo apt install intel-media-va-driver libmfx-gen1.2   (Debian / Ubuntu)"
 fi
 python3 "$DIR/agent.py" register --hub "$HUB" --code "$CODE" --name "$(hostname)" --ffmpeg "$FF" --dir "$DIR"
 cat > /etc/systemd/system/reencodearr-agent.service <<UNIT
@@ -963,10 +975,11 @@ function Install-Agent {
   $script:Ff = Join-Path $Dir 'ffmpeg\ffmpeg.exe'
   if (-not (Test-Path $script:Ff)) {
     $sys = Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
-    if ($sys -and ((Invoke-Native $sys.Source @('-hide_banner', '-encoders')) -match 'hevc_nvenc')) {
+    $encoders = if ($sys) { Invoke-Native $sys.Source @('-hide_banner', '-encoders') } else { @() }
+    if (($encoders -match 'hevc_nvenc') -and ($encoders -match 'hevc_qsv')) {
       $script:Ff = $sys.Source
     } else {
-      Write-Host 'Telechargement de ffmpeg avec NVENC...'
+      Write-Host 'Telechargement de ffmpeg avec NVENC et Quick Sync...'
       $zip = Join-Path $Dir 'ffmpeg.zip'; $tmp = Join-Path $Dir 'ffmpeg-tmp'
       Invoke-WebRequest -UseBasicParsing -Uri $FfmpegUrl -OutFile $zip
       if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
@@ -977,7 +990,7 @@ function Install-Agent {
     }
   }
   if (-not (Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue)) {
-    Write-Host 'Attention : nvidia-smi introuvable. Sans pilote NVIDIA, seul le CPU (lent) pourra encoder.' -ForegroundColor Yellow
+    Write-Host 'nvidia-smi introuvable : pas de GPU NVIDIA. Un GPU Intel (Quick Sync) sera utilise s il est present, sinon seul le CPU (lent).' -ForegroundColor Yellow
   }
 }
 

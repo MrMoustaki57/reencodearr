@@ -1,4 +1,5 @@
-# Agent Reencodearr en Docker, sur une machine Linux avec un GPU NVIDIA et le NVIDIA Container Toolkit.
+# Agent Reencodearr en Docker, sur une machine Linux avec un GPU NVIDIA (NVIDIA Container Toolkit) et/ou un GPU Intel
+# (Quick Sync : decommentez « devices » ci-dessous ; sans GPU NVIDIA, retirez aussi le bloc « deploy »).
 # 1. Dans l'interface du hub : Hosts -> Ajouter un host -> Linux. Copiez le code qui suit /enroll/ dans la commande.
 # 2. Remplissez HUB_URL et ENROLL_CODE ci-dessous, puis : docker compose -f docker-compose.agent.yml up -d
 # Le code ne sert qu'au premier démarrage ; le jeton de l'agent est ensuite gardé dans le volume /data.
@@ -16,6 +17,8 @@ services:
       NVIDIA_DRIVER_CAPABILITIES: "compute,video,utility"
     volumes:
       - ./agent-data:/data                     # jeton de l'agent et fichiers en cours d'encodage
+    # devices:
+    #   - /dev/dri:/dev/dri                    # GPU Intel (Quick Sync)
     deploy:
       resources:
         reservations:

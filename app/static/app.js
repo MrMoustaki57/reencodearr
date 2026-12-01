@@ -491,9 +491,9 @@ async function loadHosts() {
   $('#hostList').innerHTML = d.hosts.length ? d.hosts.map(hs => `<div class="host" data-id="${esc(hs.id)}">
     <h3 class="host-head"><span class="dot ${hs.online ? 'on' : ''}" title="${hs.online ? 'en ligne' : 'hors ligne'}"></span>${esc(hs.name)}<span class="grow"></span>
       <label class="sort small-row"><input type="checkbox" data-enabled ${hs.enabled ? 'checked' : ''}> actif</label></h3>
-    <div class="muted">${hs.online ? 'en ligne' : 'hors ligne'} · ${esc(hs.platform || '')} · agent ${esc(hs.agent_version || '?')} ${hs.reusable_key ? ' · machine non persistante' : ''} · NVENC ${hs.nvenc ? 'oui' : '<span class="warn-txt">ne fonctionne pas</span>'}</div>${!hs.nvenc && hs.nvenc_error ? `<div class="ep-issue">⚠ ${esc(hs.nvenc_error)} — les GPU de ce host ne reçoivent aucun épisode.</div>` : ''}
+    <div class="muted">${hs.online ? 'en ligne' : 'hors ligne'} · ${esc(hs.platform || '')} · agent ${esc(hs.agent_version || '?')} ${hs.reusable_key ? ' · machine non persistante' : ''} ${hs.nvenc !== null || !hs.qsv ? ` · NVENC ${hs.nvenc ? 'oui' : '<span class="warn-txt">ne fonctionne pas</span>'}` : ''}${hs.qsv ? ' · Quick Sync oui' : ''}</div>${hs.nvenc === false && hs.nvenc_error ? `<div class="ep-issue">⚠ ${esc(hs.nvenc_error)} — les GPU NVIDIA de ce host ne reçoivent aucun épisode.</div>` : ''}
     ${hs.gpus.map(g => `<label class="gpu"><input type="checkbox" data-gpu="${esc(g.id)}" ${hs.gpus_enabled.includes(String(g.id)) ? 'checked' : ''}>
-      <span><b>${g.id === 'cpu' ? 'CPU' : 'GPU ' + esc(g.id)}</b> ${esc(g.name)}${g.mem_total ? `<small>${esc(g.mem_used)}/${esc(g.mem_total)} Mo de VRAM utilisés</small>` : '<small>encodage logiciel : lent, à éviter sauf besoin</small>'}
+      <span><b>${g.id === 'cpu' ? 'CPU' : g.id === 'qsv' ? 'GPU Intel' : 'GPU ' + esc(g.id)}</b> ${esc(g.name)}${g.mem_total ? `<small>${esc(g.mem_used)}/${esc(g.mem_total)} Mo de VRAM utilisés</small>` : g.id === 'qsv' ? '<small>encodage matériel Intel (HEVC hevc_qsv)</small>' : '<small>encodage logiciel : lent, à éviter sauf besoin</small>'}
       ${hs.running.filter(r => String(r.gpu) === String(g.id)).map(r => `<small>▶ ${esc(r.series)} — ${esc(r.file)} (${Math.round(r.progress)} %, ${esc(PHASE[r.phase] || r.phase)})</small>`).join('')}</span></label>`).join('')}
     ${hostUpdate(hs)}
     <div class="host-acts"><button class="btn small danger" data-del>Retirer ce host</button>${hs.update.outdated && !hs.update.updating ? `<button class="btn small" data-upd ${hs.online ? '' : 'disabled title="host hors ligne"'}>Mettre à jour l'agent (${esc(hs.agent_version)} → ${esc(hs.update.latest)})</button>` : ''}</div></div>`).join('') : '<div class="empty">Aucun host. Cliquez sur « Ajouter un host ».</div>';
@@ -630,6 +630,8 @@ async function loadSettings() {
     <label>Lookahead (images) <input id="q_look" type="number" min="0" max="64" value="${q.lookahead}"></label>
     <label>Images B <input id="q_bf" type="number" min="0" max="4" value="${q.bframes}"></label>
     <label>Plafond de débit (% du débit de la source, 0 = aucun) <input id="q_cap" type="number" min="0" max="300" value="${q.maxrate_pct}"></label>
+    <label>Qualité Quick Sync (GPU Intel, plus bas = meilleure qualité) <input id="q_qsv" type="number" min="1" max="51" value="${q.qsv_quality}"></label>
+    <label>Preset Quick Sync <select id="q_qsv_preset">${['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'].map(p => opt(p, q.qsv_preset)).join('')}</select></label>
     <label>CRF si encodage logiciel (CPU) <input id="q_crf" type="number" min="0" max="51" value="${q.cpu_crf}"></label>
     <label>Preset x265 si encodage logiciel (CPU) <select id="q_cpu_preset">${['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'].map(p => opt(p, q.cpu_preset)).join('')}</select></label>
     <p class="hint">Audio, sous-titres, chapitres et pièces jointes sont toujours copiés tels quels. Mesure sur des sources WEB : CQ 28 ≈ −55 %, Blu-ray ≈ −40 %.</p></div>
@@ -693,7 +695,7 @@ $('#settingsForm').onclick = async e => {
     if (e.target.dataset.preset) $('#q_cq').value = e.target.dataset.preset;
     if (id === 'saveAll') {
       await api('PUT', '/api/settings', {
-        quality: { cq: +$('#q_cq').value, preset: $('#q_preset').value, tune: $('#q_tune').value, lookahead: +$('#q_look').value, bframes: +$('#q_bf').value, cpu_crf: +$('#q_crf').value, cpu_preset: $('#q_cpu_preset').value, maxrate_pct: +$('#q_cap').value },
+        quality: { cq: +$('#q_cq').value, preset: $('#q_preset').value, tune: $('#q_tune').value, lookahead: +$('#q_look').value, bframes: +$('#q_bf').value, cpu_crf: +$('#q_crf').value, cpu_preset: $('#q_cpu_preset').value, maxrate_pct: +$('#q_cap').value, qsv_quality: +$('#q_qsv').value, qsv_preset: $('#q_qsv_preset').value },
         replace_mode: $('#replace_mode').value, bad_delete_mode: $('#bad_mode').value,
         rename: { enabled: $('#rn_en').checked, strip_tag: $('#rn_tag').checked, pad3: $('#rn_pad').checked },
         tolerance_s: +$('#tol').value, min_gain_pct: +$('#gain').value, max_attempts: +$('#att').value,

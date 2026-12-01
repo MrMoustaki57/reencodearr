@@ -1,7 +1,7 @@
 # Reencodearr
 
 Reencodearr réencode votre bibliothèque de séries et de films en HEVC (H.265) pour gagner de la place, en répartissant
-le travail sur les GPU NVIDIA de une ou plusieurs machines. Il s'intègre à Sonarr et Radarr.
+le travail sur les GPU NVIDIA ou Intel de une ou plusieurs machines. Il s'intègre à Sonarr et Radarr.
 
 ## Lancer le hub (Docker)
 
@@ -33,7 +33,7 @@ Pour un agent en Docker (machine Linux avec le NVIDIA Container Toolkit), utilis
 
 1. Le **hub** analyse vos dossiers et affiche chaque série et chaque film avec son poids et son codec.
 2. Vous sélectionnez ce qu'il faut encoder ; les fichiers partent dans une file d'attente.
-3. Chaque **agent** prend un fichier, l'encode sur son GPU (NVENC), vérifie le résultat et le renvoie au hub.
+3. Chaque **agent** prend un fichier, l'encode sur son GPU (NVENC ou Intel Quick Sync), vérifie le résultat et le renvoie au hub.
 4. Le hub contrôle le fichier (durée, pistes, langues, gain), remplace l'original, puis peut prévenir Sonarr ou Radarr.
 
 Audio, sous-titres et chapitres sont copiés tels quels (sauf les sous-titres dont le codec est inconnu de FFmpeg, qu'il ne sait pas écrire, et les jaquettes intégrées). L'onglet **Statistiques** montre l'espace gagné.
@@ -42,8 +42,9 @@ Plus de détails : [guide complet](docs/GUIDE.md).
 ## Prérequis
 
 - **Docker** sur la machine du hub, avec accès en écriture aux dossiers des séries et des films.
-- **Au moins une carte NVIDIA** (pilote installé) sur une machine agent, Linux ou Windows. Sans GPU, l'encodage
-  logiciel (CPU) est possible mais très lent.
+- **Au moins un GPU** sur une machine agent, Linux ou Windows : une carte NVIDIA (pilote installé) ou un GPU Intel
+  intégré/Arc de 7e génération ou plus (Quick Sync, idéal pour des portables de bureau ; sous Linux, paquets
+  `intel-media-va-driver` et `libmfx-gen1.2`). Sans GPU, l'encodage logiciel (CPU) est possible mais très lent.
 - **Sonarr et/ou Radarr** (facultatifs) : leur URL et leur **clé API** (Settings → General → Security) servent aux
   affiches et à relancer la recherche des fichiers défectueux.
 - **Clé API TMDB** (facultative, gratuite sur themoviedb.org) ou **OMDb** : affiches des séries et films absents de

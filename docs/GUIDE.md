@@ -88,7 +88,14 @@ pas le faire seuls : le hub les arrête, et en conteneur Docker les relance avec
 service systemd, un tel agent repart dans son ancienne version : l'onglet affiche alors la commande à lancer une fois
 sur la machine, les mises à jour suivantes passent par le bouton.
 
-Fonctionnement d'un encodage : l'agent télécharge la source, encode (NVENC, avec repli en décodage logiciel si le
+**GPU Intel (Quick Sync, agent 1.6.0 et plus)** : un GPU Intel intégré ou Arc apparaît dans l'onglet Hosts comme
+« GPU Intel ». Il est coché d'office sur un nouveau host, à cocher à la main sur un host existant. Sous Windows, le
+pilote graphique Intel suffit ; sous Linux, installez `intel-media-va-driver` et `libmfx-gen1.2`, et en Docker passez
+`/dev/dri` au conteneur (voir `docker-compose.agent.yml`). La qualité se règle à part (Paramètres → Qualité Quick Sync,
+25 par défaut, même échelle que le CQ de NVENC). Un portable encode nettement moins vite qu'une carte NVIDIA de bureau :
+branchez-le en Ethernet, le transfert des fichiers devient sinon plus long que l'encodage.
+
+Fonctionnement d'un encodage : l'agent télécharge la source, encode (NVENC ou Quick Sync, avec repli en décodage logiciel si le
 décodage GPU échoue), décode le résultat pour vérifier, l'envoie au hub. Le hub contrôle (durée, pistes, langues,
 codec, gain), copie sous un nom caché `.xxx.part`, renomme, puis traite l'original (suppression ou quarantaine).
 Si un agent disparaît, son bail expire et l'épisode repart en file.

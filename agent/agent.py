@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Agent Reencodearr : tourne sur une machine Linux ou Windows avec GPU NVIDIA.
+"""Agent Reencodearr : tourne sur une machine Linux ou Windows avec GPU NVIDIA (NVENC) ou Intel (Quick Sync).
 
 Aucune dependance hors bibliotheque standard. L'agent se connecte au hub (il n'ouvre aucun port) :
   - il envoie regulierement l'etat de ses GPU ;
   - un worker par GPU coche dans le hub demande un episode ; le hub en attribue un seul a un seul agent ;
-  - il telecharge la source, encode en HEVC (NVENC), controle le resultat, le renvoie au hub.
+  - il telecharge la source, encode en HEVC (NVENC, Quick Sync ou CPU), controle le resultat, le renvoie au hub.
+
+Identifiants des GPU (slots) : l'index nvidia-smi ('0', '1'...) pour NVIDIA, 'qsv' pour le GPU Intel integre ou
+Arc (Quick Sync), 'cpu' pour l'encodage logiciel.
 
 Usage :
   agent.py register --hub URL --code CODE --name NOM --ffmpeg CHEMIN --dir DOSSIER
@@ -28,7 +31,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.5.4'
+VERSION = '1.6.0'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -58,6 +61,10 @@ def call(method, path, body=None, timeout=30, job=None):
     return json.loads(raw) if raw else {}
 
 
+QSV = 'qsv'          # identifiant du slot Intel Quick Sync
+_HAS_NVIDIA = {'v': None}
+
+
 def gpu_info():
     gpus = []
     try:
@@ -68,6 +75,9 @@ def gpu_info():
             gpus.append({'id': i, 'name': name, 'mem_total': int(tot), 'mem_used': int(used)})
     except Exception:
         pass
+    _HAS_NVIDIA['v'] = bool(gpus)
+    if qsv_status()[0]:
+        gpus.append({'id': QSV, 'name': 'Intel Quick Sync', 'mem_total': 0, 'mem_used': 0})
     gpus.append({'id': 'cpu', 'name': 'Processeur (libx265, lent)', 'mem_total': 0, 'mem_used': 0})
     return gpus
 
@@ -81,18 +91,19 @@ def ffmpeg_has(encoder):
         return False
 
 
-_NV = {'t': 0.0, 'ok': None, 'err': ''}
+_TESTS = {}             # encodeur -> {'t', 'ok', 'err'}
 
 
-def nvenc_status():
-    """(ok, message) : encode vraiment une image avec hevc_nvenc. Resultat garde 10 minutes."""
-    if _NV['ok'] is not None and time.time() - _NV['t'] < 600:
-        return _NV['ok'], _NV['err']
+def encoder_status(encoder):
+    """(ok, message) : encode vraiment une image avec cet encodeur materiel. Resultat garde 10 minutes."""
+    st = _TESTS.get(encoder)
+    if st and time.time() - st['t'] < 600:
+        return st['ok'], st['err']
     ok, err = False, ''
-    if ffmpeg_has('hevc_nvenc'):
+    if ffmpeg_has(encoder):
         try:
             p = subprocess.run([CFG['ffmpeg'], '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'color=c=black:s=256x256',
-                                '-frames:v', '1', '-c:v', 'hevc_nvenc', '-f', 'null', '-'],
+                                '-frames:v', '1', '-c:v', encoder, '-f', 'null', '-'],
                                capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
             ok = p.returncode == 0
             err = '' if ok else (p.stderr.strip().splitlines() or ['echec'])[-1:][0][:200]
@@ -102,15 +113,39 @@ def nvenc_status():
         except Exception as e:
             err = str(e)[:200]
     else:
-        err = 'ffmpeg sans encodeur hevc_nvenc'
-    _NV.update(t=time.time(), ok=ok, err=err)
+        err = 'ffmpeg sans encodeur %s' % encoder
+    _TESTS[encoder] = {'t': time.time(), 'ok': ok, 'err': err}
     return ok, err
 
 
+def nvenc_status():
+    return encoder_status('hevc_nvenc')
+
+
+def qsv_status():
+    """GPU Intel (Quick Sync) : pilote Intel sous Windows ; sous Linux, /dev/dri et les paquets
+    intel-media-va-driver et libmfx-gen1.2 (ou libvpl2)."""
+    return encoder_status('hevc_qsv')
+
+
+def slot_ok(gpu):
+    """Le slot peut-il encoder en ce moment ?"""
+    if gpu == 'cpu':
+        return True
+    if gpu == QSV:
+        return qsv_status()[0]
+    return nvenc_status()[0]
+
+
 def host_info():
-    ok, err = nvenc_status()
-    return {'gpus': gpu_info(), 'platform': '%s %s' % (platform.system(), platform.release()),
-            'version': VERSION, 'ffmpeg': CFG['ffmpeg'], 'nvenc': ok, 'nvenc_error': err, 'self_update': True}
+    gpus = gpu_info()
+    info = {'gpus': gpus, 'platform': '%s %s' % (platform.system(), platform.release()),
+            'version': VERSION, 'ffmpeg': CFG['ffmpeg'], 'self_update': True, 'qsv': qsv_status()[0]}
+    if _HAS_NVIDIA['v'] or not info['qsv']:
+        # pas de NVIDIA mais Quick Sync qui marche : rien a signaler cote NVENC
+        ok, err = nvenc_status()
+        info.update(nvenc=ok, nvenc_error=err)
+    return info
 
 
 # ------------------------------------------------------------------ encodage d'un episode
@@ -207,6 +242,13 @@ def build_cmd(job, gpu, src, out, hwdecode):
     cmd = [CFG['ffmpeg'], '-y', '-hide_banner', '-loglevel', 'error', '-nostdin', '-progress', 'pipe:1', '-nostats']
     if gpu == 'cpu':
         enc = ['-c:v:0', 'libx265', '-preset', q['cpu_preset'], '-crf', str(q['cpu_crf']), '-x265-params', 'log-level=error']
+    elif gpu == QSV:
+        if hwdecode:
+            cmd += ['-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv']
+        # qualite constante (ICQ) : -global_quality joue le role du CQ de NVENC. Pas de plafond de debit : le controle
+        # du hub ignore deja un resultat qui ne fait pas gagner assez de place.
+        enc = ['-c:v:0', 'hevc_qsv', '-preset', str(q.get('qsv_preset') or 'slow'),
+               '-global_quality', str(q.get('qsv_quality') or 25)]
     else:
         if hwdecode:
             cmd += ['-hwaccel', 'cuda', '-hwaccel_device', gpu, '-hwaccel_output_format', 'cuda']
@@ -287,7 +329,9 @@ def short_error(text, keep=260):
 def check_decode(out, gpu):
     """Decodage video complet du resultat. L'audio est copie tel quel : on ne le decode pas."""
     cmd = [CFG['ffmpeg'], '-v', 'error', '-nostdin']
-    if gpu != 'cpu':
+    if gpu == QSV:
+        cmd += ['-hwaccel', 'qsv']
+    elif gpu != 'cpu':
         cmd += ['-hwaccel', 'cuda', '-hwaccel_device', gpu]
     cmd += LOCAL_ONLY + ['-i', out, '-map', '0:v:0', '-f', 'null', '-']
     p = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace')
@@ -475,7 +519,7 @@ def heartbeat_loop():
 def worker_loop(gpu):
     while not STOP.is_set():
         if STATE['enabled'] and not STATE['paused'] and not STATE['updating'] and gpu in STATE['gpus'] \
-                and (gpu == 'cpu' or nvenc_status()[0]):
+                and slot_ok(gpu):
             with BUSY_LOCK:
                 BUSY.add(gpu)
             try:

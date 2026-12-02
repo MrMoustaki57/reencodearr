@@ -122,6 +122,26 @@ def nvenc_status():
     return encoder_status('hevc_nvenc')
 
 
+_BFRAMES = {}
+
+
+def nvenc_bframes_ok(gpu):
+    """Les GPU NVIDIA Pascal (GTX 10xx) et plus anciens n'ont pas de B-frames en HEVC : NVENC refuse alors
+    l'encodage (« No capable devices found »). On teste une image une fois par GPU et on s'en passe si besoin."""
+    if gpu not in _BFRAMES:
+        try:
+            p = subprocess.run([CFG['ffmpeg'], '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'color=c=black:s=256x256',
+                                '-frames:v', '1', '-c:v', 'hevc_nvenc', '-gpu', str(gpu), '-bf', '3', '-b_ref_mode', 'middle',
+                                '-f', 'null', '-'], capture_output=True, text=True, encoding='utf-8', errors='replace',
+                               timeout=60)
+            _BFRAMES[gpu] = p.returncode == 0
+        except Exception:
+            _BFRAMES[gpu] = True   # dans le doute, on garde le comportement habituel
+        if not _BFRAMES[gpu]:
+            log('GPU %s : pas de B-frames HEVC (NVIDIA Pascal ou plus ancien), encodage sans B-frames' % gpu)
+    return _BFRAMES[gpu]
+
+
 def qsv_status():
     """GPU Intel (Quick Sync) : pilote Intel sous Windows ; sous Linux, /dev/dri et les paquets
     intel-media-va-driver et libmfx-gen1.2 (ou libvpl2)."""
@@ -254,7 +274,11 @@ def build_cmd(job, gpu, src, out, hwdecode):
             cmd += ['-hwaccel', 'cuda', '-hwaccel_device', gpu, '-hwaccel_output_format', 'cuda']
         enc = ['-c:v:0', 'hevc_nvenc', '-gpu', gpu, '-preset', q['preset'], '-tune', q['tune'], '-rc', 'vbr',
                '-cq', str(q['cq']), '-b:v', '0', '-rc-lookahead', str(q['lookahead']), '-spatial-aq', '1',
-               '-temporal-aq', '1', '-bf', str(q['bframes']), '-b_ref_mode', 'middle']
+               '-temporal-aq', '1']
+        if q['bframes'] and nvenc_bframes_ok(gpu):
+            enc += ['-bf', str(q['bframes']), '-b_ref_mode', 'middle']
+        else:
+            enc += ['-bf', '0']
         # plafond de debit : evite qu'une source deja compacte soit reencodee en un fichier plus gros
         cap = int((job.get('video_kbps') or 0) * (q.get('maxrate_pct') or 0) / 100)
         if cap > 300:

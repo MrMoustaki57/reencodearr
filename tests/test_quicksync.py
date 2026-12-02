@@ -70,9 +70,18 @@ assert cmd[cmd.index('-global_quality') + 1] == '25' and cmd[cmd.index('-preset'
 assert '-maxrate' not in cmd and 'cuda' not in cmd and '-gpu' not in cmd, cmd
 sw = agent.build_cmd({'quality': q}, 'qsv', 'in.mkv', 'out.mkv', False)
 assert '-hwaccel' not in sw and 'hevc_qsv' in sw
+# NVENC : options testees sur la carte (Pascal : ni B-frames ni AQ temporelle en HEVC)
+pascal = {(): True, ('-bf', '3', '-b_ref_mode', 'middle'): False, ('-temporal-aq', '1'): False}
+agent._nvenc_try = lambda gpu, extra: pascal[tuple(extra)]
+old = agent.build_cmd({'quality': q}, '7', 'in.mkv', 'out.mkv', True)
+assert old[old.index('-bf') + 1] == '0' and '-temporal-aq' not in old and '-b_ref_mode' not in old, old
+pascal[()] = False                                  # NVENC indisponible : aucune conclusion, rien n'est garde
+assert agent.nvenc_caps('8') == {'bframes': True, 'temporal_aq': True} and '8' not in agent._NVENC_CAPS
+agent._nvenc_try = lambda gpu, extra: True
 nv = agent.build_cmd({'quality': q}, '0', 'in.mkv', 'out.mkv', True)
+assert nv[nv.index('-bf') + 1] == '3' and '-temporal-aq' in nv, nv
 assert 'hevc_nvenc' in nv and nv[nv.index('-hwaccel') + 1] == 'cuda'
-ok('commande Quick Sync (decodage materiel ou logiciel), NVENC inchange')
+ok('commande Quick Sync (decodage materiel ou logiciel) ; NVENC sans B-frames ni AQ temporelle sur Pascal')
 
 seen = []
 agent.subprocess.run = lambda cmd, **k: seen.append(cmd) or types.SimpleNamespace(returncode=0, stderr='')

@@ -139,6 +139,10 @@ def nvenc_caps(gpu):
     """Les GPU NVIDIA Pascal (GTX 10xx) et plus anciens n'ont en HEVC ni B-frames ni AQ temporelle : NVENC refuse
     alors tout l'encodage (« No capable devices found »). On teste une image une fois par GPU et on s'en passe."""
     if gpu not in _NVENC_CAPS:
+        if not _nvenc_try(gpu, []):
+            # NVENC ne marche pas du tout en ce moment (pilote, sessions occupees...) : on ne peut rien conclure sur
+            # les options, rien n'est garde et le prochain encodage refera le test
+            return {'bframes': True, 'temporal_aq': True}
         caps = {'bframes': _nvenc_try(gpu, ['-bf', '3', '-b_ref_mode', 'middle']),
                 'temporal_aq': _nvenc_try(gpu, ['-temporal-aq', '1'])}
         _NVENC_CAPS[gpu] = caps

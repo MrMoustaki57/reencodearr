@@ -13,6 +13,11 @@ Usage :
   agent.py register --hub URL --code CODE --name NOM --ffmpeg CHEMIN --dir DOSSIER
   agent.py run --dir DOSSIER
 
+Changement d'adresse du hub : le hub donne son adresse publique a chaque heartbeat. Si elle differe de celle que
+l'agent utilise, l'agent verifie que la nouvelle adresse repond et reconnait son jeton, puis l'enregistre dans
+config.json (et dans run.ps1 / boot.ps1 sous Windows). En secours, sur la machine :
+  agent.py set-hub --hub NOUVELLE_URL --dir DOSSIER
+
 Mise a jour (bouton de l'onglet Hosts) : le hub repond {'update': true} au heartbeat ; l'agent ne prend plus de
 job, attend la fin de ceux en cours (le hub interrompt les encodages, qui repartent en file), telecharge
 agent.py depuis le hub, remplace son propre fichier et redemarre. Sous Windows, il s'arrete et la boucle run.ps1
@@ -31,7 +36,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.6.0'
+VERSION = '1.7.0'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -535,11 +540,73 @@ def self_update():
 STATE = {'enabled': False, 'gpus': [], 'paused': False, 'updating': False}
 
 
+HUB_URL = re.compile(r'''https?://[^/\s'"`$<>\\|;&(){}]+(/[^\s'"`$<>\\|;&(){}]*)?''')
+_MIGRATE = {'t': 0.0}
+
+
+def check_hub(url):
+    """None si le hub a cette adresse repond et reconnait le jeton de l'agent, sinon la raison."""
+    req = urllib.request.Request(url + '/api/agent/heartbeat', data=json.dumps({'info': host_info()}).encode(),
+                                 method='POST', headers=headers(**{'Content-Type': 'application/json'}))
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            if 'enabled' not in json.loads(r.read() or b'{}'):
+                return 'reponse inattendue'
+    except urllib.error.HTTPError as e:
+        return 'jeton refuse (base du hub non reprise ?)' if e.code == 401 else 'HTTP %d' % e.code
+    except Exception as e:
+        return str(e)[:150]
+    return None
+
+
+def set_hub(new):
+    """Enregistre la nouvelle adresse du hub : config.json, et sous Windows run.ps1 / boot.ps1 (qui la contiennent)."""
+    old = CFG['hub']
+    path = os.path.join(CFG['dir'], 'config.json')
+    with open(path) as f:
+        conf = json.load(f)
+    conf['hub'] = new
+    tmp = path + '.new'
+    with open(tmp, 'w') as f:
+        json.dump(conf, f)
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, path)
+    for name in ('run.ps1', 'boot.ps1'):
+        p = os.path.join(CFG['dir'], name)
+        if os.path.isfile(p):
+            with open(p, encoding='ascii', errors='replace') as f:
+                text = f.read()
+            if "'" + old in text:
+                with open(p, 'w', encoding='ascii', errors='replace') as f:
+                    f.write(text.replace("'" + old, "'" + new))
+    CFG['hub'] = new
+
+
+def maybe_migrate(url):
+    """Le hub annonce une autre adresse publique : on bascule si elle repond (essai toutes les 10 minutes au plus)."""
+    url = str(url or '').rstrip('/')
+    if not url or url == CFG['hub'] or not HUB_URL.fullmatch(url) or time.time() - _MIGRATE['t'] < 600:
+        return False
+    _MIGRATE['t'] = time.time()
+    why = check_hub(url)
+    if why:
+        log('le hub annonce l adresse %s, injoignable depuis cette machine (%s) : on garde %s' % (url, why, CFG['hub']))
+        return False
+    old = CFG['hub']
+    set_hub(url)
+    log('adresse du hub changee : %s -> %s' % (old, url))
+    return True
+
+
 def heartbeat_loop():
     while not STOP.is_set():
         try:
             r = call('POST', '/api/agent/heartbeat', {'info': host_info()})
             STATE.update(enabled=r.get('enabled', False), gpus=r.get('gpus_enabled', []), paused=r.get('paused', False))
+            maybe_migrate(r.get('hub_url'))
             if r.get('update') and not STATE['updating']:
                 STATE['updating'] = True
                 log('mise a jour demandee par le hub')
@@ -609,6 +676,21 @@ def cmd_register(a):
     print('Enregistre sous le nom %s' % res['name'])
 
 
+def cmd_set_hub(a):
+    """Secours : change l'adresse du hub sur la machine (droits administrateur), sans reinstaller."""
+    CFG.update(json.load(open(os.path.join(a.dir, 'config.json'))))
+    CFG['dir'] = a.dir
+    url = a.hub.rstrip('/')
+    if not HUB_URL.fullmatch(url):
+        sys.exit('adresse invalide : %s' % url)
+    why = None if a.no_check else check_hub(url)
+    if why:
+        sys.exit('%s ne repond pas comme le hub de cet agent : %s (--no-check pour forcer)' % (url, why))
+    old = CFG['hub']
+    set_hub(url)
+    print('Adresse du hub : %s -> %s. Redemarrez l agent pour l appliquer.' % (old, url))
+
+
 def main():
     for stream in (sys.stdout, sys.stderr):     # un nom de fichier accentue ne doit jamais faire echouer un log
         try:
@@ -625,9 +707,13 @@ def main():
     r.add_argument('--dir', default='/opt/reencodearr-agent')
     u = sub.add_parser('run')
     u.add_argument('--dir', default='/opt/reencodearr-agent')
+    h = sub.add_parser('set-hub')
+    h.add_argument('--hub', required=True)
+    h.add_argument('--dir', default='/opt/reencodearr-agent')
+    h.add_argument('--no-check', action='store_true')
     a = ap.parse_args()
     try:
-        cmd_register(a) if a.cmd == 'register' else cmd_run(a)
+        {'register': cmd_register, 'run': cmd_run, 'set-hub': cmd_set_hub}[a.cmd](a)
     except KeyboardInterrupt:
         STOP.set()
 

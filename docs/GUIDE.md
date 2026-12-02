@@ -124,6 +124,38 @@ bibliothèque, comme `/series/.reencodearr-staging` (valeur de `docker-compose.y
 le fichier remplacé, le résultat y est simplement renommé au lieu d'être recopié. Les dossiers cachés sont ignorés par
 le scan de Reencodearr et par Jellyfin.
 
+## Déménager le hub
+
+Le hub annonce son **URL publique** (onglet Réglages) aux agents à chaque heartbeat. Un agent 1.7.0 ou plus récent qui
+joint le hub par une autre adresse vérifie que la nouvelle répond et reconnaît son jeton, puis l'enregistre lui-même :
+`config.json`, et sous Windows `run.ps1` et `boot.ps1` dans `C:\ProgramData\Reencodearr-agent`. Rien à faire sur les
+machines, y compris les PC Windows où l'agent tourne en compte SYSTEM. Si la nouvelle adresse ne répond pas (pare-feu,
+jeton inconnu), l'agent garde l'ancienne, l'écrit dans son journal et réessaie 10 minutes plus tard.
+
+1. Mettez à jour les agents en 1.7.0 ou plus (bouton « Mettre à jour l'agent » de l'onglet Hosts) : les plus anciens
+   ne savent pas changer d'adresse.
+2. Arrêtez l'ancien hub, copiez `/data/hub.db` sur la nouvelle machine (les jetons des agents sont dans la base), et
+   démarrez le nouveau hub. Dans ses Réglages, mettez sa propre adresse en URL publique.
+3. Redémarrez l'ancien hub, mettez-le en pause (il ne distribue plus de travail) et réglez son URL publique sur la
+   nouvelle adresse. Les agents basculent en moins d'une minute.
+4. Quand tous les hosts sont « en ligne » sur le nouveau hub, arrêtez l'ancien pour de bon.
+
+Un agent en conteneur garde la nouvelle adresse dans `/data/config.json` : la variable `HUB_URL` ne sert plus qu'au
+premier démarrage (et en secours si l'adresse enregistrée ne répond pas). Pensez tout de même à la corriger dans le
+fichier compose.
+
+En secours, sur une machine dont l'ancien hub n'existe plus, lancez en administrateur :
+
+```
+# Windows (PowerShell administrateur), puis redémarrez le PC
+& "$env:ProgramData\Reencodearr-agent\python\python.exe" "$env:ProgramData\Reencodearr-agent\agent.py" set-hub --hub http://192.168.1.78:8095 --dir "$env:ProgramData\Reencodearr-agent"
+# Linux, puis redémarrez le service de l'agent
+sudo python3 /opt/reencodearr-agent/agent.py set-hub --hub http://192.168.1.78:8095
+```
+
+`set-hub` vérifie que le hub répond et reconnaît le jeton de la machine (`--no-check` pour forcer). Un agent trop ancien
+pour avoir cette commande se réinstalle simplement avec la commande d'ajout d'un host du nouveau hub.
+
 ## Réglages modifiés hors de l'interface
 
 Les réglages sont gardés en mémoire, mais une modification écrite directement dans `hub.db` par un autre programme (par
@@ -144,6 +176,8 @@ persistante (même host, ancien jeton refusé, encodage remis en file), révocat
 agent en conteneur et un ancien agent en service systemd.
 `python tests/test_pistes.py` (quelques secondes, ffmpeg facultatif) : sous-titres au codec inconnu et jaquettes
 ignorés, pièces jointes conservées, signes de vie pendant un encodage sans progression, annulation.
+`python tests/test_migration_hub.py` (quelques secondes, sans ffmpeg) : changement d'adresse du hub propagé aux
+agents (config.json, run.ps1, boot.ps1), adresse refusée si elle ne répond pas, commande `set-hub`.
 
 ## Images Docker
 

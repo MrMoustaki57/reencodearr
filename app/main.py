@@ -898,9 +898,16 @@ command -v curl >/dev/null || { echo "curl est requis."; exit 1; }
 mkdir -p "$DIR"
 curl -fsSL "$HUB/agent/agent.py" -o "$DIR/agent.py"
 FF="$(command -v ffmpeg || true)"
+# jellyfin-ffmpeg (paquet jellyfin-ffmpeg7) : NVENC et Quick Sync, compatible avec les pilotes NVIDIA anterieurs a 570
+[ -x /usr/lib/jellyfin-ffmpeg/ffmpeg ] && FF=/usr/lib/jellyfin-ffmpeg/ffmpeg
 ENC="$([ -n "$FF" ] && "$FF" -hide_banner -encoders 2>/dev/null || true)"
 if ! grep -q hevc_nvenc <<<"$ENC" || ! grep -q hevc_qsv <<<"$ENC"; then
   echo "ffmpeg avec NVENC et Quick Sync absent : telechargement d'une version statique..."
+  DRV="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -n1 || true)"
+  if [ -n "$DRV" ] && [ "${DRV%%.*}" -lt 570 ] 2>/dev/null; then
+    echo "Attention : pilote NVIDIA $DRV. Ce ffmpeg exige le pilote 570 ou plus : NVENC ne marchera pas."
+    echo "  Mettez le pilote a jour, ou installez jellyfin-ffmpeg7 (depot repo.jellyfin.org) puis relancez cette commande."
+  fi
   command -v xz >/dev/null || { echo "xz-utils est requis (apt install xz-utils)."; exit 1; }
   curl -fsSL "$FFMPEG_URL" -o "$DIR/ffmpeg.tar.xz"
   tar -xJf "$DIR/ffmpeg.tar.xz" -C "$DIR" --strip-components=2 --wildcards '*/bin/ffmpeg' '*/bin/ffprobe'

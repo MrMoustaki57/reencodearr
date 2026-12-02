@@ -31,7 +31,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.6.0'
+VERSION = '1.6.1'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -114,8 +114,31 @@ def encoder_status(encoder):
             err = str(e)[:200]
     else:
         err = 'ffmpeg sans encodeur %s' % encoder
+    if not ok and encoder == 'hevc_nvenc':
+        err = driver_hint(err)
     _TESTS[encoder] = {'t': time.time(), 'ok': ok, 'err': err}
     return ok, err
+
+
+def nvidia_driver():
+    """Version du pilote NVIDIA (« 550.163.01 »), '' si inconnue."""
+    try:
+        out = subprocess.run(['nvidia-smi', '--query-gpu=driver_version', '--format=csv,noheader'], capture_output=True,
+                             text=True, encoding='utf-8', errors='replace', timeout=15).stdout
+        return (out.strip().splitlines() or [''])[0].strip()
+    except Exception:
+        return ''
+
+
+def driver_hint(err):
+    """ffmpeg compile pour un pilote plus recent que celui de la machine (ffmpeg 8.x de BtbN : pilote 570 ou plus) :
+    message clair au lieu de « No capable devices found » ou d'une version d'API."""
+    m = re.search(r'minimum required Nvidia driver for nvenc is ([0-9.]+)', err)
+    if not m:
+        return err
+    have = nvidia_driver()
+    return ('pilote NVIDIA %s trop ancien pour ce ffmpeg (%s ou plus requis) : mettez le pilote a jour ou utilisez '
+            'jellyfin-ffmpeg 7 (image agent -ffmpeg7, voir le guide)' % (have or 'installe', m.group(1)))[:200]
 
 
 def nvenc_status():

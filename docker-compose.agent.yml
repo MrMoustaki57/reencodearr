@@ -5,7 +5,7 @@
 # Le code ne sert qu'au premier démarrage ; le jeton de l'agent est ensuite gardé dans le volume /data.
 services:
   reencodearr-agent:
-    image: ghcr.io/romain350/reencodearr-agent:latest
+    image: ghcr.io/romain350/reencodearr-agent:latest     # pilote NVIDIA < 570 (Debian 13...) : latest-ffmpeg7
     container_name: reencodearr-agent
     restart: unless-stopped
     security_opt:
@@ -19,6 +19,8 @@ services:
       - ./agent-data:/data                     # jeton de l'agent et fichiers en cours d'encodage
     # devices:
     #   - /dev/dri:/dev/dri                    # GPU Intel (Quick Sync)
+    #   - /dev/nvidia-uvm:/dev/nvidia-uvm      # pilote NVIDIA des paquets Debian : voir « Docker et nvidia-uvm » dans
+    #   - /dev/nvidia-uvm-tools:/dev/nvidia-uvm-tools   # docs/GUIDE.md
     deploy:
       resources:
         reservations:

@@ -122,6 +122,37 @@ def nvenc_status():
     return encoder_status('hevc_nvenc')
 
 
+_NVENC_CAPS = {}
+
+
+def _nvenc_try(gpu, extra):
+    try:
+        p = subprocess.run([CFG['ffmpeg'], '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'color=c=black:s=256x256',
+                            '-frames:v', '1', '-c:v', 'hevc_nvenc', '-gpu', str(gpu)] + extra + ['-f', 'null', '-'],
+                           capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+        return p.returncode == 0
+    except Exception:
+        return True   # dans le doute, on garde le comportement habituel
+
+
+def nvenc_caps(gpu):
+    """Les GPU NVIDIA Pascal (GTX 10xx) et plus anciens n'ont en HEVC ni B-frames ni AQ temporelle : NVENC refuse
+    alors tout l'encodage (« No capable devices found »). On teste une image une fois par GPU et on s'en passe."""
+    if gpu not in _NVENC_CAPS:
+        if not _nvenc_try(gpu, []):
+            # NVENC ne marche pas du tout en ce moment (pilote, sessions occupees...) : on ne peut rien conclure sur
+            # les options, rien n'est garde et le prochain encodage refera le test
+            return {'bframes': True, 'temporal_aq': True}
+        caps = {'bframes': _nvenc_try(gpu, ['-bf', '3', '-b_ref_mode', 'middle']),
+                'temporal_aq': _nvenc_try(gpu, ['-temporal-aq', '1'])}
+        _NVENC_CAPS[gpu] = caps
+        missing = [k for k, v in caps.items() if not v]
+        if missing:
+            log('GPU %s : NVENC HEVC sans %s (NVIDIA Pascal ou plus ancien), encodage sans ces options'
+                % (gpu, ', '.join(missing)))
+    return _NVENC_CAPS[gpu]
+
+
 def qsv_status():
     """GPU Intel (Quick Sync) : pilote Intel sous Windows ; sous Linux, /dev/dri et les paquets
     intel-media-va-driver et libmfx-gen1.2 (ou libvpl2)."""
@@ -253,8 +284,14 @@ def build_cmd(job, gpu, src, out, hwdecode):
         if hwdecode:
             cmd += ['-hwaccel', 'cuda', '-hwaccel_device', gpu, '-hwaccel_output_format', 'cuda']
         enc = ['-c:v:0', 'hevc_nvenc', '-gpu', gpu, '-preset', q['preset'], '-tune', q['tune'], '-rc', 'vbr',
-               '-cq', str(q['cq']), '-b:v', '0', '-rc-lookahead', str(q['lookahead']), '-spatial-aq', '1',
-               '-temporal-aq', '1', '-bf', str(q['bframes']), '-b_ref_mode', 'middle']
+               '-cq', str(q['cq']), '-b:v', '0', '-rc-lookahead', str(q['lookahead']), '-spatial-aq', '1']
+        caps = nvenc_caps(gpu)
+        if caps['temporal_aq']:
+            enc += ['-temporal-aq', '1']
+        if q['bframes'] and caps['bframes']:
+            enc += ['-bf', str(q['bframes']), '-b_ref_mode', 'middle']
+        else:
+            enc += ['-bf', '0']
         # plafond de debit : evite qu'une source deja compacte soit reencodee en un fichier plus gros
         cap = int((job.get('video_kbps') or 0) * (q.get('maxrate_pct') or 0) / 100)
         if cap > 300:

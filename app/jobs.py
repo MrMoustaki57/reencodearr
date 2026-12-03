@@ -402,14 +402,26 @@ def finalize(job_id):
     _series_hook(group)
 
 
+def _place(staged, tmp):
+    """Pose le fichier verifie sous son nom cache a cote de l'original. Meme systeme de fichiers (staging dans la
+    bibliotheque) : simple renommage, rien n'est reecrit. Sinon (EXDEV...) : copie, puis controle de la taille."""
+    try:
+        os.replace(staged, tmp)
+        return 'renomme'
+    except OSError:
+        pass
+    shutil.copyfile(staged, tmp)
+    if os.path.getsize(tmp) != os.path.getsize(staged):
+        raise IOError('copie incomplete')
+    return 'copie'
+
+
 def replace_file(src, staged, target, mode, quarantine_to):
-    """Copie sous un nom cache (.part, ignore par Jellyfin), controle la taille, renomme atomiquement,
+    """Pose le resultat sous un nom cache (.part, ignore par Jellyfin), renomme atomiquement,
     et seulement apres traite l'original (suppression ou quarantaine)."""
     tmp = os.path.join(os.path.dirname(target), '.' + os.path.basename(target) + '.part')
     try:
-        shutil.copyfile(staged, tmp)
-        if os.path.getsize(tmp) != os.path.getsize(staged):
-            raise IOError('copie incomplete')
+        _place(staged, tmp)
         st = os.stat(src)
         try:
             os.chown(tmp, st.st_uid, st.st_gid)

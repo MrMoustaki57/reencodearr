@@ -1156,8 +1156,11 @@ async def agent_heartbeat(request: Request, host=Depends(agent)):
     todo = agents.on_heartbeat(host, info)
     if todo == 'kick':      # agent < 1.4.0 : il s'arrete sur un 401 et Docker le relance avec le nouvel agent.py
         raise HTTPException(401, 'mise a jour : redemarrage demande')
+    # adresse publique configuree : un agent qui joint le hub par une autre adresse (hub demenage) bascule dessus
+    # (agent >= 1.7.0), apres avoir verifie qu'elle repond et reconnait son jeton
+    hub_url = (db.get_settings()['public_url'] or config.PUBLIC_URL).rstrip('/')
     return {'enabled': bool(host['enabled']), 'gpus_enabled': json.loads(gpus_enabled or '[]'),
-            'paused': db.get_settings()['paused'], 'update': todo == 'update'}
+            'paused': db.get_settings()['paused'], 'update': todo == 'update', 'hub_url': hub_url}
 
 
 @app.post('/api/agent/claim')

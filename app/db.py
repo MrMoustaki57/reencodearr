@@ -32,6 +32,9 @@ DEFAULTS = {
     'radarr': {'url': '', 'api_key': '', 'unmonitor_done': False},
     'posters': {'tmdb_key': '', 'omdb_key': '', 'language': 'fr-FR'},
     'public_url': '',
+    # adresse du hub pour les hosts « a distance » (amis, famille : relais HTTPS) ; les hosts du reseau local
+    # gardent public_url. Vide : pas d'installation a distance.
+    'remote_url': '',
     'max_attempts': 2,
     'lease_s': 300,
     'paused': False,
@@ -94,6 +97,9 @@ def init(path):
         for col in ('token_next_hash TEXT', 'token_next TEXT', 'token_prev_hash TEXT', 'token_prev_until REAL',
                     'token_rotated REAL'):
             _conn.execute('ALTER TABLE hosts ADD COLUMN ' + col)
+    if 'remote' not in {r[1] for r in _conn.execute('PRAGMA table_info(enroll_codes)')}:   # hub 1.23.0
+        # code d'installation d'un host a distance : le script et le host utilisent l'adresse remote_url
+        _conn.execute('ALTER TABLE enroll_codes ADD COLUMN remote INTEGER DEFAULT 0')
     if 'ip' not in {r[1] for r in _conn.execute('PRAGMA table_info(sessions)')}:   # hub 1.21.0 : sessions ouvertes
         for col in ('ip TEXT', 'agent TEXT', 'created REAL', 'last_seen REAL'):
             _conn.execute('ALTER TABLE sessions ADD COLUMN ' + col)

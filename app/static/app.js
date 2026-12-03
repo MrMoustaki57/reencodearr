@@ -566,6 +566,13 @@ function policyText(p) {
   if (p.low_priority) t.push('priorité basse');
   return t;
 }
+function limitsText(p) {
+  const t = [];
+  if (p.remote) t.push('à distance');
+  if (p.max_source_gb) t.push(`fichiers de ${p.max_source_gb} Go maximum`);
+  if (p.max_height) t.push(`définition ${p.max_height}p maximum`);
+  return t.length ? `<div class="muted">${esc(t.join(' · '))}</div>` : '';
+}
 function hostDirect(hs) {
   const p = hs.policy || {}, d = hs.direct || {};
   if (!p.series_root && !p.movies_root) return '';
@@ -574,13 +581,13 @@ function hostDirect(hs) {
 }
 function hostPolicy(hs) {
   const p = hs.policy || {}, t = policyText(p), c = hs.conditions || {};
-  if (!t.length) return hostDirect(hs);
+  if (!t.length) return limitsText(p) + hostDirect(hs);
   const unknown = [p.ac_only && c.ac === null && 'secteur', p.idle_only && c.user === null && 'utilisation du PC', p.max_temp && c.temp === null && 'température'].filter(Boolean);
   return `<div class="muted">Travaille seulement ${esc(t.join(' · '))}${p.interrupt ? '' : ' (un encodage commencé va à son terme)'}${c.temp != null ? ` · ${esc(c.temp)} °C` : ''}</div>`
     + (!hs.policy_supported && hs.agent_version ? `<div class="ep-issue">⚠ Agent ${esc(hs.agent_version)} : ces conditions demandent l'agent 1.8.0 ou plus récent. Mettez-le à jour.</div>` : '')
     + (hs.waiting ? `<div class="warn-txt">⏸ En attente : ${esc(hs.waiting)}</div>` : '')
     + (unknown.length ? `<div class="hint">Non détectable sur cette machine, donc ignoré : ${esc(unknown.join(', '))}.</div>` : '')
-    + hostDirect(hs);
+    + limitsText(p) + hostDirect(hs);
 }
 async function editPolicy(hs) {
   const p = hs.policy || {};
@@ -598,6 +605,13 @@ async function editPolicy(hs) {
     <label class="sort"><input type="checkbox" id="p_low" ${p.low_priority ? 'checked' : ''}> ffmpeg en priorité basse (le PC reste fluide pour son utilisateur)</label>
     </div>
     <p class="hint">La température n'interrompt jamais un encodage : elle retarde seulement le suivant, jusqu'à 5 °C sous la limite.</p>
+    <h4>Fichiers pris</h4>
+    <p class="hint">Pour un PC à distance ou modeste : les fichiers trop gros restent aux autres hosts.</p>
+    <div class="form">
+    <label>Taille maximale d'une source en Go (0 = pas de limite) <input id="p_maxgb" type="number" min="0" max="1000" step="0.5" value="${esc(p.max_source_gb || 0)}"></label>
+    <label>Définition maximale <select id="p_maxh">${[[0, 'pas de limite'], [1080, '1080p (pas de 4K)'], [1440, '1440p'], [720, '720p']].map(([v, l]) => `<option value="${v}" ${(p.max_height || 0) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label class="sort"><input type="checkbox" id="p_remote" ${p.remote ? 'checked' : ''}> Host à distance : il joint le hub par l'adresse « hosts à distance » (Paramètres), jamais par l'adresse locale</label>
+    </div>
     <h4>Accès direct aux médias (facultatif)</h4>
     <p class="hint">Si cette machine voit le partage des médias, elle lit chaque source directement au lieu de la télécharger depuis le hub (deux fois moins de trafic pour le hub et le NAS). Indiquez le dossier qui correspond, sur cette machine, à la racine des séries et des films du hub. Sans accès (fichier introuvable, taille différente), elle télécharge comme avant. Sous Windows, l'agent tourne en compte SYSTEM : le partage doit accepter le compte de la machine ou l'accès invité.</p>
     <div class="form">
@@ -611,6 +625,7 @@ async function editPolicy(hs) {
       ac_only: $('#p_ac').checked, idle_only: $('#p_idle').checked, idle_minutes: parseInt($('#p_idle_min').value, 10) || 10,
       hours: $('#p_hours').value.trim(), weekend_all_day: $('#p_we').checked, max_temp: parseInt($('#p_temp').value, 10) || 0,
       interrupt: $('#p_int').checked, low_priority: $('#p_low').checked,
+      max_source_gb: parseFloat($('#p_maxgb').value) || 0, max_height: parseInt($('#p_maxh').value, 10) || 0, remote: $('#p_remote').checked,
       series_root: $('#p_sroot').value.trim(), movies_root: $('#p_mroot').value.trim() } });
     toast('Réglages enregistrés : le host les applique dans les 15 secondes.');
   } catch (err) { toast(err.message, 6000); }
@@ -649,13 +664,14 @@ $('#hostList').onclick = async e => {
 };
 $('#addHost').onclick = async () => {
   const kind = await dialog(`<h3>Ajouter un host</h3>
-    <p>Sur quelle machine installer l'agent ? Il faut un GPU NVIDIA avec son pilote.</p>
-    <p class="hint">« Windows non persistant » : VM ou serveur remis à zéro à chaque démarrage. La commande sert à chaque démarrage et retrouve le même host dans cet onglet.</p>`,
+    <p>Sur quelle machine installer l'agent ? Il faut un GPU NVIDIA, Intel (Quick Sync) ou AMD avec son pilote.</p>
+    <p class="hint">« Windows non persistant » : VM ou serveur remis à zéro à chaque démarrage. La commande sert à chaque démarrage et retrouve le même host dans cet onglet.</p>
+    <label class="sort"><input type="checkbox" id="h_remote"> Machine à distance (ami, famille) : elle passera par l'adresse « hosts à distance » des Paramètres</label>`,
     [{ label: 'Linux', value: 'linux', cls: 'primary' }, { label: 'Windows', value: 'windows' },
      { label: 'Windows non persistant', value: 'windows-np' }, { label: 'Annuler', value: null }]);
   if (!kind) return;
   try {
-    const r = await api('POST', '/api/hosts/enroll', { os: kind === 'linux' ? 'linux' : 'windows', reusable: kind === 'windows-np' });
+    const r = await api('POST', '/api/hosts/enroll', { os: kind === 'linux' ? 'linux' : 'windows', reusable: kind === 'windows-np', remote: $('#h_remote').checked });
     const where = r.os === 'windows'
       ? 'Sur la machine Windows, dans un PowerShell ouvert <b>en administrateur</b>, exécutez cette commande. Elle installe Python (version embarquée), ffmpeg et l\'agent dans <code>C:\\ProgramData\\Reencodearr-agent</code>, puis une tâche planifiée qui le lance au démarrage (compte SYSTEM).'
       : 'Sur la machine Linux, exécutez cette commande. Elle installe l\'agent et un service systemd.';
@@ -665,7 +681,7 @@ $('#addHost').onclick = async () => {
     await dialog(`<h3>Ajouter un host ${r.os === 'windows' ? 'Windows' : 'Linux'}</h3>
       <p>${where}</p>${once}
       <code class="cmd">${esc(r.command)}</code>
-      <p class="hint">L'agent se connecte à ${esc(r.url)} (il n'ouvre aucun port). Si cette adresse n'est pas joignable depuis la machine, renseignez « URL publique du hub » dans Paramètres puis regénérez la commande.</p>`,
+      <p class="hint">L'agent se connecte à ${esc(r.url)} (il n'ouvre aucun port). ${r.remote ? 'Host à distance : pensez à lui fixer une taille maximale de fichier dans « Réglages du host » une fois installé.' : 'Si cette adresse n\'est pas joignable depuis la machine, renseignez « URL publique du hub » dans Paramètres puis regénérez la commande.'}</p>`,
       [{ label: 'Copier', value: 'copy', cls: 'primary' }, { label: 'Fermer', value: null }]).then(v => { if (v === 'copy') navigator.clipboard?.writeText(r.command).then(() => toast('Commande copiée')); });
   } catch (e) { toast(e.message); }
 };
@@ -804,6 +820,8 @@ async function loadSettings() {
     <p class="hint">Ordre : cache disque (30 jours, échecs 1 jour) → <code>poster.jpg</code> du dossier → Sonarr (séries) ou Radarr (films) → TMDB → OMDb. Les affiches sont téléchargées une seule fois, le titre vient du nom du dossier (« Titre (2013) » aide à choisir le bon film).</p></div>
   <div class="card"><h3>Réseau et agents</h3>
     <label>URL publique du hub (jointe par les agents) <input id="pub" placeholder="http://adresse-du-hub:8095" value="${esc(s.public_url)}"></label>
+    <label>Adresse pour les hosts à distance (amis, famille) <input id="rem_url" placeholder="https://reencodearr.mondomaine.fr" value="${esc(s.remote_url || '')}"></label>
+    <p class="hint">Adresse HTTPS d'un relais qui n'expose que <code>/api/agent/</code>, <code>/enroll/</code> et <code>/agent/agent.py</code> (voir le guide). Les hosts installés « à distance » l'utilisent ; ceux du réseau local gardent l'URL publique. Vide : pas d'installation à distance.</p>
     <label>Bail d'un agent sans nouvelles (secondes) <input id="lease" type="number" min="60" max="86400" value="${s.lease_s}"></label>
     <p class="hint">Si un agent ne donne plus de nouvelles pendant ce délai, son fichier repart en file pour un autre GPU. Les agents récents envoient un signe de vie toutes les 15 s, même pendant un long contrôle ; 300 s suffit en général.</p></div>
   <div class="card"><h3>Mot de passe</h3>
@@ -837,7 +855,7 @@ $('#settingsForm').onclick = async e => {
         rename: { enabled: $('#rn_en').checked, strip_tag: $('#rn_tag').checked, pad3: $('#rn_pad').checked },
         tolerance_s: +$('#tol').value, min_gain_pct: +$('#gain').value, max_attempts: +$('#att').value,
         av1: { reencode: $('#av1_en').checked, max_growth_pct: +$('#av1_grow').value },
-        scan: { level: $('#scan_level').value, concurrency: +$('#scan_conc').value }, lease_s: +$('#lease').value, sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked }, radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked }, posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value }, public_url: $('#pub').value.trim(), quarantine_alert_gb: +$('#q_alert').value || 0
+        scan: { level: $('#scan_level').value, concurrency: +$('#scan_conc').value }, lease_s: +$('#lease').value, sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked }, radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked }, posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value }, public_url: $('#pub').value.trim(), remote_url: $('#rem_url').value.trim(), quarantine_alert_gb: +$('#q_alert').value || 0
       });
       toast('Paramètres enregistrés.'); loadSettings();
     }

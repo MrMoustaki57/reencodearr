@@ -33,6 +33,7 @@ agent.py depuis le hub, remplace son propre fichier et redemarre. Sous Windows, 
 installee par le script du hub le relance.
 """
 import argparse
+import http.client
 import json
 import os
 import platform
@@ -45,7 +46,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.11.0'
+VERSION = '1.12.0'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -515,8 +516,7 @@ def stream_maps(src, info=None):
     'codecs', les options de conversion des sous-titres que le MKV n'accepte pas tels quels (MKV_SUB_CONVERT)."""
     try:
         p = subprocess.run([ffprobe_path(), '-v', 'error'] + LOCAL_ONLY + [
-                           '-show_entries', 'stream=index,codec_type,codec_name,avg_frame_rate,r_frame_rate:stream_disposition=attached_pic'
-                           ':stream_tags=mimetype', '-of', 'json', src],
+                           '-show_streams', '-of', 'json', src],
                            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
         streams = json.loads(p.stdout)['streams'] if p.returncode == 0 else None
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
@@ -542,6 +542,7 @@ def stream_maps(src, info=None):
         return DEFAULT_MAPS
     if info is not None:
         info['fps'] = frame_rate(video[0])
+        info['video'] = video[0]
     if skipped:
         log('pistes ignorees : %s' % ', '.join('%s %s (%s)' % (s['index'], s.get('codec_type'), 'jaquette'
             if s.get('codec_type') == 'video' else s.get('codec_name') or 'codec inconnu') for s in skipped))
@@ -575,11 +576,89 @@ def frame_rate(stream):
     return 0
 
 
+HDR_TRC = {'smpte2084': 'HDR10', 'arib-std-b67': 'HLG'}
+
+
+class Unsupported(Exception):
+    """Fichier qu'on ne peut pas reencoder sans le degrader : le hub garde l'original et ne le propose plus."""
+
+
+def video_format(v):
+    """(bits, hdr, dovi) d'une piste video ffprobe : 8 ou 10 bits et plus, 'HDR10' / 'HLG' / '', et le profil
+    Dolby Vision (dict) ou None."""
+    m = re.search(r'p(\d+)', str(v.get('pix_fmt') or ''))
+    bits = int(m.group(1)) if m and int(m.group(1)) > 8 else (int(v.get('bits_per_raw_sample') or 8) if
+                                                               str(v.get('bits_per_raw_sample') or '').isdigit() else 8)
+    dovi = next((d for d in v.get('side_data_list') or [] if 'DOVI' in str(d.get('side_data_type', ''))), None)
+    return bits, HDR_TRC.get(v.get('color_transfer'), ''), dovi
+
+
+def mastering_params(src):
+    """Metadonnees HDR10 statiques de la 1re image (master-display et max-cll au format x265), '' si absentes."""
+    try:
+        p = subprocess.run([ffprobe_path(), '-v', 'error'] + LOCAL_ONLY + [
+            '-select_streams', 'v:0', '-read_intervals', '%+#1', '-show_frames', '-show_entries',
+            'frame=side_data_list', '-of', 'json', src], capture_output=True, text=True, encoding='utf-8',
+            errors='replace', timeout=120)
+        frames = json.loads(p.stdout or '{}').get('frames') or []
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ''
+    out = []
+
+    def num(v, scale):
+        a, _, b = str(v).partition('/')
+        return int(round(float(a) / float(b or 1) * scale))
+    for d in (frames[0].get('side_data_list') or []) if frames else []:
+        t = d.get('side_data_type', '')
+        try:
+            if t == 'Mastering display metadata':
+                out.append('master-display=G(%d,%d)B(%d,%d)R(%d,%d)WP(%d,%d)L(%d,%d)' % (
+                    num(d['green_x'], 50000), num(d['green_y'], 50000), num(d['blue_x'], 50000),
+                    num(d['blue_y'], 50000), num(d['red_x'], 50000), num(d['red_y'], 50000),
+                    num(d['white_point_x'], 50000), num(d['white_point_y'], 50000),
+                    num(d['max_luminance'], 10000), num(d['min_luminance'], 10000)))
+            elif t == 'Content light level metadata':
+                out.append('max-cll=%d,%d' % (int(d['max_content']), int(d['max_average'])))
+        except (KeyError, ValueError, ZeroDivisionError):
+            continue
+    return ':'.join(out)
+
+
+def color_args(v):
+    """Recopie la colorimetrie de la source (primaires, transfert PQ/HLG, matrice, plage) dans la video encodee :
+    sans elle, un film HDR serait lu comme du SDR (couleurs delavees)."""
+    out = []
+    for key, opt in (('color_primaries', '-color_primaries:v:0'), ('color_transfer', '-color_trc:v:0'),
+                     ('color_space', '-colorspace:v:0'), ('color_range', '-color_range:v:0')):
+        val = v.get(key)
+        if val and val not in ('unknown', 'reserved', 'unspecified') and re.fullmatch(r'[a-z0-9\-]+', val):
+            out += [opt, val]
+    return out
+
+
 def build_cmd(job, gpu, src, out, hwdecode):
     q = job['quality']
     cmd = [CFG['ffmpeg'], '-y', '-hide_banner', '-loglevel', 'error', '-nostdin', '-progress', 'pipe:1', '-nostats']
+    # tout est copie (audio, sous-titres, pieces jointes, chapitres) sauf la 1re video ; voir stream_maps
+    info = {}
+    maps = stream_maps(src, info)
+    job['fps'] = info.get('fps') or 0
+    v = info.get('video') or {}
+    bits, hdr, dovi = video_format(v)
+    if dovi and str(dovi.get('dv_bl_signal_compatibility_id', '')) == '0':
+        # Dolby Vision sans image de repli (profil 5...) : l'encodeur ne garde pas la couche Dolby Vision, le
+        # resultat aurait des couleurs fausses (vert/violet) sur tous les lecteurs
+        raise Unsupported('Dolby Vision profil %s sans repli HDR10 : impossible a reencoder sans fausser les couleurs, '
+                          'original conserve' % dovi.get('dv_profile', '?'))
+    deep = bits > 8         # source 10 bits (HDR, anime 10 bits...) : le resultat reste en 10 bits (Main 10)
     if gpu == 'cpu':
-        enc = ['-c:v:0', 'libx265', '-preset', q['cpu_preset'], '-crf', str(q['cpu_crf']), '-x265-params', 'log-level=error']
+        params = 'log-level=error'
+        if hdr == 'HDR10':
+            mp = mastering_params(src)
+            params += ':hdr10=1:hdr10-opt=1' + (':' + mp if mp else '')
+        enc = ['-c:v:0', 'libx265', '-preset', q['cpu_preset'], '-crf', str(q['cpu_crf']), '-x265-params', params]
+        if deep:
+            enc += ['-pix_fmt:v:0', 'yuv420p10le', '-profile:v:0', 'main10']
     elif gpu == QSV:
         if hwdecode:
             cmd += ['-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv']
@@ -587,6 +666,8 @@ def build_cmd(job, gpu, src, out, hwdecode):
         # du hub ignore deja un resultat qui ne fait pas gagner assez de place.
         enc = ['-c:v:0', 'hevc_qsv', '-preset', str(q.get('qsv_preset') or 'slow'),
                '-global_quality', str(q.get('qsv_quality') or 25)]
+        if deep:
+            enc += ['-profile:v:0', 'main10'] + ([] if hwdecode else ['-pix_fmt:v:0', 'p010le'])
     elif gpu == VAAPI:
         qp = str(q.get('amd_qp') or 24)
         if hwdecode:
@@ -594,13 +675,18 @@ def build_cmd(job, gpu, src, out, hwdecode):
             enc = ['-c:v:0', 'hevc_vaapi', '-rc_mode', 'CQP', '-qp', qp]
         else:       # decodage logiciel : l'image est envoyee au GPU (filtre sur la seule video encodee)
             cmd += ['-vaapi_device', RENDER]
-            enc = ['-filter:v:0', 'format=nv12|vaapi,hwupload', '-c:v:0', 'hevc_vaapi', '-rc_mode', 'CQP', '-qp', qp]
+            enc = ['-filter:v:0', 'format=%s|vaapi,hwupload' % ('p010' if deep else 'nv12'), '-c:v:0', 'hevc_vaapi',
+                   '-rc_mode', 'CQP', '-qp', qp]
+        if deep:
+            enc += ['-profile:v:0', 'main10']
     elif gpu == AMF:
         qp = str(q.get('amd_qp') or 24)
         if hwdecode:
             cmd += ['-hwaccel', 'd3d11va']
         enc = ['-c:v:0', 'hevc_amf', '-usage', 'transcoding', '-quality', 'quality', '-rc', 'cqp',
                '-qp_i', qp, '-qp_p', qp]
+        if deep:
+            enc += ['-profile:v:0', 'main10', '-pix_fmt:v:0', 'p010le']
     else:
         if hwdecode:
             cmd += ['-hwaccel', 'cuda', '-hwaccel_device', gpu, '-hwaccel_output_format', 'cuda']
@@ -617,10 +703,9 @@ def build_cmd(job, gpu, src, out, hwdecode):
         cap = int((job.get('video_kbps') or 0) * (q.get('maxrate_pct') or 0) / 100)
         if cap > 300:
             enc += ['-maxrate', '%dk' % cap, '-bufsize', '%dk' % (cap * 2)]
-    # tout est copie (audio, sous-titres, pieces jointes, chapitres) sauf la 1re video ; voir stream_maps
-    info = {}
-    maps = stream_maps(src, info)
-    job['fps'] = info.get('fps') or 0
+        if deep:    # images decodees par le GPU : deja en P010 ; decodage logiciel : conversion en P010
+            enc += ['-profile:v:0', 'main10'] + ([] if hwdecode else ['-pix_fmt:v:0', 'p010le'])
+    enc += color_args(v)
     cmd += LOCAL_ONLY + ['-i', src] + maps + ['-map_chapters', '0',
             '-map_metadata', '0', '-c', 'copy'] + info.get('codecs', []) + enc + [
             '-max_muxing_queue_size', '2048', '-f', 'matroska', out]
@@ -760,46 +845,148 @@ def direct_source(job):
     return None
 
 
+TRANSFER_TRIES = 8         # coupures reseau tolerees d'affilee pendant un transfert (agent a distance)
+UPLOAD_CHUNK = 64 << 20     # envoi du resultat par morceaux de 64 Mo (relais limites a 100 Mo par requete)
+
+
+def _retry_wait(tries, what, err):
+    wait = min(60, 5 * 2 ** (tries - 1))
+    log('%s interrompu (%s), nouvel essai dans %d s (%d/%d)' % (what, err, wait, tries, TRANSFER_TRIES))
+    STOP.wait(wait)
+
+
+def _transient(e):
+    """Erreur reseau passagere (coupure, relais en defaut) qui merite un nouvel essai ?"""
+    if isinstance(e, urllib.error.HTTPError):
+        return e.code in (408, 429, 500, 502, 503, 504)
+    return isinstance(e, (urllib.error.URLError, OSError, http.client.HTTPException, TimeoutError))
+
+
 def download(job, dest, report):
-    req = urllib.request.Request('%s/api/agent/jobs/%d/source' % (CFG['hub'], job['id']), headers=headers(job))
+    """Telecharge la source ; apres une coupure, reprend ou il en etait (requete Range) au lieu de tout refaire."""
     total = job.get('size') or 0
-    done = 0
-    with KeepAlive(report, 'download', lambda: done / total * 100 if total else 0) as ka, \
-            urllib.request.urlopen(req, timeout=60) as r, open(dest, 'wb') as f:
+    st = {'done': 0}
+    tries = 0
+    with KeepAlive(report, 'download', lambda: st['done'] / total * 100 if total else 0) as ka:
         report(0, 'download', '')
+        open(dest, 'wb').close()
         while True:
-            if ka.cancel.is_set():
-                raise RuntimeError('annule')
-            chunk = r.read(1 << 20)
-            if not chunk:
-                break
-            f.write(chunk)
-            done += len(chunk)
+            h = headers(job)
+            if st['done']:
+                h['Range'] = 'bytes=%d-' % st['done']
+            req = urllib.request.Request('%s/api/agent/jobs/%d/source' % (CFG['hub'], job['id']), headers=h)
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r, open(dest, 'r+b') as f:
+                    if st['done'] and r.status != 206:      # le serveur ignore la plage : on repart de zero
+                        st['done'] = 0
+                    f.seek(st['done'])
+                    f.truncate()
+                    while True:
+                        if ka.cancel.is_set():
+                            raise RuntimeError('annule')
+                        chunk = r.read(1 << 20)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        st['done'] += len(chunk)
+                if not total or st['done'] >= total:
+                    break
+                raise http.client.IncompleteRead(b'', total - st['done'])
+            except RuntimeError:
+                raise
+            except Exception as e:
+                if ka.cancel.is_set():
+                    raise RuntimeError('annule')
+                if isinstance(e, urllib.error.HTTPError) and e.code == 416 and total and st['done'] >= total:
+                    break
+                tries += 1
+                if not _transient(e) or tries > TRANSFER_TRIES:
+                    raise
+                _retry_wait(tries, 'telechargement du job %d a %d %%' % (
+                    job['id'], st['done'] * 100 // total if total else 0), e)
+                continue
+            tries = 0
     if ka.cancel.is_set():
         raise RuntimeError('annule')
-    if total and done != total:
-        raise RuntimeError('telechargement incomplet (%d/%d)' % (done, total))
+    if total and st['done'] != total:
+        raise RuntimeError('telechargement incomplet (%d/%d)' % (st['done'], total))
 
 
 class BigBlocks:
     """Lecture par blocs de 1 Mo : http.client envoie sinon un fichier par blocs de 8 Ko (beaucoup d'appels
-    systeme pour plusieurs Go)."""
+    systeme pour plusieurs Go). limit : nombre d'octets a lire au plus (un morceau de l'envoi)."""
 
-    def __init__(self, f):
-        self.f = f
+    def __init__(self, f, limit=None, sent=None):
+        self.f, self.left, self.sent = f, limit, sent
 
     def read(self, n=-1):
-        return self.f.read(1 << 20)
+        size = 1 << 20 if self.left is None else min(1 << 20, self.left)
+        if size <= 0:
+            return b''
+        data = self.f.read(size)
+        if self.left is not None:
+            self.left -= len(data)
+        if self.sent is not None:
+            self.sent['n'] += len(data)
+        return data
 
 
-def upload(job, path, report):
-    size = os.path.getsize(path)
-    with KeepAlive(report, 'upload', lambda: 100), open(path, 'rb') as f:   # garde le bail pendant l'envoi
+def _upload_whole(job, path, size):
+    """Ancien hub (< 1.23.0) : le fichier part en une seule requete."""
+    with open(path, 'rb') as f:
         req = urllib.request.Request('%s/api/agent/jobs/%d/result' % (CFG['hub'], job['id']), data=BigBlocks(f), method='PUT',
                                      headers=headers(job, **{'Content-Type': 'application/octet-stream',
                                                              'Content-Length': str(size)}))
         with urllib.request.urlopen(req, timeout=3600) as r:
             r.read()
+
+
+def upload(job, path, report):
+    """Envoie le resultat par morceaux ; apres une coupure, le hub dit ce qu'il a deja recu et l'envoi reprend la."""
+    size = os.path.getsize(path)
+    st = {'n': 0}
+    with KeepAlive(report, 'upload', lambda: st['n'] * 100 / size if size else 100):    # garde le bail
+        try:
+            st['n'] = call('GET', '/api/agent/jobs/%d/result' % job['id'], job=job)['received']
+        except urllib.error.HTTPError as e:
+            if e.code in (404, 405):
+                return _upload_whole(job, path, size)
+            raise
+        tries = 0
+        while True:
+            offset = st['n']
+            n = min(UPLOAD_CHUNK, size - offset)
+            try:
+                with open(path, 'rb') as f:
+                    f.seek(offset)
+                    req = urllib.request.Request(
+                        '%s/api/agent/jobs/%d/result' % (CFG['hub'], job['id']), data=BigBlocks(f, n, st), method='PUT',
+                        headers=headers(job, **{'Content-Type': 'application/octet-stream', 'Content-Length': str(n),
+                                                'X-Upload-Offset': str(offset), 'X-Upload-Total': str(size)}))
+                    with urllib.request.urlopen(req, timeout=600) as r:
+                        res = json.loads(r.read() or b'{}')
+                if res.get('status') == 'verifying':
+                    return
+                st['n'] = int(res.get('received', offset + n))
+                tries = 0
+                continue
+            except Exception as e:
+                if isinstance(e, urllib.error.HTTPError) and e.code == 416:
+                    pass        # le hub n'a pas tout : on reprend a sa position
+                else:
+                    tries += 1
+                    if not _transient(e) or tries > TRANSFER_TRIES:
+                        raise
+                    _retry_wait(tries, 'envoi du job %d a %d %%' % (job['id'], offset * 100 // size if size else 0), e)
+            while True:     # position reelle cote hub (un morceau coupe en route a pu arriver en partie)
+                try:
+                    st['n'] = call('GET', '/api/agent/jobs/%d/result' % job['id'], job=job)['received']
+                    break
+                except Exception as e:
+                    tries += 1
+                    if not _transient(e) or tries > TRANSFER_TRIES:
+                        raise
+                    _retry_wait(tries, 'reprise de l envoi du job %d' % job['id'], e)
 
 
 def process(job, gpu):
@@ -823,14 +1010,16 @@ def process(job, gpu):
 
     yielded = {}
 
-    def fail(reason, final=False):
+    def fail(reason, final=False, skip=False):
         requeue = bool(yielded)
         if requeue:
             reason = yielded['why']
-        log('job %d : %s : %s' % (job['id'], 'rendu au hub' if requeue else 'echec', reason))
+        log('job %d : %s : %s' % (job['id'], 'rendu au hub' if requeue else 'ignore' if skip else 'echec', reason))
         try:
-            call('POST', '/api/agent/jobs/%d/fail' % job['id'], {'reason': reason, 'final': final and not requeue,
-                                                                 'requeue': requeue}, job=job)
+            body = {'reason': reason, 'final': final and not requeue, 'requeue': requeue}
+            if skip and not requeue:
+                body['skip'] = True
+            call('POST', '/api/agent/jobs/%d/fail' % job['id'], body, job=job)
         except Exception as e:
             log('impossible de prevenir le hub : %s' % e)
 
@@ -865,6 +1054,8 @@ def process(job, gpu):
             return fail('erreur au decodage du resultat : %s' % bad, final=True)
         upload(job, out, report)
         log('job %d : envoye (%.2f -> %.2f Go)' % (job['id'], os.path.getsize(src) / 1e9, os.path.getsize(out) / 1e9))
+    except Unsupported as e:
+        fail(str(e), skip=True)
     except Exception as e:
         fail(str(e)[:250])
     finally:

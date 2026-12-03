@@ -177,6 +177,73 @@ carte du host compte les fichiers lus en direct et donne la raison du dernier re
 compte SYSTEM, qui accède au réseau avec le compte de la machine : le partage doit l'accepter (ou l'accès invité),
 sinon l'agent se rabat sur le téléchargement.
 
+## Hosts à distance (amis, famille)
+
+Un PC hors de chez vous peut encoder aussi : son agent télécharge la source depuis le hub, l'encode, puis renvoie le
+résultat, le tout en HTTPS sortant (rien à ouvrir chez l'ami). Il faut une adresse publique pour le hub, **séparée** de
+l'adresse locale, pour que les agents de la maison ne passent pas par Internet.
+
+1. **Relais HTTPS** (VPS relié à la maison, reverse proxy) qui n'expose que les routes des agents :
+   `/api/agent/` (travail), `/enroll/` (installation, code à usage unique) et `/agent/agent.py` (mises à jour,
+   l'agent n'utilise rien d'autre). L'interface et `/api/` restent fermées. Exemple Caddy :
+
+   ```
+   reencodearr.exemple.fr {
+       @agents path /api/agent/* /enroll/* /agent/agent.py
+       handle @agents {
+           reverse_proxy 10.0.0.2:8095 {      # adresse du hub vue depuis le relais (WireGuard...)
+               flush_interval -1
+               transport http {
+                   read_timeout 15m
+                   write_timeout 15m
+               }
+           }
+       }
+       respond 404
+   }
+   ```
+
+   Avec Nginx : un `location ~ ^/(api/agent/|enroll/|agent/agent\.py$)` qui fait le `proxy_pass`, avec
+   `client_max_body_size 300m;`, `proxy_request_buffering off;`, `proxy_buffering off;` et
+   `proxy_read_timeout 900s;`, et `return 404` partout ailleurs. Un relais Cloudflare gratuit (limite de 100 Mo
+   par requête) convient aussi pour l'envoi, puisque les résultats partent en morceaux de 64 Mo.
+2. Paramètres → **Adresse pour les hosts à distance** : `https://reencodearr.exemple.fr`. Laissez « URL publique du
+   hub » sur l'adresse locale.
+3. Hosts → **Ajouter un host**, cochez « Machine à distance » : la commande utilise l'adresse du relais. Le host est
+   marqué « à distance » ; il reçoit toujours l'adresse du relais, et les hosts de la maison toujours l'adresse
+   locale. La case existe aussi dans **Réglages du host** pour un host déjà installé.
+4. **Réglages du host** : fixez une **taille maximale** de fichier (par exemple 8 Go) et, si besoin, une
+   **définition maximale** (1080p = pas de 4K) ; les fichiers plus gros restent aux autres hosts.
+
+Transferts (hub 1.23.0, agent 1.12.0 ou plus) : une coupure pendant le téléchargement de la source reprend où elle
+s'était arrêtée (requête Range) ; le résultat part en morceaux de 64 Mo, et après une coupure l'agent demande au hub
+ce qu'il a reçu et repart de là. Jusqu'à 8 coupures d'affilée sont tolérées (attente de 5 s à 1 min entre deux
+essais). Si la connexion reste coupée plus longtemps que le bail (300 s par défaut, Paramètres), le fichier repart en
+file pour un autre host.
+
+À savoir : chaque fichier fait l'aller et le retour par votre connexion (débit montant), et une copie temporaire de
+vos fichiers passe sur le PC de l'ami, effacée après l'envoi. Un host se coupe ou se retire depuis l'onglet Hosts,
+et « Renouveler le jeton » invalide son ancien jeton.
+
+## 4K HDR, Dolby Vision et AV1
+
+L'agent 1.12.0 garde le HDR des sources 10 bits, quel que soit le GPU :
+- encodage en **HEVC Main 10** (10 bits) ;
+- colorimétrie recopiée (BT.2020, transfert PQ pour le HDR10 ou HLG) ;
+- avec l'encodeur CPU (libx265), métadonnées HDR10 statiques (master-display, MaxCLL) recopiées. Les encodeurs
+  GPU les reprennent selon la version de ffmpeg : vérifiez sur un fichier avant de lancer une série.
+
+Le hub refuse un résultat qui aurait perdu le HDR ou serait repassé en 8 bits (l'original est gardé, le fichier
+apparaît dans l'onglet Échecs). La couche **Dolby Vision** n'est pas gardée : un fichier Dolby Vision avec image de
+repli HDR10 (profils 7, 8.1) devient du HDR10 ; un fichier **sans repli** (profil 5) est ignoré, car ses couleurs
+seraient fausses sur tous les lecteurs.
+
+**AV1 → HEVC** : par défaut l'AV1 est laissé tel quel (il est déjà compact). Pour les lecteurs ou les GPU qui ne
+décodent pas l'AV1, cochez « AV1 → HEVC (compatibilité) » dans Paramètres : le résultat peut grossir jusqu'à la
+limite réglée (+50 % par défaut), sinon l'original est gardé. Le décodage AV1 matériel demande une NVIDIA RTX 30 ou
+plus récente, une Intel de 11e génération ou plus, ou une AMD RX 6000 ; les autres décodent l'AV1 par le processeur,
+ce qui est très lent en 4K. Commencez par un épisode pour vérifier le résultat sur vos lecteurs.
+
 ## Temps restant, statistiques par machine, alerte de quarantaine
 
 - **File d'attente** : fin estimée de la file au rythme des 6 dernières heures (tous hosts confondus), et temps restant
@@ -230,7 +297,8 @@ et `proxy_read_timeout 3600s;`, sinon l'envoi des résultats échoue (413 ou cou
 
 Ensuite :
 - Paramètres → **URL publique du hub** : `https://reencodearr.exemple.fr` (les agents basculent seuls sur cette
-  adresse, voir « Déménager le hub »).
+  adresse, voir « Déménager le hub »). Si des agents restent sur le réseau local, gardez plutôt l'adresse locale ici
+  et utilisez « Adresse pour les hosts à distance » (voir « Hosts à distance »).
 - Variable `FORWARDED_ALLOW_IPS=<adresse du proxy>` dans le compose du hub : le hub lit alors la vraie adresse des
   visiteurs dans `X-Forwarded-For`. Sans elle, toutes les connexions semblent venir du proxy, et le blocage après 5
   échecs bloquerait tout le monde d'un coup.

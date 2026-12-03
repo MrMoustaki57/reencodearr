@@ -151,17 +151,18 @@ def change_password(username, old, new):
 REUSABLE_FIRST_USE = 7 * 86400     # une cle reutilisable doit servir une premiere fois dans les 7 jours
 
 
-def new_enroll_code(reusable=False):
+def new_enroll_code(reusable=False, remote=False):
     """Code d'enrolement. Ordinaire : une seule fois, pendant 1 h. Reutilisable (machine non persistante qui se
     reinstalle a chaque demarrage) : premiere utilisation sous 7 jours, puis sans limite ; il reste rattache au host
-    qu'il a cree, et retirer ce host le revoque."""
+    qu'il a cree, et retirer ce host le revoque. remote : host a distance (adresse remote_url)."""
     code = secrets.token_urlsafe(18 if not reusable else 24)
     while code[0] in '-_':      # « agent.py register --code -abc » : un tiret en tete serait pris pour une option
         code = secrets.token_urlsafe(18 if not reusable else 24)
     # menage : codes ordinaires utilises ou expires, cles reutilisables jamais servies et expirees
     db.run('DELETE FROM enroll_codes WHERE host_id IS NULL AND (used=1 OR expires<?)', (time.time() - 86400,))
-    db.run('INSERT INTO enroll_codes(code_hash,expires,reusable) VALUES(?,?,?)',
-           (sha(code), time.time() + (REUSABLE_FIRST_USE if reusable else 3600), 1 if reusable else 0))
+    db.run('INSERT INTO enroll_codes(code_hash,expires,reusable,remote) VALUES(?,?,?,?)',
+           (sha(code), time.time() + (REUSABLE_FIRST_USE if reusable else 3600), 1 if reusable else 0,
+            1 if remote else 0))
     return code
 
 
@@ -170,17 +171,24 @@ def code_valid(code):
     return bool(row and not row['used'] and (row['host_id'] or row['expires'] > time.time()))
 
 
+def code_remote(code):
+    """Le code installe-t-il un host a distance ?"""
+    row = db.one('SELECT remote FROM enroll_codes WHERE code_hash=?', (sha(code),))
+    return bool(row and row['remote'])
+
+
 def consume_code(code):
-    """None si le code est refuse, sinon {'reusable': bool, 'host_id': host deja cree par cette cle ou None}.
+    """None si le code est refuse, sinon {'reusable': bool, 'host_id': host deja cree par cette cle ou None,
+    'remote': host a distance}.
     Un code ordinaire est marque utilise ; une cle reutilisable reste valable."""
     with db.tx() as c:
-        row = c.execute('SELECT expires,used,reusable,host_id FROM enroll_codes WHERE code_hash=?',
+        row = c.execute('SELECT expires,used,reusable,host_id,remote FROM enroll_codes WHERE code_hash=?',
                         (sha(code),)).fetchone()
         if not row or row['used'] or (not row['host_id'] and row['expires'] < time.time()):
             return None
         if not row['reusable']:
             c.execute('UPDATE enroll_codes SET used=1 WHERE code_hash=?', (sha(code),))
-        return {'reusable': bool(row['reusable']), 'host_id': row['host_id']}
+        return {'reusable': bool(row['reusable']), 'host_id': row['host_id'], 'remote': bool(row['remote'])}
 
 
 def bind_code(code, host_id):

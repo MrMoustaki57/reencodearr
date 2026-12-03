@@ -49,7 +49,7 @@ jobs:
         run: python tests/e2e.py
 
   build:
-    name: ${{ matrix.image }}
+    name: ${{ matrix.image }}${{ matrix.suffix }}
     needs: test
     runs-on: ubuntu-latest
     permissions:
@@ -65,6 +65,12 @@ jobs:
           - image: reencodearr-agent
             context: agent/docker
             tag_prefix: agent-v
+          # variante pour les pilotes NVIDIA anterieurs a 570 (jellyfin-ffmpeg 7) : tags <version>-ffmpeg7, latest-ffmpeg7
+          - image: reencodearr-agent
+            context: agent/docker
+            tag_prefix: agent-v
+            suffix: -ffmpeg7
+            build_args: FFMPEG=jellyfin
     steps:
       - uses: actions/checkout@v4
 
@@ -94,6 +100,8 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ steps.v.outputs.name }}
+          flavor: |
+            suffix=${{ matrix.suffix }},onlatest=true
           tags: |
             type=raw,value=${{ steps.v.outputs.version }},enable={{is_default_branch}}
             type=raw,value=latest,enable={{is_default_branch}}
@@ -122,8 +130,9 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.image }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+          build-args: ${{ matrix.build_args }}
+          cache-from: type=gha,scope=${{ matrix.image }}${{ matrix.suffix }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}${{ matrix.suffix }}
 
   release:
     name: Release GitHub

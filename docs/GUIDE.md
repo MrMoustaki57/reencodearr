@@ -95,6 +95,34 @@ pilote graphique Intel suffit ; sous Linux, installez `intel-media-va-driver` et
 25 par défaut, même échelle que le CQ de NVENC). Un portable encode nettement moins vite qu'une carte NVIDIA de bureau :
 branchez-le en Ethernet, le transfert des fichiers devient sinon plus long que l'encodage.
 
+**Pilote NVIDIA et version de ffmpeg** : le ffmpeg 8.x téléchargé par défaut (BtbN) exige le pilote NVIDIA **570 ou
+plus**. Avec un pilote plus ancien (par exemple le 550 des paquets Debian 13), NVENC ne marche pas et l'onglet Hosts
+l'indique. Deux solutions : mettre le pilote à jour, ou utiliser jellyfin-ffmpeg 7, qui accepte ces pilotes et les GPU
+Pascal (GTX 10xx). En service systemd, installez le paquet `jellyfin-ffmpeg7` (dépôt
+[repo.jellyfin.org](https://jellyfin.org/docs/general/installation/linux)) puis relancez la commande d'installation :
+elle le choisit d'elle-même. En Docker, prenez l'image `reencodearr-agent:latest-ffmpeg7`.
+
+**Docker et nvidia-uvm (pilote NVIDIA des paquets Debian)** : `/dev/nvidia-uvm` n'est pas créé au démarrage et le
+NVIDIA Container Toolkit ne le transmet pas, ce qui empêche CUDA (décodage GPU) de démarrer dans le conteneur. Sur l'hôte,
+installez `nvidia-modprobe` et ajoutez un service qui crée ces fichiers au démarrage :
+
+```ini
+# /etc/systemd/system/nvidia-uvm-init.service  (puis : systemctl enable --now nvidia-uvm-init)
+[Unit]
+Description=Cree /dev/nvidia-uvm pour les conteneurs
+Before=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/nvidia-modprobe -u -c=0
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Puis décommentez les lignes `/dev/nvidia-uvm` et `/dev/nvidia-uvm-tools` de `devices` dans `docker-compose.agent.yml`.
+
 Fonctionnement d'un encodage : l'agent télécharge la source, encode (NVENC ou Quick Sync, avec repli en décodage logiciel si le
 décodage GPU échoue), décode le résultat pour vérifier, l'envoie au hub. Le hub contrôle (durée, pistes, langues,
 codec, gain), copie sous un nom caché `.xxx.part`, renomme, puis traite l'original (suppression ou quarantaine).
@@ -187,6 +215,7 @@ GitHub Actions ([.github/workflows/docker.yml](../.github/workflows/docker.yml))
 |---|---|---|
 | `ghcr.io/romain350/reencodearr` (hub) | `app/config.py` (`VERSION`) | `<version>`, `latest`, `sha-<commit>` |
 | `ghcr.io/romain350/reencodearr-agent` (agent GPU) | `agent/docker/VERSION` | `<version>`, `latest`, `sha-<commit>` |
+| idem, variante jellyfin-ffmpeg 7 (pilote NVIDIA < 570) | `agent/docker/VERSION` | `<version>-ffmpeg7`, `latest-ffmpeg7` |
 
 Un tag Git `v1.7.0` (hub) ou `agent-v1.0.2` (agent) publie aussi ce tag d'image. Pour sortir une version : changer le
 numéro dans le fichier, fusionner dans `main`. Si les paquets ghcr.io sont privés, il faut se connecter à ghcr.io pour

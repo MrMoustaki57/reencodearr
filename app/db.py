@@ -8,6 +8,7 @@ from contextlib import contextmanager
 _lock = threading.RLock()
 _conn = None
 _settings_json = None      # reglages fusionnes avec les valeurs par defaut, gardes en memoire (un seul processus)
+_settings_ver = None       # PRAGMA data_version lors de la mise en cache : change si un autre processus ecrit la base
 
 DEFAULTS = {
     'quality': {'cq': 28, 'preset': 'p6', 'tune': 'hq', 'lookahead': 32, 'bframes': 3,
@@ -115,8 +116,12 @@ def get_settings():
     """Reglages fusionnes avec les valeurs par defaut. Lus tres souvent (chaque signe de vie d'un agent, chaque
     rafraichissement de l'interface) : la base n'est relue qu'apres une modification. Chaque appel renvoie sa
     propre copie, que l'appelant peut modifier."""
-    global _settings_json
+    global _settings_json, _settings_ver
     with _lock:
+        # une modification faite hors du hub (sqlite3, script d'administration : pause...) est prise en compte a chaud
+        ver = _conn.execute('PRAGMA data_version').fetchone()[0]
+        if ver != _settings_ver:
+            _settings_json, _settings_ver = None, ver
         if _settings_json is None:
             out = json.loads(json.dumps(DEFAULTS))
             for r in q('SELECT key,value FROM settings'):

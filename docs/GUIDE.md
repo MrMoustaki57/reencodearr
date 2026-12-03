@@ -115,7 +115,24 @@ main dans Paramètres.
 - Les agents s'authentifient par un jeton propre à chaque host ; l'enrôlement utilise un code à usage unique (1 h).
 - Placez le hub derrière HTTPS (reverse proxy) si vous l'exposez hors du réseau local.
 
+## Dossier de transit (STAGING_DIR)
+
+Chaque fichier encodé reçu d'un agent est écrit en entier dans le dossier de transit avant vérification. Par défaut il
+est dans `/data/staging`, à côté de la base : sur un NAS où `/data` est sur SSD, cela use vite les SSD (1,7 To écrits en
+2 jours constatés). Réglez la variable `STAGING_DIR` vers les disques des médias, idéalement un dossier caché de la
+bibliothèque, comme `/series/.reencodearr-staging` (valeur de `docker-compose.yml`). Sur le même système de fichiers que
+le fichier remplacé, le résultat y est simplement renommé au lieu d'être recopié. Les dossiers cachés sont ignorés par
+le scan de Reencodearr et par Jellyfin.
+
+## Réglages modifiés hors de l'interface
+
+Les réglages sont gardés en mémoire, mais une modification écrite directement dans `hub.db` par un autre programme (par
+exemple `paused` mis à `true` par un script) est prise en compte à la lecture suivante.
+
 ## Tests
+
+Chaque `tests/test_*.py` est un script autonome : `python tests/test_lot1.py`. `python -m pytest tests` les lance tous,
+chacun dans son propre processus (voir `tests/conftest.py`).
 
 `python tests/e2e.py` (nécessite `ffmpeg`, `ffprobe` et `libx265`) : hub + deux agents, vrais petits fichiers,
 concurrence, panne d'un agent, scan, quarantaine.

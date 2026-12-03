@@ -11,6 +11,7 @@ _settings_json = None      # reglages fusionnes avec les valeurs par defaut, gar
 _settings_ver = None       # PRAGMA data_version lors de la mise en cache : change si un autre processus ecrit la base
 
 DEFAULTS = {
+    'known_ips': [],                  # adresses deja vues a la connexion (alerte sur une nouvelle adresse)
     'quality': {'cq': 28, 'preset': 'p6', 'tune': 'hq', 'lookahead': 32, 'bframes': 3,
                 'cpu_crf': 28, 'cpu_preset': 'medium', 'maxrate_pct': 70,
                 # GPU Intel (Quick Sync, agent >= 1.6.0) : qualite constante ICQ, meme echelle que le CQ de NVENC
@@ -87,6 +88,14 @@ def init(path):
         _conn.execute('ALTER TABLE jobs ADD COLUMN dismissed INTEGER DEFAULT 0')
     if 'policy' not in {r[1] for r in _conn.execute('PRAGMA table_info(hosts)')}:   # hub 1.18.0 : conditions de travail
         _conn.execute("ALTER TABLE hosts ADD COLUMN policy TEXT DEFAULT '{}'")
+    if 'token_next_hash' not in {r[1] for r in _conn.execute('PRAGMA table_info(hosts)')}:   # hub 1.21.0
+        # renouvellement du jeton d'un agent : nouveau jeton remis au heartbeat, ancien accepte encore 10 min
+        for col in ('token_next_hash TEXT', 'token_next TEXT', 'token_prev_hash TEXT', 'token_prev_until REAL',
+                    'token_rotated REAL'):
+            _conn.execute('ALTER TABLE hosts ADD COLUMN ' + col)
+    if 'ip' not in {r[1] for r in _conn.execute('PRAGMA table_info(sessions)')}:   # hub 1.21.0 : sessions ouvertes
+        for col in ('ip TEXT', 'agent TEXT', 'created REAL', 'last_seen REAL'):
+            _conn.execute('ALTER TABLE sessions ADD COLUMN ' + col)
 
 
 @contextmanager

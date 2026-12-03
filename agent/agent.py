@@ -45,7 +45,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.10.0'
+VERSION = '1.11.0'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -926,13 +926,12 @@ def check_hub(url):
     return None
 
 
-def set_hub(new):
-    """Enregistre la nouvelle adresse du hub : config.json, et sous Windows run.ps1 / boot.ps1 (qui la contiennent)."""
-    old = CFG['hub']
+def save_config(**changes):
+    """Ecrit config.json d'un coup (fichier temporaire puis renommage) : jamais de configuration a moitie ecrite."""
     path = os.path.join(CFG['dir'], 'config.json')
     with open(path) as f:
         conf = json.load(f)
-    conf['hub'] = new
+    conf.update(changes)
     tmp = path + '.new'
     with open(tmp, 'w') as f:
         json.dump(conf, f)
@@ -941,6 +940,27 @@ def set_hub(new):
     except OSError:
         pass
     os.replace(tmp, path)
+
+
+def take_new_token(token):
+    """Jeton renouvele par le hub : enregistre d'abord (un redemarrage ne doit pas repartir avec l'ancien, refuse
+    10 min apres la bascule), puis utilise pour les appels suivants."""
+    if not isinstance(token, str) or not 20 <= len(token) <= 200 or token == CFG.get('token'):
+        return False
+    try:
+        save_config(token=token)
+    except Exception as e:
+        log('nouveau jeton impossible a enregistrer (%s) : on garde l actuel' % e)
+        return False
+    CFG['token'] = token
+    log('nouveau jeton recu du hub et enregistre')
+    return True
+
+
+def set_hub(new):
+    """Enregistre la nouvelle adresse du hub : config.json, et sous Windows run.ps1 / boot.ps1 (qui la contiennent)."""
+    old = CFG['hub']
+    save_config(hub=new)
     for name in ('run.ps1', 'boot.ps1'):
         p = os.path.join(CFG['dir'], name)
         if os.path.isfile(p):
@@ -978,6 +998,8 @@ def heartbeat_loop():
                 update_conditions()
             STATE.update(enabled=r.get('enabled', False), gpus=r.get('gpus_enabled', []), paused=r.get('paused', False))
             maybe_migrate(r.get('hub_url'))
+            if r.get('new_token'):
+                take_new_token(r['new_token'])
             if r.get('update') and not STATE['updating']:
                 STATE['updating'] = True
                 log('mise a jour demandee par le hub')

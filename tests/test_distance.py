@@ -5,7 +5,7 @@
   - envoi du resultat en morceaux avec reprise, et telechargement de la source repris par requete Range ;
   - HDR : 10 bits, colorimetrie et metadonnees HDR10 gardees, controle du hub, Dolby Vision sans repli ignore.
 
-ffmpeg avec libx265 et libsvtav1 sert au test HDR (saute sinon). Lancer : python tests/test_distance.py
+ffmpeg avec libx265 sert au test HDR (saute sinon). Lancer : python tests/test_distance.py
 """
 import io
 import json
@@ -319,17 +319,20 @@ ok('hub : HDR et profondeur lus par le controle ; fichier refuse par l agent ign
 # ------------------------------------------------------------------ HDR : vrai encodage (CPU)
 ff = shutil.which('ffmpeg')
 encs = subprocess.run([ff, '-hide_banner', '-encoders'], capture_output=True, text=True).stdout if ff else ''
-if 'libx265' in encs and 'libsvtav1' in encs:
+if 'libx265' in encs:
     import importlib
     importlib.reload(agent)     # vraies fonctions (stream_maps, mastering_params) apres les simulations
     agent.log = lambda msg: None
     agent.CFG.update(dir=TMP, hub='http://hub', token='t', ffmpeg=ff)
     src = os.path.join(TMP, 'hdr.mkv')
+    # source HEVC HDR10 : x265 ecrit toujours la colorimetrie (VUI) et les metadonnees HDR10 dans le flux
     subprocess.run([ff, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=24:d=1', '-pix_fmt', 'yuv420p10le',
-                    '-c:v', 'libsvtav1', '-svtav1-params',
-                    'mastering-display=G(0.17,0.797)B(0.131,0.046)R(0.708,0.292)WP(0.3127,0.329)L(1000,0.0001):'
-                    'content-light=1000,400', '-color_primaries', 'bt2020', '-color_trc', 'smpte2084',
-                    '-colorspace', 'bt2020nc', src], check=True, capture_output=True)
+                    '-c:v', 'libx265', '-x265-params',
+                    'log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:hdr10=1:'
+                    'master-display=G(8500,39850)B(6550,2300)R(35400,14600)WP(15635,16450)L(10000000,1):max-cll=1000,400',
+                    '-color_primaries', 'bt2020', '-color_trc', 'smpte2084', '-colorspace', 'bt2020nc', src],
+                   check=True, capture_output=True)
+    assert library.summarize(library.ffprobe(src))['hdr'] == 'HDR10', library.ffprobe(src)['streams'][0]
     out = os.path.join(TMP, 'hdr-out.mkv')
     cmd = agent.build_cmd({'id': 1, 'quality': q, 'video_kbps': 0}, 'cpu', src, out, False)
     assert subprocess.run(cmd, capture_output=True).returncode == 0
@@ -337,9 +340,9 @@ if 'libx265' in encs and 'libsvtav1' in encs:
     assert (sb['codec'], sb['bits'], sb['hdr']) == ('hevc', 10, 'HDR10'), sb
     assert agent.mastering_params(out).startswith('master-display=G(8500,39850)'), agent.mastering_params(out)
     assert 'max-cll=1000,400' in agent.mastering_params(out)
-    ok('vrai encodage AV1 HDR10 -> HEVC : 10 bits, PQ/BT.2020 et metadonnees HDR10 gardes')
+    ok('vrai encodage HDR10 (CPU) : 10 bits, PQ/BT.2020 et metadonnees HDR10 gardes')
 else:
-    print('  saute : ffmpeg sans libx265 ou libsvtav1')
+    print('  saute : ffmpeg sans libx265')
 
 shutil.rmtree(TMP, ignore_errors=True)
 print('tests hosts a distance et HDR : OK')

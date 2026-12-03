@@ -137,6 +137,20 @@ et lance `EpisodeSearch` sur les épisodes devenus manquants. Pour un film, c'es
 `MoviesSearch` s'il est surveillé et n'a plus de fichier. Chaque bibliothèque a sa propre `.quarantaine/`, vidée à la
 main dans Paramètres.
 
+## Onglet Échecs
+
+Un fichier qui a épuisé ses tentatives apparaît dans l'onglet **Échecs** (le compteur orange en donne le nombre). Les
+échecs y sont regroupés par cause, déduite du message d'erreur : GPU ou pilote, espace disque, source absente ou
+modifiée, résultat refusé à la vérification, fichier déjà présent, agent ou réseau, hub, erreur ffmpeg. Chaque groupe
+rappelle quoi vérifier avant de relancer.
+
+- **Relancer** (un fichier, un groupe, ou « Tout relancer ») remet les fichiers en file et retire leur marque
+  « défectueux ». Un fichier sorti de la bibliothèque ou déjà en file est ignoré.
+- **Écarter** retire un échec de l'onglet sans le relancer : le fichier reste marqué défectueux dans la bibliothèque.
+- Le lien **journal** ouvre le journal filtré sur ce job, avec le détail de chaque tentative.
+
+Un fichier relancé qui échoue de nouveau revient dans l'onglet.
+
 ## Sécurité
 
 - Mots de passe hachés (scrypt), cookie `HttpOnly` + `SameSite=Strict`, en-tête anti-CSRF, blocage après 5 échecs.
@@ -204,6 +218,8 @@ persistante (même host, ancien jeton refusé, encodage remis en file), révocat
 agent en conteneur et un ancien agent en service systemd.
 `python tests/test_pistes.py` (quelques secondes, ffmpeg facultatif) : sous-titres au codec inconnu et jaquettes
 ignorés, pièces jointes conservées, signes de vie pendant un encodage sans progression, annulation.
+`python tests/test_echecs.py` (quelques secondes, sans ffmpeg) : onglet Échecs (causes, relance groupée, mise à
+l'écart).
 `python tests/test_migration_hub.py` (quelques secondes, sans ffmpeg) : changement d'adresse du hub propagé aux
 agents (config.json, run.ps1, boot.ps1), adresse refusée si elle ne répond pas, commande `set-hub`.
 

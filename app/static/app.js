@@ -270,7 +270,7 @@ const isLib = tab => tab === 'series' || tab === 'movies';
 function show(tab) {
   S.tab = tab;
   $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
-  for (const t of ['library', 'queue', 'hosts', 'stats', 'logs', 'settings']) $('#tab-' + t).hidden = t !== (isLib(tab) ? 'library' : tab);
+  for (const t of ['library', 'queue', 'failures', 'hosts', 'stats', 'logs', 'settings']) $('#tab-' + t).hidden = t !== (isLib(tab) ? 'library' : tab);
   if (isLib(tab)) setKind(tab === 'movies' ? 'movie' : 'series');
   if (tab === 'settings') loadSettings();
   if (tab === 'stats') loadStats();
@@ -301,6 +301,7 @@ function poll(now) {
     try {
       if (isLib(S.tab)) await loadLibrary();
       if (S.tab === 'queue') await loadQueue();
+      if (S.tab === 'failures') await loadFailures();
       if (S.tab === 'hosts') await loadHosts();
       if (S.tab === 'stats') await loadStats();
       if (S.tab === 'logs' && $('#logLive').checked) await loadLogs();
@@ -311,8 +312,10 @@ function poll(now) {
   run();
 }
 async function loadBadge() {
-  if (!isLib(S.tab) && S.tab !== 'queue') { const d = await api('GET', '/api/status'); S.queued = d.queued; S.paused = d.paused; }
+  const d = await api('GET', '/api/status'); S.queued = d.queued; S.paused = d.paused; S.failures = d.failures;
   $('#qCount').textContent = S.queued || '';
+  $('#fCount').textContent = S.failures || '';
+  $('#fCount').title = S.failures ? S.failures + ' échec(s) à traiter' : '';
   $('#qCount').title = S.paused ? 'File en pause' : '';
 }
 
@@ -482,6 +485,57 @@ $('#queueTbl').onclick = async e => {
   } catch (err) { toast(err.message); }
 };
 $('#pauseBtn').onclick = async () => { await api('PUT', '/api/settings', { paused: !S.paused }); S.hash.queue = ''; loadQueue(); };
+
+// ------------------------------------------------------------------ échecs
+async function loadFailures() {
+  const d = await api('GET', '/api/failures');
+  S.failGroups = d.groups;
+  $('#failRetryAll').hidden = !d.groups.some(g => g.jobs.some(j => j.exists));
+  $('#failInfo').textContent = d.total ? `${d.total} fichier${d.total > 1 ? 's' : ''} en échec, regroupé${d.total > 1 ? 's' : ''} par cause.` : '';
+  const h = JSON.stringify(d.groups); if (S.hash.failures === h) return; S.hash.failures = h;
+  const fd = t => t ? new Date(t * 1000).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+  $('#failList').innerHTML = d.total ? d.groups.map(g => `<div class="card fail-group">
+      <div class="fail-head"><h3>${esc(g.label)} <span class="pill warn">${g.jobs.length}</span></h3>
+        <div class="row-acts">${(n => n ? `<button class="btn small primary" data-fretry="${esc(g.cause)}">Relancer${n > 1 ? ' les ' + n : ''}</button>` : '')(g.jobs.filter(j => j.exists).length)}
+        <button class="btn small" data-fdismiss="${esc(g.cause)}" title="Retire ces fichiers de l'onglet Échecs sans les relancer (ils restent marqués défectueux)">Écarter</button></div></div>
+      <p class="hint">${esc(g.hint)}</p>
+      <table class="tbl"><tr><th>Série / film</th><th>Fichier</th><th>Message</th><th>Host / GPU</th><th>Date</th><th></th></tr>
+      ${g.jobs.map(j => `<tr><td>${j.kind === 'movie' ? '<span class="kind" title="Film">🎬</span> ' : ''}${esc(j.series)}</td>
+        <td>${esc(j.file)}${j.exists ? '' : ' <small class="muted">(fichier disparu)</small>'}</td>
+        <td><div class="ep-issue">${esc(j.error)}</div><small class="muted">${j.attempts} tentative${j.attempts > 1 ? 's' : ''} · <a href="#" data-flog="${j.id}">journal</a></small></td>
+        <td>${j.host ? esc(j.host) + (j.gpu ? ' · ' + (j.gpu === 'cpu' ? 'CPU' : 'GPU ' + esc(j.gpu)) : '') : ''}</td>
+        <td>${fd(j.finished)}</td>
+        <td><div class="row-acts">${j.exists ? `<button class="btn small" data-fretry-one="${j.id}">Relancer</button>` : ''}<button class="btn small" data-fdismiss-one="${j.id}">Écarter</button></div></td></tr>`).join('')}
+      </table></div>`).join('') : '<p class="muted empty-row">Aucun échec à traiter.</p>';
+}
+async function failAct(kind, ids) {
+  if (!ids.length) return;
+  try {
+    if (kind === 'retry') {
+      const r = await api('POST', '/api/failures/retry', { ids });
+      toast(`${r.retried} fichier${r.retried > 1 ? 's' : ''} remis en file${r.retried < ids.length ? ` (${ids.length - r.retried} impossible${ids.length - r.retried > 1 ? 's' : ''} : fichier disparu ou déjà en file)` : ''}${r.paused ? '. La file est en pause : reprenez-la pour les lancer.' : '.'}`, 6000);
+    } else {
+      const r = await api('POST', '/api/failures/dismiss', { ids });
+      toast(`${r.dismissed} échec${r.dismissed > 1 ? 's' : ''} écarté${r.dismissed > 1 ? 's' : ''}.`);
+    }
+  } catch (err) { toast(err.message); }
+  S.hash.failures = ''; await loadFailures(); loadBadge();
+}
+const failIds = cause => ((S.failGroups || []).find(g => g.cause === cause) || { jobs: [] }).jobs;
+$('#failList').onclick = async e => {
+  const t = e.target.dataset;
+  if (t.flog) { e.preventDefault(); show('logs'); $('#logSearch').value = 'job ' + t.flog + ' '; $('#logSearch').dispatchEvent(new Event('input')); return; }
+  if (t.fretryOne) return failAct('retry', [+t.fretryOne]);
+  if (t.fdismissOne) return failAct('dismiss', [+t.fdismissOne]);
+  if (t.fretry) return failAct('retry', failIds(t.fretry).filter(j => j.exists).map(j => j.id));
+  if (t.fdismiss) {
+    const n = failIds(t.fdismiss).length;
+    if (n > 1 && !await dialog(`<h3>Écarter ${n} échecs ?</h3><p>Ils disparaissent de cet onglet sans être relancés. Les fichiers restent marqués défectueux dans la bibliothèque, et vous pourrez toujours les encoder de nouveau depuis la bibliothèque.</p>`,
+      [{ label: 'Annuler', value: false }, { label: 'Écarter', value: true, cls: 'primary' }])) return;
+    return failAct('dismiss', failIds(t.fdismiss).map(j => j.id));
+  }
+};
+$('#failRetryAll').onclick = () => failAct('retry', (S.failGroups || []).flatMap(g => g.jobs.filter(j => j.exists).map(j => j.id)));
 
 // ------------------------------------------------------------------ hosts
 async function loadHosts() {

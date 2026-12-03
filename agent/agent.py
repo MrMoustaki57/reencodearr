@@ -18,6 +18,10 @@ l'agent utilise, l'agent verifie que la nouvelle adresse repond et reconnait son
 config.json (et dans run.ps1 / boot.ps1 sous Windows). En secours, sur la machine :
   agent.py set-hub --hub NOUVELLE_URL --dir DOSSIER
 
+Conditions de travail (onglet Hosts, agent >= 1.8.0) : sur secteur seulement, PC verrouille ou inutilise,
+plages horaires, temperature maximale, priorite basse. L'agent les verifie avant de prendre un fichier ; si une
+condition n'est plus remplie pendant un encodage, il rend le fichier au hub (remis en file sans tentative perdue).
+
 Mise a jour (bouton de l'onglet Hosts) : le hub repond {'update': true} au heartbeat ; l'agent ne prend plus de
 job, attend la fin de ceux en cours (le hub interrompt les encodages, qui repartent en file), telecharge
 agent.py depuis le hub, remplace son propre fichier et redemarre. Sous Windows, il s'arrete et la boucle run.ps1
@@ -36,7 +40,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.7.1'
+VERSION = '1.8.0'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -199,12 +203,246 @@ def slot_ok(gpu):
 def host_info():
     gpus = gpu_info()
     info = {'gpus': gpus, 'platform': '%s %s' % (platform.system(), platform.release()),
-            'version': VERSION, 'ffmpeg': CFG['ffmpeg'], 'self_update': True, 'qsv': qsv_status()[0]}
+            'version': VERSION, 'ffmpeg': CFG['ffmpeg'], 'self_update': True, 'qsv': qsv_status()[0],
+            'waiting': STATE.get('waiting') or '', 'conditions': STATE.get('conditions') or {}}
     if _HAS_NVIDIA['v'] or not info['qsv']:
         # pas de NVIDIA mais Quick Sync qui marche : rien a signaler cote NVENC
         ok, err = nvenc_status()
         info.update(nvenc=ok, nvenc_error=err)
     return info
+
+
+# ------------------------------------------------------------------ conditions de travail (portables de bureau)
+# Chaque detection renvoie None quand elle est impossible sur cette machine : la condition est alors ignoree
+# (l'agent travaille) et l'onglet Hosts l'indique.
+POWER_DIR = '/sys/class/power_supply'
+THERMAL_DIR = '/sys/class/thermal'
+
+
+def on_ac():
+    """True sur secteur (ou machine sans batterie), False sur batterie, None si inconnu."""
+    try:
+        if os.name == 'nt':
+            import ctypes
+
+            class SPS(ctypes.Structure):
+                _fields_ = [('ACLineStatus', ctypes.c_ubyte), ('BatteryFlag', ctypes.c_ubyte),
+                            ('BatteryLifePercent', ctypes.c_ubyte), ('SystemStatusFlag', ctypes.c_ubyte),
+                            ('BatteryLifeTime', ctypes.c_ulong), ('BatteryFullLifeTime', ctypes.c_ulong)]
+            st = SPS()
+            if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(st)):
+                return None
+            if st.BatteryFlag == 128:           # pas de batterie : PC fixe
+                return True
+            return {0: False, 1: True}.get(st.ACLineStatus)
+        base = POWER_DIR
+        if not os.path.isdir(base):
+            return None
+        mains, battery = [], []
+        for name in os.listdir(base):
+            d = os.path.join(base, name)
+            kind = _read(os.path.join(d, 'type'))
+            if kind == 'Mains':
+                mains.append(_read(os.path.join(d, 'online')) == '1')
+            elif kind == 'Battery':
+                battery.append(_read(os.path.join(d, 'status')))
+        if mains:
+            return any(mains)
+        if not battery:
+            return True
+        return 'Discharging' not in battery
+    except Exception:
+        return None
+
+
+def _read(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ''
+
+
+def _windows_sessions():
+    """Sessions Windows ouvertes : liste de (verrouillee, minutes d'inactivite ou None). Lu depuis le compte SYSTEM
+    (WTSSessionInfoEx), qui ne voit pas directement le clavier de l'utilisateur."""
+    import ctypes
+    from ctypes import wintypes
+    wts = ctypes.windll.wtsapi32
+
+    class SessionInfo(ctypes.Structure):
+        _fields_ = [('SessionId', wintypes.DWORD), ('pWinStationName', wintypes.LPWSTR), ('State', ctypes.c_int)]
+    ptr, count = ctypes.POINTER(SessionInfo)(), wintypes.DWORD()
+    if not wts.WTSEnumerateSessionsW(None, 0, 1, ctypes.byref(ptr), ctypes.byref(count)):
+        raise OSError('WTSEnumerateSessions')
+    out = []
+    try:
+        for i in range(count.value):
+            si = ptr[i]
+            if si.SessionId == 0 or si.State != 0:      # session 0 (services) ou session deconnectee
+                continue
+            buf, size = ctypes.c_void_p(), wintypes.DWORD()
+            if not wts.WTSQuerySessionInformationW(None, si.SessionId, 25, ctypes.byref(buf), ctypes.byref(size)):
+                continue
+            try:
+                raw = ctypes.string_at(buf, size.value)
+            finally:
+                wts.WTSFreeMemory(buf)
+            if len(raw) < 208:
+                continue
+            # WTSINFOEXW : Level, puis (alignement 8) SessionId, SessionState, SessionFlags, WinStationName[33],
+            # UserName[21], DomainName[18], puis LogonTime, ConnectTime, DisconnectTime, LastInputTime, CurrentTime
+            flags = int.from_bytes(raw[16:20], 'little', signed=True)
+            user = raw[86:128].decode('utf-16-le', 'ignore').split('\x00')[0]
+            if not user:
+                continue
+            last, now = int.from_bytes(raw[192:200], 'little'), int.from_bytes(raw[200:208], 'little')
+            idle = (now - last) / 6e8 if last and now >= last else None
+            out.append((flags == 0, idle))      # WTS_SESSIONSTATE_LOCK = 0, UNLOCK = 1
+    finally:
+        wts.WTSFreeMemory(ptr)
+    return out
+
+
+def _linux_sessions():
+    p = subprocess.run(['loginctl', 'list-sessions', '--no-legend'], capture_output=True, text=True, timeout=10)
+    if p.returncode != 0:
+        raise OSError(p.stderr.strip() or 'loginctl')
+    out = []
+    for line in p.stdout.splitlines():
+        sid = line.split()[0] if line.split() else ''
+        if not sid:
+            continue
+        q = subprocess.run(['loginctl', 'show-session', sid, '-p', 'Class', '-p', 'Active', '-p', 'Remote',
+                            '-p', 'LockedHint', '-p', 'IdleHint', '-p', 'IdleSinceHint'],
+                           capture_output=True, text=True, timeout=10)
+        v = dict(x.split('=', 1) for x in q.stdout.splitlines() if '=' in x)
+        if v.get('Class') != 'user' or v.get('Active') != 'yes' or v.get('Remote') == 'yes':
+            continue
+        since = int(v.get('IdleSinceHint') or 0)
+        idle = (time.time() - since / 1e6) / 60 if v.get('IdleHint') == 'yes' and since else 0.0
+        out.append((v.get('LockedHint') == 'yes', idle))
+    return out
+
+
+def user_active(idle_minutes):
+    """True si quelqu'un utilise la machine (session ouverte, deverrouillee, activite recente), False sinon,
+    None si on ne peut pas le savoir."""
+    try:
+        sessions = _windows_sessions() if os.name == 'nt' else _linux_sessions()
+    except Exception:
+        return None
+    for locked, idle in sessions:
+        if not locked and (idle is None or idle < idle_minutes):
+            return True
+    return False
+
+
+_TEMP = {'t': 0.0, 'v': None}
+
+
+def temperature():
+    """Temperature la plus haute (degres) parmi les GPU NVIDIA et les sondes du processeur, None si inconnue.
+    Mesuree au plus une fois par minute (la lecture WMI sous Windows prend une seconde)."""
+    if time.time() - _TEMP['t'] < 60:
+        return _TEMP['v']
+    temps = []
+    try:
+        p = subprocess.run(['nvidia-smi', '--query-gpu=temperature.gpu', '--format=csv,noheader,nounits'],
+                           capture_output=True, text=True, timeout=15)
+        temps += [float(x) for x in p.stdout.split() if x.replace('.', '', 1).isdigit()]
+    except Exception:
+        pass
+    try:
+        if os.name == 'nt':
+            p = subprocess.run(['powershell', '-NoProfile', '-Command',
+                                '(Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature).'
+                                'CurrentTemperature'], capture_output=True, text=True, timeout=20)
+            temps += [int(x) / 10 - 273.15 for x in p.stdout.split() if x.isdigit() and int(x) > 2732]
+        else:
+            base = THERMAL_DIR
+            for z in os.listdir(base) if os.path.isdir(base) else []:
+                v = _read(os.path.join(base, z, 'temp'))
+                if v.lstrip('-').isdigit() and 0 < int(v) < 150000:
+                    temps.append(int(v) / 1000)
+    except Exception:
+        pass
+    _TEMP.update(t=time.time(), v=round(max(temps)) if temps else None)
+    return _TEMP['v']
+
+
+def in_hours(pol, now=None):
+    t = time.localtime(now)
+    if pol.get('weekend_all_day') and t.tm_wday >= 5:
+        return True
+    h = pol.get('hours') or ''
+    if not h:
+        return True
+    a, b = [int(x[:2]) * 60 + int(x[3:]) for x in h.split('-')]
+    m = t.tm_hour * 60 + t.tm_min
+    return a <= m < b if a < b else (m >= a or m < b)      # plage qui passe minuit (18:00-08:00)
+
+
+def check_conditions(pol):
+    """Raison pour laquelle l'agent ne doit pas travailler maintenant ('' si rien ne l'en empeche),
+    plus l'etat de chaque condition pour l'onglet Hosts. hot : seule la temperature bloque."""
+    state = {}
+    reasons = []
+    if not in_hours(pol):
+        reasons.append('hors des plages horaires (%s)' % pol['hours'])
+    if pol.get('ac_only'):
+        ac = on_ac()
+        state['ac'] = ac
+        if ac is False:
+            reasons.append('sur batterie')
+    if pol.get('idle_only'):
+        busy = user_active(pol.get('idle_minutes') or 10)
+        state['user'] = busy
+        if busy:
+            reasons.append('PC utilise')
+    hot = False
+    if pol.get('max_temp'):
+        t = temperature()
+        state['temp'] = t
+        # hysteresis de 5 degres : on reprend quand la machine a refroidi
+        limit = pol['max_temp'] - 5 if STATE.get('hot') else pol['max_temp']
+        hot = t is not None and t >= limit
+        if hot:
+            reasons.append('trop chaud (%d degres)' % t)
+    STATE['hot'] = hot
+    return ', '.join(reasons), state, hot and len(reasons) == 1
+
+
+def update_conditions():
+    try:
+        why, state, only_hot = check_conditions(STATE.get('policy') or {})
+    except Exception as e:
+        log('conditions : %s' % e)
+        return
+    if why != STATE.get('waiting'):
+        log('conditions : %s' % (why or 'remplies, reprise du travail'))
+    STATE.update(waiting=why, conditions=state, only_hot=only_hot)
+
+
+def conditions_loop():
+    """Evalue les conditions toutes les 15 s (le heartbeat les remonte au hub)."""
+    while not STOP.is_set():
+        update_conditions()
+        STOP.wait(15)
+
+
+def must_yield():
+    """Un encodage en cours doit-il etre rendu au hub ? (pas pour la temperature : l'encodage chauffe forcement)"""
+    return bool(STATE.get('waiting')) and not STATE.get('only_hot') and (STATE.get('policy') or {}).get('interrupt', True)
+
+
+def popen_priority():
+    """Options de subprocess pour faire tourner ffmpeg en priorite basse (le PC reste fluide pour l'utilisateur)."""
+    if not (STATE.get('policy') or {}).get('low_priority'):
+        return {}
+    if os.name == 'nt':
+        return {'creationflags': 0x00004000}        # BELOW_NORMAL_PRIORITY_CLASS
+    return {'preexec_fn': lambda: os.nice(10)}
 
 
 # ------------------------------------------------------------------ encodage d'un episode
@@ -337,7 +575,7 @@ def build_cmd(job, gpu, src, out, hwdecode):
 def run_ffmpeg(job, cmd, report):
     """Lance ffmpeg, remonte la progression au hub, s'arrete si le hub demande l'annulation."""
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8',
-                         errors='replace')
+                         errors='replace', **popen_priority())
     err = []
     threading.Thread(target=lambda: err.extend(p.stderr.readlines()), daemon=True).start()
     dur = float(job.get('duration') or 0)
@@ -481,6 +719,9 @@ def process(job, gpu):
     out = os.path.join(work, 'out.mkv')
 
     def report(pct, phase, speed):
+        if phase != 'upload' and must_yield():
+            yielded['why'] = STATE.get('waiting')
+            return True         # arrete ffmpeg (ou le telechargement) : le fichier est rendu au hub
         try:
             return bool(call('POST', '/api/agent/jobs/%d/progress' % job['id'],
                              {'progress': round(pct, 1), 'phase': phase, 'speed': speed}, timeout=15,
@@ -488,10 +729,16 @@ def process(job, gpu):
         except Exception:
             return False
 
+    yielded = {}
+
     def fail(reason, final=False):
-        log('job %d : echec : %s' % (job['id'], reason))
+        requeue = bool(yielded)
+        if requeue:
+            reason = yielded['why']
+        log('job %d : %s : %s' % (job['id'], 'rendu au hub' if requeue else 'echec', reason))
         try:
-            call('POST', '/api/agent/jobs/%d/fail' % job['id'], {'reason': reason, 'final': final}, job=job)
+            call('POST', '/api/agent/jobs/%d/fail' % job['id'], {'reason': reason, 'final': final and not requeue,
+                                                                 'requeue': requeue}, job=job)
         except Exception as e:
             log('impossible de prevenir le hub : %s' % e)
 
@@ -628,6 +875,10 @@ def heartbeat_loop():
     while not STOP.is_set():
         try:
             r = call('POST', '/api/agent/heartbeat', {'info': host_info()})
+            pol = r.get('policy') or {}
+            if pol != STATE.get('policy'):     # nouvelles conditions : appliquees avant qu'un worker prenne un fichier
+                STATE['policy'] = pol
+                update_conditions()
             STATE.update(enabled=r.get('enabled', False), gpus=r.get('gpus_enabled', []), paused=r.get('paused', False))
             maybe_migrate(r.get('hub_url'))
             if r.get('update') and not STATE['updating']:
@@ -646,7 +897,7 @@ def heartbeat_loop():
 def worker_loop(gpu):
     while not STOP.is_set():
         if STATE['enabled'] and not STATE['paused'] and not STATE['updating'] and gpu in STATE['gpus'] \
-                and slot_ok(gpu):
+                and not STATE.get('waiting') and slot_ok(gpu):
             with BUSY_LOCK:
                 BUSY.add(gpu)
             try:
@@ -669,6 +920,7 @@ def cmd_run(a):
     CFG['dir'] = a.dir
     log('agent %s demarre (hub %s)' % (VERSION, CFG['hub']))
     threading.Thread(target=heartbeat_loop, daemon=True).start()
+    threading.Thread(target=conditions_loop, daemon=True).start()
     started = set()
     while not STOP.is_set():
         for g in gpu_info():

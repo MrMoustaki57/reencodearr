@@ -156,3 +156,6 @@ code.cmd{display:block;background:var(--bg);border:1px solid var(--line);padding
 .fail-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .fail-head h3{margin:0;display:flex;align-items:center;gap:8px}
 .fail-group .hint{margin:0}
+.form{display:flex;flex-direction:column;gap:10px;margin:8px 0}
+.form label{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.form input:not([type=checkbox]){max-width:12em}

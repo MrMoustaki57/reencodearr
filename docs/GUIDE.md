@@ -137,6 +137,25 @@ et lance `EpisodeSearch` sur les épisodes devenus manquants. Pour un film, c'es
 `MoviesSearch` s'il est surveillé et n'a plus de fichier. Chaque bibliothèque a sa propre `.quarantaine/`, vidée à la
 main dans Paramètres.
 
+## Conditions de travail (PC de bureau, portables)
+
+Bouton **Conditions de travail** d'un host (agent 1.8.0 ou plus récent) : le host ne prend un fichier que si toutes
+les conditions cochées sont remplies.
+
+- **Sur secteur** : rien sur batterie. Une machine sans batterie compte comme sur secteur.
+- **PC verrouillé ou inutilisé** : personne de connecté, session verrouillée, ou aucune activité depuis N minutes.
+  Sous Windows, l'agent (compte SYSTEM) lit l'état des sessions (WTS) ; sous Linux, `loginctl`. Les connexions à
+  distance (SSH) ne comptent pas.
+- **Plage horaire**, par exemple `18:00-08:00` (heure de la machine), avec ou sans le week-end entier.
+- **Température maximale** : GPU NVIDIA (`nvidia-smi`) et sondes du processeur (`/sys/class/thermal`, WMI sous
+  Windows). L'encodage suivant attend que la machine soit redescendue 5 °C sous la limite.
+- **Priorité basse** : ffmpeg tourne en priorité « inférieure à la normale », le PC reste fluide.
+
+Par défaut, quand une condition tombe pendant un encodage (portable débranché, utilisateur de retour), l'agent rend le
+fichier au hub : il repart en file **sans tentative perdue**. Décochez « Rendre le fichier en cours » pour laisser
+l'encodage finir. La température n'interrompt jamais un encodage. La carte du host affiche « En attente : … » et
+signale une condition que la machine ne sait pas détecter (elle est alors ignorée).
+
 ## Onglet Échecs
 
 Un fichier qui a épuisé ses tentatives apparaît dans l'onglet **Échecs** (le compteur orange en donne le nombre). Les
@@ -218,6 +237,8 @@ persistante (même host, ancien jeton refusé, encodage remis en file), révocat
 agent en conteneur et un ancien agent en service systemd.
 `python tests/test_pistes.py` (quelques secondes, ffmpeg facultatif) : sous-titres au codec inconnu et jaquettes
 ignorés, pièces jointes conservées, signes de vie pendant un encodage sans progression, annulation.
+`python tests/test_conditions.py` (quelques secondes, sans ffmpeg) : conditions de travail (validation, plages
+horaires, secteur, PC utilisé, température, fichier rendu sans tentative perdue).
 `python tests/test_echecs.py` (quelques secondes, sans ffmpeg) : onglet Échecs (causes, relance groupée, mise à
 l'écart).
 `python tests/test_migration_hub.py` (quelques secondes, sans ffmpeg) : changement d'adresse du hub propagé aux

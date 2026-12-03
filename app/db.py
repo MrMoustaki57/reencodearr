@@ -83,6 +83,8 @@ def init(path):
         _conn.execute('ALTER TABLE enroll_codes ADD COLUMN host_id INTEGER')
     if 'dismissed' not in {r[1] for r in _conn.execute('PRAGMA table_info(jobs)')}:   # hub 1.17.0 : vue Echecs
         _conn.execute('ALTER TABLE jobs ADD COLUMN dismissed INTEGER DEFAULT 0')
+    if 'policy' not in {r[1] for r in _conn.execute('PRAGMA table_info(hosts)')}:   # hub 1.18.0 : conditions de travail
+        _conn.execute("ALTER TABLE hosts ADD COLUMN policy TEXT DEFAULT '{}'")
 
 
 @contextmanager

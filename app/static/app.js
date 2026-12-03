@@ -539,7 +539,7 @@ $('#failRetryAll').onclick = () => failAct('retry', (S.failGroups || []).flatMap
 
 // ------------------------------------------------------------------ hosts
 async function loadHosts() {
-  const d = await api('GET', '/api/hosts'); const h = JSON.stringify(d.hosts);
+  const d = await api('GET', '/api/hosts'); S.hosts = d.hosts; const h = JSON.stringify(d.hosts);
   if (S.hash.hosts === h) return; S.hash.hosts = h;
   if (document.activeElement && document.activeElement.closest('#hostList') && document.activeElement.type === 'checkbox') return;
   $('#hostList').innerHTML = d.hosts.length ? d.hosts.map(hs => `<div class="host" data-id="${esc(hs.id)}">
@@ -550,7 +550,52 @@ async function loadHosts() {
       <span><b>${g.id === 'cpu' ? 'CPU' : g.id === 'qsv' ? 'GPU Intel' : 'GPU ' + esc(g.id)}</b> ${esc(g.name)}${g.mem_total ? `<small>${esc(g.mem_used)}/${esc(g.mem_total)} Mo de VRAM utilisés</small>` : g.id === 'qsv' ? '<small>encodage matériel Intel (HEVC hevc_qsv)</small>' : '<small>encodage logiciel : lent, à éviter sauf besoin</small>'}
       ${hs.running.filter(r => String(r.gpu) === String(g.id)).map(r => `<small>▶ ${esc(r.series)} — ${esc(r.file)} (${Math.round(r.progress)} %, ${esc(PHASE[r.phase] || r.phase)})</small>`).join('')}</span></label>`).join('')}
     ${hostUpdate(hs)}
-    <div class="host-acts"><button class="btn small danger" data-del>Retirer ce host</button>${hs.update.outdated && !hs.update.updating ? `<button class="btn small" data-upd ${hs.online ? '' : 'disabled title="host hors ligne"'}>Mettre à jour l'agent (${esc(hs.agent_version)} → ${esc(hs.update.latest)})</button>` : ''}</div></div>`).join('') : '<div class="empty">Aucun host. Cliquez sur « Ajouter un host ».</div>';
+    ${hostPolicy(hs)}
+    <div class="host-acts"><button class="btn small danger" data-del>Retirer ce host</button><button class="btn small" data-pol>Conditions de travail</button>${hs.update.outdated && !hs.update.updating ? `<button class="btn small" data-upd ${hs.online ? '' : 'disabled title="host hors ligne"'}>Mettre à jour l'agent (${esc(hs.agent_version)} → ${esc(hs.update.latest)})</button>` : ''}</div></div>`).join('') : '<div class="empty">Aucun host. Cliquez sur « Ajouter un host ».</div>';
+}
+function policyText(p) {
+  const t = [];
+  if (p.hours) t.push('de ' + p.hours.replace('-', ' à ') + (p.weekend_all_day ? ', toute la journée le week-end' : ''));
+  if (p.ac_only) t.push('sur secteur');
+  if (p.idle_only) t.push(`PC verrouillé ou inutilisé depuis ${p.idle_minutes} min`);
+  if (p.max_temp) t.push(`sous ${p.max_temp} °C`);
+  if (p.low_priority) t.push('priorité basse');
+  return t;
+}
+function hostPolicy(hs) {
+  const p = hs.policy || {}, t = policyText(p), c = hs.conditions || {};
+  if (!t.length) return '';
+  const unknown = [p.ac_only && c.ac === null && 'secteur', p.idle_only && c.user === null && 'utilisation du PC', p.max_temp && c.temp === null && 'température'].filter(Boolean);
+  return `<div class="muted">Travaille seulement ${esc(t.join(' · '))}${p.interrupt ? '' : ' (un encodage commencé va à son terme)'}${c.temp != null ? ` · ${esc(c.temp)} °C` : ''}</div>`
+    + (!hs.policy_supported && hs.agent_version ? `<div class="ep-issue">⚠ Agent ${esc(hs.agent_version)} : ces conditions demandent l'agent 1.8.0 ou plus récent. Mettez-le à jour.</div>` : '')
+    + (hs.waiting ? `<div class="warn-txt">⏸ En attente : ${esc(hs.waiting)}</div>` : '')
+    + (unknown.length ? `<div class="hint">Non détectable sur cette machine, donc ignoré : ${esc(unknown.join(', '))}.</div>` : '');
+}
+async function editPolicy(hs) {
+  const p = hs.policy || {};
+  const ok = await dialog(`<h3>Conditions de travail : ${esc(hs.name)}</h3>
+    <p class="hint">Pour les PC de bureau et les portables : le host ne prend un fichier que si toutes les conditions cochées sont remplies.</p>
+    <div class="form">
+    <label class="sort"><input type="checkbox" id="p_ac" ${p.ac_only ? 'checked' : ''}> Seulement sur secteur (pas sur batterie)</label>
+    <label class="sort"><input type="checkbox" id="p_idle" ${p.idle_only ? 'checked' : ''}> Seulement quand le PC est verrouillé, sans session ouverte, ou inutilisé depuis
+      <input id="p_idle_min" type="number" min="1" max="240" value="${esc(p.idle_minutes || 10)}" style="width:5em"> min</label>
+    <label>Plage horaire (vide = toute la journée) <input id="p_hours" placeholder="18:00-08:00" value="${esc(p.hours || '')}"></label>
+    <label class="sort"><input type="checkbox" id="p_we" ${p.weekend_all_day !== false ? 'checked' : ''}> Toute la journée le samedi et le dimanche</label>
+    <label>Température maximale en °C (0 = pas de limite) <input id="p_temp" type="number" min="0" max="110" value="${esc(p.max_temp || 0)}"></label>
+    <label class="sort"><input type="checkbox" id="p_int" ${p.interrupt !== false ? 'checked' : ''}> Rendre le fichier en cours dès qu'une condition n'est plus remplie (il repart en file sans tentative perdue)</label>
+    <label class="sort"><input type="checkbox" id="p_low" ${p.low_priority ? 'checked' : ''}> ffmpeg en priorité basse (le PC reste fluide pour son utilisateur)</label>
+    </div>
+    <p class="hint">La température n'interrompt jamais un encodage : elle retarde seulement le suivant, jusqu'à 5 °C sous la limite.</p>`,
+    [{ label: 'Annuler', value: false }, { label: 'Enregistrer', value: true, cls: 'primary' }]);
+  if (!ok) return;
+  try {
+    await api('PATCH', '/api/hosts/' + hs.id, { policy: {
+      ac_only: $('#p_ac').checked, idle_only: $('#p_idle').checked, idle_minutes: parseInt($('#p_idle_min').value, 10) || 10,
+      hours: $('#p_hours').value.trim(), weekend_all_day: $('#p_we').checked, max_temp: parseInt($('#p_temp').value, 10) || 0,
+      interrupt: $('#p_int').checked, low_priority: $('#p_low').checked } });
+    toast('Conditions enregistrées : le host les applique dans les 15 secondes.');
+  } catch (err) { toast(err.message, 6000); }
+  S.hash.hosts = ''; loadHosts();
 }
 function hostUpdate(hs) {
   const u = hs.update || {};
@@ -568,6 +613,7 @@ $('#hostList').onchange = async e => {
 };
 $('#hostList').onclick = async e => {
   const card = e.target.closest('.host');
+  if (e.target.dataset.pol !== undefined) return editPolicy(S.hosts.find(x => String(x.id) === card.dataset.id));
   if (e.target.dataset.upd !== undefined) {
     if (!await ask('Mettre à jour l\'agent', 'Ses encodages en cours sont interrompus et remis en file (sans tentative perdue) ; un envoi déjà commencé va à son terme.', 'Mettre à jour')) return;
     try { await api('POST', '/api/hosts/' + card.dataset.id + '/update'); toast('Mise à jour demandée'); } catch (err) { toast(err.message); }

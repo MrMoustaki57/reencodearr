@@ -157,12 +157,23 @@ def _clean_info(info):
         out['gpus'] = [{'id': str(g['id'])[:16], 'name': str(g.get('name') or '')[:80],
                         'mem_total': _int(g.get('mem_total')), 'mem_used': _int(g.get('mem_used'))}
                        for g in info['gpus'][:64] if isinstance(g, dict) and g.get('id') is not None]
-    for k, n in (('platform', 80), ('version', 20), ('ffmpeg', 260), ('nvenc_error', 200)):
+    for k, n in (('platform', 80), ('version', 20), ('ffmpeg', 260), ('nvenc_error', 200), ('waiting', 200)):
         if info.get(k) is not None:
             out[k] = str(info[k])[:n]
     for k in ('nvenc', 'qsv', 'vaapi', 'amf', 'self_update'):
         if isinstance(info.get(k), bool):
             out[k] = info[k]
+    # conditions de travail (agent >= 1.8.0) : True / False / None (non detectable), temperature en degres
+    c = info.get('conditions')
+    if isinstance(c, dict):
+        out['conditions'] = {k: c[k] for k in ('ac', 'user') if k in c and (c[k] is None or isinstance(c[k], bool))}
+        if 'temp' in c and (c['temp'] is None or (isinstance(c['temp'], (int, float)) and -50 < c['temp'] < 200)):
+            out['conditions']['temp'] = None if c['temp'] is None else round(c['temp'])
+    # lecture directe des sources sur le partage (agent >= 1.10.0)
+    d = info.get('direct')
+    if isinstance(d, dict):
+        out['direct'] = {'used': _int(d.get('used')), 'fallback': _int(d.get('fallback')),
+                         'why': str(d.get('why') or '')[:200]}
     return out
 
 
@@ -851,6 +862,7 @@ def _host_view(h, hub_url):
             'ffmpeg': info.get('ffmpeg'), 'nvenc': info.get('nvenc'), 'nvenc_error': info.get('nvenc_error'),
             'qsv': bool(info.get('qsv')), 'vaapi': bool(info.get('vaapi')), 'amf': bool(info.get('amf')),
             'policy': agents.policy(h), 'waiting': info.get('waiting') or '', 'conditions': info.get('conditions') or {},
+            'direct': info.get('direct') or {},
             'policy_supported': agents.vtuple(info.get('version')) >= (1, 8, 0),
             'reusable_key': bool(db.one('SELECT 1 FROM enroll_codes WHERE host_id=?', (h['id'],))),
             'running': [{'gpu': r['gpu'], 'series': library.display(r['series']), 'file': r['path'].rsplit('/', 1)[-1],

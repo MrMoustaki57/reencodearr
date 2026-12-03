@@ -11,7 +11,8 @@ _settings_json = None      # reglages fusionnes avec les valeurs par defaut, gar
 _settings_ver = None       # PRAGMA data_version lors de la mise en cache : change si un autre processus ecrit la base
 
 DEFAULTS = {
-    'known_ips': [],                  # adresses deja vues a la connexion (alerte sur une nouvelle adresse)
+    'known_ips': [],
+    'quarantine_alert_gb': 200,       # alerte quand la quarantaine depasse ce volume (0 = jamais)                  # adresses deja vues a la connexion (alerte sur une nouvelle adresse)
     'quality': {'cq': 28, 'preset': 'p6', 'tune': 'hq', 'lookahead': 32, 'bframes': 3,
                 'cpu_crf': 28, 'cpu_preset': 'medium', 'maxrate_pct': 70,
                 # GPU Intel (Quick Sync, agent >= 1.6.0) : qualite constante ICQ, meme echelle que le CQ de NVENC

@@ -557,7 +557,58 @@ def purge_quarantine():
     info = quarantine_info()
     for root in library.quarantine_roots():
         shutil.rmtree(root, ignore_errors=True)
+    QUARANTINE.update(files=0, size=0, t=time.time(), alerted=False)
     return info
+
+
+# taille de la quarantaine, mesuree en tache de fond (parcourir les dossiers a chaque rafraichissement couterait cher)
+QUARANTINE = {'files': 0, 'size': 0, 't': 0.0, 'alerted': False}
+
+
+def quarantine_alert():
+    """Texte d'alerte si la quarantaine depasse le seuil reglable (Go), sinon ''."""
+    limit = db.get_settings()['quarantine_alert_gb']
+    if not limit or QUARANTINE['size'] < limit * 1e9:
+        return ''
+    n = QUARANTINE['files']
+    return 'La quarantaine occupe %.0f Go (%d fichier%s), au-delà du seuil de %d Go : videz-la dans Paramètres si les ' \
+           'encodages vous conviennent.' % (QUARANTINE['size'] / 1e9, n, 's' if n > 1 else '', limit)
+
+
+def quarantine_check():
+    """Mesure la quarantaine ; une ligne au journal quand elle franchit le seuil (une seule fois par depassement)."""
+    QUARANTINE.update(quarantine_info(), t=time.time())
+    alert = quarantine_alert()
+    if alert and not QUARANTINE['alerted']:
+        journal.warn('system', alert)
+    QUARANTINE['alerted'] = bool(alert)
+
+
+def quarantine_loop():
+    while True:
+        try:
+            quarantine_check()
+        except Exception as e:
+            journal.error('system', 'mesure de la quarantaine : %s' % e)
+        time.sleep(600)
+
+
+def throughput(window=6 * 3600):
+    """Debit recent de la ferme (octets de source traites par seconde, tous hosts confondus), mesure sur les
+    fichiers termines dans la fenetre ; None si trop peu de donnees."""
+    now = time.time()
+    r = db.one("SELECT COUNT(*) n, COALESCE(SUM(src_size),0) s, MIN(started) t0 FROM jobs "
+               "WHERE status IN ('done','skipped') AND finished>? AND started IS NOT NULL", (now - window,))
+    if not r or (r['n'] or 0) < 2 or not r['t0'] or now - r['t0'] < 600:
+        return None
+    return r['s'] / (now - r['t0'])
+
+
+def queue_remaining():
+    """Octets de source qui restent a traiter dans la file (en attente + reste des encodages en cours)."""
+    r = db.one("SELECT COALESCE(SUM(CASE WHEN status='queued' THEN src_size ELSE src_size*(100-progress)/100 END),0) s "
+               "FROM jobs WHERE status IN ('queued','claimed','encoding','uploading')")
+    return int(r['s'] or 0)
 
 
 def start_background():
@@ -568,3 +619,4 @@ def start_background():
     requeue_pending_verifications()
     threading.Thread(target=verify_loop, daemon=True, name='verify').start()
     threading.Thread(target=reaper_loop, daemon=True, name='reaper').start()
+    threading.Thread(target=quarantine_loop, daemon=True, name='quarantine').start()

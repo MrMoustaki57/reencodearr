@@ -219,13 +219,13 @@ def _record_permanent_failure(j, reason):
         db.run('UPDATE episodes SET bad=1,issues=? WHERE path=?', (json.dumps(issues), j['path']))
 
 
-def fail(job_id, host_id, reason, final=False, token=None):
+def fail(job_id, host_id, reason, final=False, token=None, requeue=False):
     """Echec cote agent : remise en file tant qu'il reste des tentatives, sinon echec definitif."""
     with db.tx():       # le reaper et l'agent peuvent signaler le meme job en meme temps
-        _fail(job_id, host_id, reason, final, token)
+        _fail(job_id, host_id, reason, final, token, requeue)
 
 
-def _fail(job_id, host_id, reason, final, token):
+def _fail(job_id, host_id, reason, final, token, requeue=False):
     j = db.one('SELECT * FROM jobs WHERE id=?', (job_id,))
     # Un job deja recu ('verifying') appartient au hub : un echec signale par l'agent (reponse a l'envoi perdue,
     # par exemple) ne doit ni effacer le fichier en cours de verification ni remettre le job en file.
@@ -246,6 +246,11 @@ def _fail(job_id, host_id, reason, final, token):
             job_id, j['path'].rsplit('/', 1)[-1]))
         db.run("UPDATE jobs SET status='queued',host_id=NULL,gpu=NULL,progress=0,phase='',speed='',cancel=0,"
                "attempts=MAX(attempts-1,0),error='machine redemarree' WHERE id=?", (job_id,))
+    elif requeue and not j['cancel']:   # rendu par l'agent (conditions de travail) : sans penalite
+        journal.info('queue', 'job %d rendu par son host (%s), remis en file (%s)' % (
+            job_id, reason, j['path'].rsplit('/', 1)[-1]))
+        db.run("UPDATE jobs SET status='queued',host_id=NULL,gpu=NULL,progress=0,phase='',speed='',cancel=0,"
+               "attempts=MAX(attempts-1,0),error=? WHERE id=?", ('rendu : ' + reason, job_id))
     elif j['cancel']:
         journal.info('queue', 'job %d annule (%s)' % (job_id, j['path'].rsplit('/', 1)[-1]))
         db.run("UPDATE jobs SET status='canceled',finished=?,error='annule' WHERE id=?", (time.time(), job_id))

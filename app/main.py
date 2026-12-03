@@ -848,6 +848,8 @@ def _host_view(h, hub_url):
             'update': agents.view(h, info, hub_url),
             'ffmpeg': info.get('ffmpeg'), 'nvenc': info.get('nvenc'), 'nvenc_error': info.get('nvenc_error'),
             'qsv': bool(info.get('qsv')),
+            'policy': agents.policy(h), 'waiting': info.get('waiting') or '', 'conditions': info.get('conditions') or {},
+            'policy_supported': agents.vtuple(info.get('version')) >= (1, 8, 0),
             'reusable_key': bool(db.one('SELECT 1 FROM enroll_codes WHERE host_id=?', (h['id'],))),
             'running': [{'gpu': r['gpu'], 'series': library.display(r['series']), 'file': r['path'].rsplit('/', 1)[-1],
                          'progress': r['progress'], 'phase': r['phase']} for r in running]}
@@ -889,6 +891,12 @@ async def host_patch(host_id: int, request: Request, user=Depends(ui)):
         raise HTTPException(404)
     if 'gpus_enabled' in b and not isinstance(b['gpus_enabled'], list):
         raise HTTPException(400, 'gpus_enabled : liste attendue')
+    if 'policy' in b:
+        try:
+            pol = agents.check_policy(b['policy'])
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        db.run('UPDATE hosts SET policy=? WHERE id=?', (json.dumps(pol), host_id))
     if 'enabled' in b:
         db.run('UPDATE hosts SET enabled=? WHERE id=?', (1 if b['enabled'] else 0, host_id))
     if 'gpus_enabled' in b:
@@ -901,7 +909,7 @@ async def host_patch(host_id: int, request: Request, user=Depends(ui)):
         except Exception:
             raise HTTPException(400, 'nom deja utilise')
     journal.info('agent', '%s modifie le host %d : %s' % (user, host_id, json.dumps(
-        {k: b[k] for k in ('enabled', 'gpus_enabled', 'name') if k in b})[:300]))
+        {k: b[k] for k in ('enabled', 'gpus_enabled', 'name', 'policy') if k in b})[:300]))
     return {'ok': True}
 
 
@@ -1201,7 +1209,8 @@ async def agent_heartbeat(request: Request, host=Depends(agent)):
     # (agent >= 1.7.0), apres avoir verifie qu'elle repond et reconnait son jeton
     hub_url = (db.get_settings()['public_url'] or config.PUBLIC_URL).rstrip('/')
     return {'enabled': bool(host['enabled']), 'gpus_enabled': json.loads(gpus_enabled or '[]'),
-            'paused': db.get_settings()['paused'], 'update': todo == 'update', 'hub_url': hub_url}
+            'paused': db.get_settings()['paused'], 'update': todo == 'update', 'hub_url': hub_url,
+            'policy': agents.policy(host)}
 
 
 @app.post('/api/agent/claim')
@@ -1277,7 +1286,10 @@ async def agent_result(job_id: int, request: Request, host=Depends(agent)):
 @app.post('/api/agent/jobs/{job_id}/fail')
 async def agent_fail(job_id: int, request: Request, host=Depends(agent)):
     b = await _json(request)
-    jobs.fail(job_id, host['id'], str(b.get('reason', 'echec'))[:300], final=bool(b.get('final')), token=_token(request))
+    # requeue : l'agent rend le fichier parce que ses conditions de travail ne sont plus remplies (portable
+    # debranche, PC de nouveau utilise...) : remis en file sans tentative perdue
+    jobs.fail(job_id, host['id'], str(b.get('reason', 'echec'))[:300], final=bool(b.get('final')), token=_token(request),
+              requeue=bool(b.get('requeue')))
     return {'ok': True}
 
 

@@ -35,7 +35,7 @@ def ok(msg):
 # ------------------------------------------------------------------ detection
 real_run, real_status = subprocess.run, agent.encoder_status
 works = {}
-agent.encoder_status = lambda enc: (works.get(enc, False), '' if works.get(enc) else 'echec')
+agent.encoder_status = lambda enc, **k: (works.get(enc, False), '' if works.get(enc) else 'echec')
 agent.subprocess.run = lambda *a, **k: types.SimpleNamespace(stdout='', returncode=1)      # pas de nvidia-smi
 
 works.update(hevc_qsv=True)

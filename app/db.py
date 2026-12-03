@@ -14,7 +14,9 @@ DEFAULTS = {
     'quality': {'cq': 28, 'preset': 'p6', 'tune': 'hq', 'lookahead': 32, 'bframes': 3,
                 'cpu_crf': 28, 'cpu_preset': 'medium', 'maxrate_pct': 70,
                 # GPU Intel (Quick Sync, agent >= 1.6.0) : qualite constante ICQ, meme echelle que le CQ de NVENC
-                'qsv_quality': 25, 'qsv_preset': 'slow'},
+                'qsv_quality': 25, 'qsv_preset': 'slow',
+                # GPU AMD (VAAPI sous Linux, AMF sous Windows ; agent >= 1.9.0) : QP constant
+                'amd_qp': 24},
     'replace_mode': 'replace',        # replace = supprime l'original ; quarantine = le garde dans .quarantaine
     'bad_delete_mode': 'quarantine',  # delete | quarantine
     'rename': {'enabled': True, 'strip_tag': True, 'pad3': False},

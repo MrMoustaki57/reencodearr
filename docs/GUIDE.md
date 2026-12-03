@@ -95,6 +95,13 @@ pilote graphique Intel suffit ; sous Linux, installez `intel-media-va-driver` et
 25 par défaut, même échelle que le CQ de NVENC). Un portable encode nettement moins vite qu'une carte NVIDIA de bureau :
 branchez-le en Ethernet, le transfert des fichiers devient sinon plus long que l'encodage.
 
+**GPU AMD (agent 1.9.0 et plus)** : sous Linux, un GPU AMD apparaît comme « GPU VAAPI » (encodeur `hevc_vaapi`). Il faut
+`/dev/dri/renderD128` et le pilote VA-API de Mesa (`sudo apt install mesa-va-drivers`, déjà présent dans l'image Docker
+de l'agent, avec `/dev/dri` passé au conteneur). Une autre carte se choisit avec la variable `VAAPI_DEVICE`. Un GPU
+Intel passe par Quick Sync quand il le peut, et par VAAPI sinon. Sous Windows, un GPU AMD apparaît comme « GPU AMD »
+(encodeur `hevc_amf`, pilote AMD à jour). La qualité se règle dans Paramètres → « QP des GPU AMD et VAAPI » (24 par
+défaut, plus bas = meilleure qualité).
+
 **Pilote NVIDIA et version de ffmpeg** : le ffmpeg 8.x téléchargé par défaut (BtbN) exige le pilote NVIDIA **570 ou
 plus**. Avec un pilote plus ancien (par exemple le 550 des paquets Debian 13), NVENC ne marche pas et l'onglet Hosts
 l'indique. Deux solutions : mettre le pilote à jour, ou utiliser jellyfin-ffmpeg 7, qui accepte ces pilotes et les GPU
@@ -239,6 +246,7 @@ agent en conteneur et un ancien agent en service systemd.
 ignorés, pièces jointes conservées, signes de vie pendant un encodage sans progression, annulation.
 `python tests/test_conditions.py` (quelques secondes, sans ffmpeg) : conditions de travail (validation, plages
 horaires, secteur, PC utilisé, température, fichier rendu sans tentative perdue).
+`python tests/test_gpu_amd.py` (quelques secondes) : GPU AMD et VAAPI (slots, commandes ffmpeg, réglage).
 `python tests/test_echecs.py` (quelques secondes, sans ffmpeg) : onglet Échecs (causes, relance groupée, mise à
 l'écart).
 `python tests/test_migration_hub.py` (quelques secondes, sans ffmpeg) : changement d'adresse du hub propagé aux

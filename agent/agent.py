@@ -7,7 +7,8 @@ Aucune dependance hors bibliotheque standard. L'agent se connecte au hub (il n'o
   - il telecharge la source, encode en HEVC (NVENC, Quick Sync ou CPU), controle le resultat, le renvoie au hub.
 
 Identifiants des GPU (slots) : l'index nvidia-smi ('0', '1'...) pour NVIDIA, 'qsv' pour le GPU Intel integre ou
-Arc (Quick Sync), 'cpu' pour l'encodage logiciel.
+Arc (Quick Sync), 'vaapi' pour un GPU AMD (ou Intel sans Quick Sync) sous Linux, 'amf' pour un GPU AMD sous
+Windows, 'cpu' pour l'encodage logiciel.
 
 Usage :
   agent.py register --hub URL --code CODE --name NOM --ffmpeg CHEMIN --dir DOSSIER
@@ -40,7 +41,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.8.0'
+VERSION = '1.9.0'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -71,6 +72,9 @@ def call(method, path, body=None, timeout=30, job=None):
 
 
 QSV = 'qsv'          # identifiant du slot Intel Quick Sync
+VAAPI = 'vaapi'      # GPU AMD ou Intel sous Linux (VAAPI), quand Quick Sync n'est pas disponible
+AMF = 'amf'          # GPU AMD sous Windows (AMF)
+RENDER = os.environ.get('VAAPI_DEVICE') or '/dev/dri/renderD128'
 _HAS_NVIDIA = {'v': None}
 
 
@@ -87,6 +91,10 @@ def gpu_info():
     _HAS_NVIDIA['v'] = bool(gpus)
     if qsv_status()[0]:
         gpus.append({'id': QSV, 'name': 'Intel Quick Sync', 'mem_total': 0, 'mem_used': 0})
+    elif vaapi_status()[0]:         # un GPU Intel passe par Quick Sync quand il le peut (meilleure qualite)
+        gpus.append({'id': VAAPI, 'name': render_name(), 'mem_total': 0, 'mem_used': 0})
+    if amf_status()[0]:
+        gpus.append({'id': AMF, 'name': 'AMD (AMF)', 'mem_total': 0, 'mem_used': 0})
     gpus.append({'id': 'cpu', 'name': 'Processeur (libx265, lent)', 'mem_total': 0, 'mem_used': 0})
     return gpus
 
@@ -103,15 +111,17 @@ def ffmpeg_has(encoder):
 _TESTS = {}             # encodeur -> {'t', 'ok', 'err'}
 
 
-def encoder_status(encoder):
-    """(ok, message) : encode vraiment une image avec cet encodeur materiel. Resultat garde 10 minutes."""
+def encoder_status(encoder, pre=(), vf=()):
+    """(ok, message) : encode vraiment une image avec cet encodeur materiel. Resultat garde 10 minutes.
+    pre : options avant l'entree (peripherique VAAPI) ; vf : filtre (envoi de l'image vers le GPU)."""
     st = _TESTS.get(encoder)
     if st and time.time() - st['t'] < 600:
         return st['ok'], st['err']
     ok, err = False, ''
     if ffmpeg_has(encoder):
         try:
-            p = subprocess.run([CFG['ffmpeg'], '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'color=c=black:s=256x256',
+            p = subprocess.run([CFG['ffmpeg'], '-v', 'error', '-nostdin'] + list(pre) + [
+                                '-f', 'lavfi', '-i', 'color=c=black:s=256x256'] + list(vf) + [
                                 '-frames:v', '1', '-c:v', encoder, '-f', 'null', '-'],
                                capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
             ok = p.returncode == 0
@@ -191,12 +201,38 @@ def qsv_status():
     return encoder_status('hevc_qsv')
 
 
+def vaapi_status():
+    """GPU AMD (ou Intel sans Quick Sync) sous Linux : /dev/dri/renderD128 et le pilote VAAPI (mesa-va-drivers pour
+    AMD). Autre carte : variable d'environnement VAAPI_DEVICE."""
+    if os.name == 'nt':
+        return False, 'VAAPI : Linux seulement'
+    if not os.path.exists(RENDER):
+        return False, '%s absent' % RENDER
+    return encoder_status('hevc_vaapi', pre=['-vaapi_device', RENDER], vf=['-vf', 'format=nv12,hwupload'])
+
+
+def amf_status():
+    """GPU AMD sous Windows (pilote AMD Adrenalin ou Pro)."""
+    if os.name != 'nt':
+        return False, 'AMF : Windows seulement'
+    return encoder_status('hevc_amf')
+
+
+def render_name():
+    vendor = _read('/sys/class/drm/%s/device/vendor' % os.path.basename(RENDER)).lower()
+    return {'0x1002': 'AMD (VAAPI)', '0x8086': 'Intel (VAAPI)'}.get(vendor, 'GPU VAAPI')
+
+
 def slot_ok(gpu):
     """Le slot peut-il encoder en ce moment ?"""
     if gpu == 'cpu':
         return True
     if gpu == QSV:
         return qsv_status()[0]
+    if gpu == VAAPI:
+        return vaapi_status()[0]
+    if gpu == AMF:
+        return amf_status()[0]
     return nvenc_status()[0]
 
 
@@ -204,8 +240,9 @@ def host_info():
     gpus = gpu_info()
     info = {'gpus': gpus, 'platform': '%s %s' % (platform.system(), platform.release()),
             'version': VERSION, 'ffmpeg': CFG['ffmpeg'], 'self_update': True, 'qsv': qsv_status()[0],
+            'vaapi': any(g['id'] == VAAPI for g in gpus), 'amf': amf_status()[0],
             'waiting': STATE.get('waiting') or '', 'conditions': STATE.get('conditions') or {}}
-    if _HAS_NVIDIA['v'] or not info['qsv']:
+    if _HAS_NVIDIA['v'] or not (info['qsv'] or info['vaapi'] or info['amf']):
         # pas de NVIDIA mais Quick Sync qui marche : rien a signaler cote NVENC
         ok, err = nvenc_status()
         info.update(nvenc=ok, nvenc_error=err)
@@ -546,6 +583,20 @@ def build_cmd(job, gpu, src, out, hwdecode):
         # du hub ignore deja un resultat qui ne fait pas gagner assez de place.
         enc = ['-c:v:0', 'hevc_qsv', '-preset', str(q.get('qsv_preset') or 'slow'),
                '-global_quality', str(q.get('qsv_quality') or 25)]
+    elif gpu == VAAPI:
+        qp = str(q.get('amd_qp') or 24)
+        if hwdecode:
+            cmd += ['-hwaccel', 'vaapi', '-hwaccel_device', RENDER, '-hwaccel_output_format', 'vaapi']
+            enc = ['-c:v:0', 'hevc_vaapi', '-rc_mode', 'CQP', '-qp', qp]
+        else:       # decodage logiciel : l'image est envoyee au GPU (filtre sur la seule video encodee)
+            cmd += ['-vaapi_device', RENDER]
+            enc = ['-filter:v:0', 'format=nv12|vaapi,hwupload', '-c:v:0', 'hevc_vaapi', '-rc_mode', 'CQP', '-qp', qp]
+    elif gpu == AMF:
+        qp = str(q.get('amd_qp') or 24)
+        if hwdecode:
+            cmd += ['-hwaccel', 'd3d11va']
+        enc = ['-c:v:0', 'hevc_amf', '-usage', 'transcoding', '-quality', 'quality', '-rc', 'cqp',
+               '-qp_i', qp, '-qp_p', qp]
     else:
         if hwdecode:
             cmd += ['-hwaccel', 'cuda', '-hwaccel_device', gpu, '-hwaccel_output_format', 'cuda']
@@ -634,6 +685,10 @@ def check_decode(out, gpu):
     cmd = [CFG['ffmpeg'], '-v', 'error', '-nostdin']
     if gpu == QSV:
         cmd += ['-hwaccel', 'qsv']
+    elif gpu == VAAPI:
+        cmd += ['-hwaccel', 'vaapi', '-hwaccel_device', RENDER]
+    elif gpu == AMF:
+        cmd += ['-hwaccel', 'd3d11va']
     elif gpu != 'cpu':
         cmd += ['-hwaccel', 'cuda', '-hwaccel_device', gpu]
     cmd += LOCAL_ONLY + ['-i', out, '-map', '0:v:0', '-f', 'null', '-']

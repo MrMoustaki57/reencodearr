@@ -18,7 +18,7 @@ services:
     volumes:
       - ./agent-data:/data                     # jeton de l'agent et fichiers en cours d'encodage
     # devices:
-    #   - /dev/dri:/dev/dri                    # GPU Intel (Quick Sync)
+    #   - /dev/dri:/dev/dri                    # GPU Intel (Quick Sync) ou AMD (VAAPI)
     #   - /dev/nvidia-uvm:/dev/nvidia-uvm      # pilote NVIDIA des paquets Debian : voir « Docker et nvidia-uvm » dans
     #   - /dev/nvidia-uvm-tools:/dev/nvidia-uvm-tools   # docs/GUIDE.md
     deploy:

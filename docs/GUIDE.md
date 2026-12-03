@@ -177,6 +177,15 @@ carte du host compte les fichiers lus en direct et donne la raison du dernier re
 compte SYSTEM, qui accède au réseau avec le compte de la machine : le partage doit l'accepter (ou l'accès invité),
 sinon l'agent se rabat sur le téléchargement.
 
+## Temps restant, statistiques par machine, alerte de quarantaine
+
+- **File d'attente** : fin estimée de la file au rythme des 6 dernières heures (tous hosts confondus), et temps restant
+  de chaque encodage en cours.
+- **Statistiques** : par machine, fichiers et gain total, ceux des 7 derniers jours, et débit pendant l'encodage (Go
+  de source par heure, pour comparer un GPU et un portable) ; temps estimé pour encoder le reste de la bibliothèque.
+- **Alerte de quarantaine** : au-delà du seuil réglé dans Paramètres (200 Go par défaut, 0 = jamais), un bandeau
+  s'affiche en haut de l'interface et une ligne est écrite au journal. La taille est mesurée toutes les 10 minutes.
+
 ## Onglet Échecs
 
 Un fichier qui a épuisé ses tentatives apparaît dans l'onglet **Échecs** (le compteur orange en donne le nombre). Les
@@ -294,6 +303,8 @@ horaires, secteur, PC utilisé, température, fichier rendu sans tentative perdu
 `python tests/test_lecture_directe.py` (quelques secondes, sans ffmpeg) : lecture directe des sources sur le partage.
 `python tests/test_jetons_sessions.py` (quelques secondes, sans ffmpeg) : renouvellement du jeton d'un agent,
 sessions ouvertes, alerte de nouvelle adresse.
+`python tests/test_confort.py` (quelques secondes, sans ffmpeg) : temps restant, statistiques par machine, alerte
+de quarantaine.
 `python tests/test_echecs.py` (quelques secondes, sans ffmpeg) : onglet Échecs (causes, relance groupée, mise à
 l'écart).
 `python tests/test_migration_hub.py` (quelques secondes, sans ffmpeg) : changement d'adresse du hub propagé aux

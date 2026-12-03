@@ -52,6 +52,15 @@ Plus de détails : [guide complet](docs/GUIDE.md).
   Sonarr et Radarr.
 - Les agents doivent pouvoir joindre le hub à l'adresse `PUBLIC_URL` (port 8095 par défaut).
 
+## Contributeurs
+
+- [romain350](https://github.com/romain350) : auteur de Reencodearr (hub, agents, interface).
+- [MrMoustaki57](https://github.com/MrMoustaki57) : déploiement et tests en conditions réelles (VM GPU, portables
+  de bureau, migration depuis TrueNAS), retours de terrain et idées à l'origine de nombreuses améliorations
+  (Quick Sync, conditions de travail des portables, onglet Échecs, déménagement du hub).
+- Claude (Anthropic), assistant de code : revue du projet, corrections, GPU Intel et AMD, onglet Échecs, conditions de
+  travail, lecture directe, renouvellement des jetons, tests automatisés.
+
 ## Licence
 
 MIT, voir [LICENSE](LICENSE).

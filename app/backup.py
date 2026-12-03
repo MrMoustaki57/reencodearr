@@ -15,7 +15,7 @@ FORMAT_VERSION = 1
 SECTIONS = {
     'quality': ("Qualité d'encodage", ('quality',)),
     'replace': ('Remplacement et renommage', ('replace_mode', 'rename', 'tolerance_s', 'min_gain_pct', 'av1', 'max_attempts')),
-    'scan': ('Scan et épisodes défectueux', ('scan', 'bad_delete_mode')),
+    'scan': ('Scan et épisodes défectueux', ('scan', 'bad_delete_mode', 'quarantine_alert_gb')),
     'sonarr': ('Sonarr', ('sonarr',)),
     'radarr': ('Radarr', ('radarr',)),
     'posters': ('Affiches (TMDB / OMDb)', ('posters',)),

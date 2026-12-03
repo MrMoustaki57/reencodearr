@@ -342,7 +342,9 @@ def _queued():
 @app.get('/api/status')
 def status(user=Depends(ui)):
     """Etat leger pour l'en-tete (compteur de la file), interroge toutes les 3 s."""
-    return {'queued': _queued(), 'paused': db.get_settings()['paused'], 'failures': jobs.failures_count()}
+    alert = jobs.quarantine_alert()
+    return {'queued': _queued(), 'paused': db.get_settings()['paused'], 'failures': jobs.failures_count(),
+            'alerts': [alert] if alert else []}
 
 
 @app.get('/api/series')
@@ -532,12 +534,14 @@ def queue(user=Depends(ui)):
     rows = db.q("SELECT * FROM jobs WHERE status IN ('queued','claimed','encoding','uploading','verifying') "
                 "ORDER BY batch,id LIMIT 500")
     rows += db.q("SELECT * FROM jobs WHERE status IN ('done','failed','canceled','skipped') ORDER BY finished DESC LIMIT 80")
+    rate = jobs.throughput()
     return {'paused': db.get_settings()['paused'], 'queued': _queued(),
+            'eta_s': int(jobs.queue_remaining() / rate) if rate else None,
             'jobs': [{'id': r['id'], 'series': library.display(r['series']), 'kind': 'movie' if library.is_movie(r['series']) else 'series',
                       'file': r['path'].rsplit('/', 1)[-1],
                       'status': r['status'], 'progress': r['progress'], 'phase': r['phase'], 'speed': r['speed'],
                       'host': names.get(r['host_id']), 'gpu': r['gpu'], 'error': r['error'], 'attempts': r['attempts'],
-                      'in_size': r['src_size'], 'out_size': r['out_size']} for r in rows]}
+                      'in_size': r['src_size'], 'out_size': r['out_size'], 'started': r['started']} for r in rows]}
 
 
 @app.get('/api/logs')
@@ -643,8 +647,14 @@ def stats(user=Depends(ui)):
                  "AND finished IS NOT NULL GROUP BY d ORDER BY d" % (day, done))
     top = db.q("SELECT series, COUNT(*) n, SUM(src_size) a, SUM(out_size) b FROM jobs WHERE %s "
                "GROUP BY series ORDER BY SUM(src_size-out_size) DESC LIMIT 8" % done)
-    hosts = db.q("SELECT COALESCE(h.name,'?') name, COUNT(*) n, SUM(j.src_size-j.out_size) saved FROM jobs j "
-                 "LEFT JOIN hosts h ON h.id=j.host_id WHERE j.%s GROUP BY j.host_id ORDER BY saved DESC" % done.replace(' AND ', ' AND j.'))
+    week = time.time() - 7 * day
+    hosts = db.q("SELECT COALESCE(h.name,'?') name, COUNT(*) n, SUM(j.src_size-j.out_size) saved, "
+                 "SUM(CASE WHEN j.finished>? THEN 1 ELSE 0 END) wn, "
+                 "SUM(CASE WHEN j.finished>? THEN j.src_size-j.out_size ELSE 0 END) wsaved, "
+                 "SUM(j.src_size) src, SUM(j.finished-j.started) busy FROM jobs j "
+                 "LEFT JOIN hosts h ON h.id=j.host_id WHERE j.%s GROUP BY j.host_id ORDER BY saved DESC"
+                 % done.replace(' AND ', ' AND j.'), (week, week))
+    rate = jobs.throughput()
 
     # Ce qui reste a encoder, estime avec le ratio mesure (repli : -50 %).
     todo = db.q("SELECT COUNT(*) n, COALESCE(SUM(size),0) s FROM episodes "
@@ -657,9 +667,14 @@ def stats(user=Depends(ui)):
         'daily': [{'day': d['d'] * day, 'n': d['n'], 'saved': d['saved'] or 0} for d in daily],
         'series': [{'name': library.display(x['series']), 'movie': library.is_movie(x['series']), 'n': x['n'], 'before': x['a'], 'after': x['b'],
                     'saved': x['a'] - x['b']} for x in top],
-        'hosts': [{'name': x['name'], 'n': x['n'], 'saved': x['saved'] or 0} for x in hosts],
+        'hosts': [{'name': x['name'], 'n': x['n'], 'saved': x['saved'] or 0, 'week_n': x['wn'] or 0,
+                   'week_saved': x['wsaved'] or 0,
+                   # debit d'un GPU de ce host pendant qu'il encode (Go de source par heure)
+                   'gb_per_hour': round(x['src'] / x['busy'] * 3600 / 1e9, 1) if x['busy'] else None} for x in hosts],
         'todo': {'files': todo['n'] or 0, 'size': todo['s'] or 0, 'estimated_saving': int(todo['s'] * (1 - r)),
-                 'ratio_used': round(r, 3), 'measured': ratio is not None},
+                 'ratio_used': round(r, 3), 'measured': ratio is not None,
+                 'eta_s': int(todo['s'] / rate) if rate else None},
+        'rate_gb_per_hour': round(rate * 3600 / 1e9, 1) if rate else None,
     }
 
 
@@ -677,7 +692,9 @@ def _mask(s):
 
 @app.get('/api/settings')
 def get_settings(user=Depends(ui)):
-    return {'settings': _mask(db.get_settings()), 'quarantine': jobs.quarantine_info()}
+    q = jobs.quarantine_info()
+    jobs.QUARANTINE.update(q, t=time.time())
+    return {'settings': _mask(db.get_settings()), 'quarantine': q}
 
 
 def _coerce(default, v):
@@ -709,6 +726,8 @@ def _clean_settings(b):
                 b[k] = _coerce(d, b[k])
     except (TypeError, ValueError):
         raise HTTPException(400, 'valeur invalide dans les parametres')
+    if 'quarantine_alert_gb' in b:
+        b['quarantine_alert_gb'] = max(0, min(100000, b['quarantine_alert_gb']))
     q = b.get('quality')
     if q:
         for k, hi in (('cq', 51), ('lookahead', 64), ('bframes', 4), ('cpu_crf', 51), ('maxrate_pct', 300)):

@@ -55,6 +55,7 @@ async function api(method, path, body) {
   if (!r.ok) throw new Error(data.detail || ('erreur ' + r.status));
   return data;
 }
+const fmtEta = s => s == null ? '' : s < 90 ? 'moins de 2 min' : s < 3600 ? Math.round(s / 60) + ' min' : s < 48 * 3600 ? Math.floor(s / 3600) + ' h ' + String(Math.round(s % 3600 / 60)).padStart(2, '0') : Math.round(s / 86400) + ' jours';
 function toast(msg, ms = 3500) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, ms); }
 
 function dialog(html, buttons) {
@@ -315,6 +316,8 @@ async function loadBadge() {
   const d = await api('GET', '/api/status'); S.queued = d.queued; S.paused = d.paused; S.failures = d.failures;
   $('#qCount').textContent = S.queued || '';
   $('#fCount').textContent = S.failures || '';
+  const al = (d.alerts || []).map(a => `<div>⚠ ${esc(a)}</div>`).join('');
+  if ($('#alerts').innerHTML !== al) { $('#alerts').innerHTML = al; $('#alerts').hidden = !al; }
   $('#fCount').title = S.failures ? S.failures + ' échec(s) à traiter' : '';
   $('#qCount').title = S.paused ? 'File en pause' : '';
 }
@@ -459,13 +462,13 @@ async function loadQueue() {
   S.paused = d.paused; S.queued = d.queued;
   $('#pauseBtn').textContent = S.paused ? 'Reprendre la file' : 'Mettre en pause';
   const act = d.jobs.filter(j => ['queued', 'claimed', 'encoding', 'uploading', 'verifying'].includes(j.status)).length;
-  $('#queueInfo').textContent = S.paused ? 'File en pause : aucun nouveau fichier n\'est distribué.' : act + ' fichier(s) en cours ou en attente';
+  $('#queueInfo').textContent = S.paused ? 'File en pause : aucun nouveau fichier n\'est distribué.' : act + ' fichier(s) en cours ou en attente' + (act && d.eta_s ? ` · fin estimée dans ${fmtEta(d.eta_s)} au rythme des 6 dernières heures` : '');
   const h = JSON.stringify(d.jobs); if (S.hash.queue === h) return; S.hash.queue = h;
   $('#queueTbl').innerHTML = '<tr><th>Série / film</th><th>Fichier</th><th>État</th><th>Progression</th><th>Host / GPU</th><th>Taille</th><th></th></tr>' +
     (d.jobs.length ? '' : '<tr class="empty-row"><td colspan="7">La file est vide. Sélectionnez des séries ou des films, puis « Encoder en HEVC ».</td></tr>') +
     d.jobs.map(j => `<tr><td>${j.kind === 'movie' ? '<span class="kind" title="Film">🎬</span> ' : ''}${esc(j.series)}</td><td>${esc(j.file)}</td>
       <td><span class="st ${esc(j.status)}">${esc(stLabel(j.status))}</span>${j.phase && ['claimed', 'encoding', 'uploading'].includes(j.status) ? ` <small class="muted">${PHASE[j.phase] !== stLabel(j.status) ? esc(PHASE[j.phase] || j.phase) + ' ' : ''}${esc(j.speed)}</small>` : ''}${j.error ? `<div class="ep-issue">${esc(j.error)}</div>` : ''}</td>
-      <td>${['encoding', 'uploading', 'claimed', 'verifying'].includes(j.status) ? `<div class="bar run" title="${Math.round(j.progress)} %"><i style="width:${j.progress}%"></i></div>` : ''}</td>
+      <td>${['encoding', 'uploading', 'claimed', 'verifying'].includes(j.status) ? `<div class="bar run" title="${Math.round(j.progress)} %"><i style="width:${j.progress}%"></i></div>${j.status === 'encoding' && j.started && j.progress > 3 ? `<small class="muted">reste ~${fmtEta((Date.now() / 1000 - j.started) * (100 - j.progress) / j.progress)}</small>` : ''}` : ''}</td>
       <td>${j.host ? esc(j.host) + ' · ' + (j.gpu === 'cpu' ? 'CPU' : 'GPU ' + esc(j.gpu)) : ''}</td>
       <td>${fmtSize(j.in_size)}${j.out_size ? ' → ' + fmtSize(j.out_size) : ''}</td>
       <td><div class="row-acts">${j.status === 'queued' ? `<button class="btn small" data-prio="${j.id}" title="Passe ce fichier en tête de la file d'attente">Prioriser</button><button class="btn small" data-force="${j.id}" title="Le lance tout de suite : si aucun GPU n'est libre, l'encodage le moins avancé est interrompu et remis en file juste derrière">Forcer</button>` : ''}${['queued', 'claimed', 'encoding', 'uploading'].includes(j.status) ? `<button class="btn small" data-cancel="${j.id}">Annuler</button>` : ''}${['failed', 'canceled', 'skipped'].includes(j.status) ? `<button class="btn small" data-retry="${j.id}">Relancer</button>` : ''}</div></td></tr>`).join('');
@@ -728,8 +731,8 @@ function statsCard(st) {
     </div>
     ${chart}
     ${top ? `<h4>Plus gros gains par série ou film</h4>${top}` : ''}
-    ${st.hosts.length > 1 ? `<h4>Par machine</h4><p class="hint">${st.hosts.map(h => `${esc(h.name)} : ${h.n} fich. (−${fmtSize(h.saved)})`).join(' · ')}</p>` : ''}
-    ${td.files ? `<div class="todo">Il reste <b>${td.files}</b> fichier${td.files > 1 ? 's' : ''} à encoder (${fmtSize(td.size)}). Au rythme mesuré (−${Math.round(100 * (1 - td.ratio_used))} %${td.measured ? '' : ', estimation par défaut'}), cela libérerait environ <b>${fmtSize(td.estimated_saving)}</b> de plus.</div>` : ''}
+    ${st.hosts.length ? `<h4>Par machine</h4><table class="tbl"><tr><th>Host</th><th>Fichiers</th><th>Gagné</th><th>7 derniers jours</th><th>Débit en encodage</th></tr>${st.hosts.map(h => `<tr><td>${esc(h.name)}</td><td>${h.n}</td><td>−${fmtSize(h.saved)}</td><td>${h.week_n ? `${h.week_n} fich. · −${fmtSize(h.week_saved)}` : '—'}</td><td>${h.gb_per_hour != null ? h.gb_per_hour + ' Go/h' : '—'}</td></tr>`).join('')}</table>` : ''}
+    ${td.files ? `<div class="todo">Il reste <b>${td.files}</b> fichier${td.files > 1 ? 's' : ''} à encoder (${fmtSize(td.size)}). Au rythme mesuré (−${Math.round(100 * (1 - td.ratio_used))} %${td.measured ? '' : ', estimation par défaut'}), cela libérerait environ <b>${fmtSize(td.estimated_saving)}</b> de plus${td.eta_s ? `, en ${fmtEta(td.eta_s)} environ au rythme actuel (${st.rate_gb_per_hour} Go/h)` : ''}.</div>` : ''}
     <p class="hint">Calculé sur les encodages validés par Reencodearr (taille avant / après). Les anciens encodages faits hors de l'application ne sont pas comptés.</p></div>`;
 }
 async function loadStats() {
@@ -779,6 +782,7 @@ async function loadSettings() {
     <label>Retrait des fichiers défectueux <select id="bad_mode">${opt('quarantine', s.bad_delete_mode, 'Quarantaine (déplacés, récupérables)')}${opt('delete', s.bad_delete_mode, 'Suppression définitive')}</select></label>
     <label>Fichiers scannés en parallèle <input id="scan_conc" type="number" min="1" max="16" value="${s.scan.concurrency}"></label>
     <div class="hint">Quarantaine : ${d.quarantine.files} fichier(s), ${fmtSize(d.quarantine.size)}.</div>
+    <label>Alerte quand la quarantaine dépasse (Go, 0 = jamais) <input id="q_alert" type="number" min="0" max="100000" value="${s.quarantine_alert_gb ?? 200}"></label>
     <div><button class="btn small danger" id="purge" ${d.quarantine.files ? '' : 'disabled'}>Vider la quarantaine (définitif)</button></div></div>
   <div class="card"><h3>Sonarr</h3>
     <label>URL <input id="sn_url" placeholder="http://sonarr:8989" value="${esc(s.sonarr.url)}"></label>
@@ -833,7 +837,7 @@ $('#settingsForm').onclick = async e => {
         rename: { enabled: $('#rn_en').checked, strip_tag: $('#rn_tag').checked, pad3: $('#rn_pad').checked },
         tolerance_s: +$('#tol').value, min_gain_pct: +$('#gain').value, max_attempts: +$('#att').value,
         av1: { reencode: $('#av1_en').checked, max_growth_pct: +$('#av1_grow').value },
-        scan: { level: $('#scan_level').value, concurrency: +$('#scan_conc').value }, lease_s: +$('#lease').value, sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked }, radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked }, posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value }, public_url: $('#pub').value.trim()
+        scan: { level: $('#scan_level').value, concurrency: +$('#scan_conc').value }, lease_s: +$('#lease').value, sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked }, radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked }, posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value }, public_url: $('#pub').value.trim(), quarantine_alert_gb: +$('#q_alert').value || 0
       });
       toast('Paramètres enregistrés.'); loadSettings();
     }

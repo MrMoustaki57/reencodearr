@@ -160,7 +160,7 @@ def _clean_info(info):
     for k, n in (('platform', 80), ('version', 20), ('ffmpeg', 260), ('nvenc_error', 200)):
         if info.get(k) is not None:
             out[k] = str(info[k])[:n]
-    for k in ('nvenc', 'qsv', 'self_update'):
+    for k in ('nvenc', 'qsv', 'vaapi', 'amf', 'self_update'):
         if isinstance(info.get(k), bool):
             out[k] = info[k]
     return out
@@ -686,6 +686,8 @@ def _clean_settings(b):
                 q[k] = max(0, min(hi, q[k]))
         if 'qsv_quality' in q:
             q['qsv_quality'] = max(1, min(51, q['qsv_quality']))
+        if 'amd_qp' in q:
+            q['amd_qp'] = max(1, min(51, q['amd_qp']))
         if 'qsv_preset' in q and q['qsv_preset'] not in ('veryfast', 'faster', 'fast', 'medium', 'slow', 'slower',
                                                          'veryslow'):
             q['qsv_preset'] = 'slow'
@@ -847,7 +849,7 @@ def _host_view(h, hub_url):
             'platform': info.get('platform'), 'agent_version': info.get('version'),
             'update': agents.view(h, info, hub_url),
             'ffmpeg': info.get('ffmpeg'), 'nvenc': info.get('nvenc'), 'nvenc_error': info.get('nvenc_error'),
-            'qsv': bool(info.get('qsv')),
+            'qsv': bool(info.get('qsv')), 'vaapi': bool(info.get('vaapi')), 'amf': bool(info.get('amf')),
             'policy': agents.policy(h), 'waiting': info.get('waiting') or '', 'conditions': info.get('conditions') or {},
             'policy_supported': agents.vtuple(info.get('version')) >= (1, 8, 0),
             'reusable_key': bool(db.one('SELECT 1 FROM enroll_codes WHERE host_id=?', (h['id'],))),
@@ -967,6 +969,11 @@ fi
 if grep -qs 0x8086 /sys/class/drm/card*/device/vendor && ! grep -q libmfx-gen <<<"$(ldconfig -p 2>/dev/null || true)"; then
   echo "GPU Intel detecte : pour l'utiliser (Quick Sync), installez ses bibliotheques puis relancez l'agent :"
   echo "  sudo apt install intel-media-va-driver libmfx-gen1.2   (Debian / Ubuntu)"
+fi
+# GPU AMD (VAAPI) : pilote VA-API de Mesa
+if grep -qs 0x1002 /sys/class/drm/card*/device/vendor && ! ls /usr/lib/*/dri/radeonsi_drv_video.so >/dev/null 2>&1; then
+  echo "GPU AMD detecte : pour l'utiliser (VAAPI), installez son pilote VA-API puis relancez l'agent :"
+  echo "  sudo apt install mesa-va-drivers   (Debian / Ubuntu)"
 fi
 python3 "$DIR/agent.py" register --hub "$HUB" --code "$CODE" --name "$(hostname)" --ffmpeg "$FF" --dir "$DIR"
 cat > /etc/systemd/system/reencodearr-agent.service <<UNIT

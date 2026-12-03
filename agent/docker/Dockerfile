@@ -1,7 +1,8 @@
 FROM python:3.12-slim-bookworm
-# intel-media-va-driver + libmfx-gen1.2 : GPU Intel (Quick Sync), si /dev/dri est passe au conteneur
+# intel-media-va-driver + libmfx-gen1.2 : GPU Intel (Quick Sync) ; mesa-va-drivers : GPU AMD (VAAPI),
+# si /dev/dri est passe au conteneur
 RUN apt-get update && apt-get install -y --no-install-recommends curl xz-utils ca-certificates \
-        intel-media-va-driver libmfx-gen1.2 \
+        intel-media-va-driver libmfx-gen1.2 mesa-va-drivers \
     && rm -rf /var/lib/apt/lists/*
 # ffmpeg avec NVENC : il charge libnvidia-encode fournie par le runtime NVIDIA du Docker hote.
 #   FFMPEG=btbn (defaut) : ffmpeg 8.x statique de BtbN, pilote NVIDIA 570 ou plus sur l'hote

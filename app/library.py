@@ -174,7 +174,12 @@ def summarize(d):
     # un sous-titre au codec inconnu ne peut pas etre ecrit par ffmpeg : l'agent l'ignore, il ne compte donc pas
     subs = [s for s in st if s['codec_type'] == 'subtitle' and s.get('codec_name') not in ('unknown', 'none', '', None)]
     dur = float(d.get('format', {}).get('duration') or 0)
+    v = video[0] if video else {}
+    m = re.search(r'p(\d+)', str(v.get('pix_fmt') or ''))
     return {'codec': video[0]['codec_name'] if video else '',
+            # profondeur et HDR : le controle du resultat verifie qu'ils survivent a l'encodage
+            'bits': int(m.group(1)) if m and int(m.group(1)) > 8 else 8,
+            'hdr': {'smpte2084': 'HDR10', 'arib-std-b67': 'HLG'}.get(v.get('color_transfer'), ''),
             'width': video[0].get('width') if video else None,
             'height': video[0].get('height') if video else None,
             'duration': dur, 'video': len(video), 'audio': len(audio), 'subs': len(subs),

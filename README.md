@@ -26,6 +26,9 @@ Radarr et les clés d'affiches.
 Dans l'onglet **Hosts → Ajouter un host**, choisissez Linux, Windows ou Windows non persistant, puis copiez la
 commande affichée sur la machine qui a le GPU. Elle installe l'agent et l'enregistre auprès du hub.
 
+Une machine hors de chez vous (ami, famille) passe par une adresse publique séparée, avec reprise des transferts
+après une coupure : voir [Hosts à distance](docs/GUIDE.md#hosts-à-distance-amis-famille).
+
 Pour un agent en Docker (machine Linux avec le NVIDIA Container Toolkit), utilisez
 [`docker-compose.agent.yml`](docker-compose.agent.yml) avec un code d'enrôlement obtenu dans le même onglet.
 

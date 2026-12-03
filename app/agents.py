@@ -143,7 +143,11 @@ POLICY_DEFAULT = {'ac_only': False, 'idle_only': False, 'idle_minutes': 10, 'hou
                   'max_temp': 0, 'interrupt': True, 'low_priority': False,
                   # lecture directe : racines des series et des films vues depuis la machine de l'agent
                   # (\\\\nas\\series, /mnt/films...) ; vide = la source est telechargee depuis le hub
-                  'series_root': '', 'movies_root': ''}
+                  'series_root': '', 'movies_root': '',
+                  # host a distance (ami, famille) : il joint le hub par remote_url, jamais par l'adresse locale
+                  'remote': False,
+                  # limites des fichiers pris : taille de la source en Go, hauteur d'image (1080 = pas de 4K) ; 0 = aucune
+                  'max_source_gb': 0, 'max_height': 0}
 HOURS = re.compile(r'^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$')
 
 
@@ -160,7 +164,7 @@ def check_policy(b):
     if not isinstance(b, dict):
         raise ValueError('objet attendu')
     p = dict(POLICY_DEFAULT)
-    for k in ('ac_only', 'idle_only', 'weekend_all_day', 'interrupt', 'low_priority'):
+    for k in ('ac_only', 'idle_only', 'weekend_all_day', 'interrupt', 'low_priority', 'remote'):
         if k in b:
             p[k] = bool(b[k])
     if 'idle_minutes' in b:
@@ -177,6 +181,16 @@ def check_policy(b):
         if not isinstance(t, int) or (t and not 50 <= t <= 110):
             raise ValueError('temperature maximale : entre 50 et 110 degres, ou 0 pour aucune limite')
         p['max_temp'] = t
+    if 'max_source_gb' in b:
+        g = b['max_source_gb'] or 0
+        if not isinstance(g, (int, float)) or isinstance(g, bool) or not 0 <= g <= 1000:
+            raise ValueError('taille maximale : entre 0 (aucune limite) et 1000 Go')
+        p['max_source_gb'] = round(float(g), 1) if g % 1 else int(g)
+    if 'max_height' in b:
+        h = b['max_height'] or 0
+        if h not in (0, 480, 576, 720, 1080, 1440):
+            raise ValueError('definition maximale : 0 (aucune limite), 480, 576, 720, 1080 ou 1440')
+        p['max_height'] = h
     for k in ('series_root', 'movies_root'):
         if k in b:
             v = str(b[k] or '').strip()

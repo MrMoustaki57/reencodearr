@@ -1,4 +1,5 @@
 """File d'attente d'encodage : creation, reservation atomique, verification, remplacement."""
+import hashlib
 import json
 import os
 import queue
@@ -151,6 +152,25 @@ def retry_job(job_id):
 
 
 # ------------------------------------------------------------------ cote agent
+def _limits(host):
+    """(taille maximale de la source en octets, hauteur d'image maximale) du host ; 0 = aucune limite."""
+    try:
+        p = json.loads(host['policy'] or '{}')
+    except (ValueError, TypeError, IndexError, KeyError):
+        return 0, 0
+    try:
+        return int(float(p.get('max_source_gb') or 0) * 1e9), int(p.get('max_height') or 0)
+    except (TypeError, ValueError):
+        return 0, 0
+
+
+def _too_big(probe, max_h):
+    """Definition au-dela de la limite du host ? Largeur aussi : un film 4K en Scope fait 3840x1600.
+    Definition inconnue (pas encore analysee) : on laisse passer."""
+    h, w = probe.get('height') or 0, probe.get('width') or 0
+    return h > max_h + 8 or w > max_h * 16 // 9 + 16
+
+
 def claim(host, gpu):
     """Reserve atomiquement le plus ancien episode en attente pour (hote, gpu). Un seul agent peut gagner."""
     s = db.get_settings()
@@ -162,14 +182,23 @@ def claim(host, gpu):
         if c.execute("SELECT 1 FROM jobs WHERE host_id=? AND gpu=? AND status IN %s" % RUNNING_SQL,
                      (host['id'], str(gpu))).fetchone():
             return None
+        max_bytes, max_h = _limits(host)
+        after = (-1, -1)        # (batch, id) du dernier job ecarte : on passe au suivant dans l'ordre de la file
         while True:
-            j = c.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY batch,id LIMIT 1").fetchone()
+            sql, args = "SELECT * FROM jobs WHERE status='queued' AND (batch,id) > (?,?)", list(after)
+            if max_bytes:       # host limite (PC a distance...) : les fichiers trop gros restent aux autres hosts
+                sql += ' AND src_size <= ?'
+                args.append(max_bytes)
+            j = c.execute(sql + ' ORDER BY batch,id LIMIT 1', args).fetchone()
             if not j:
                 return None
             e = c.execute('SELECT size,mtime,probe,codec FROM episodes WHERE path=?', (j['path'],)).fetchone()
             if not e or (e['size'], e['mtime']) != (j['src_size'], j['src_mtime']):
                 c.execute("UPDATE jobs SET status='canceled',error=?,finished=? WHERE id=?",
                           ('source modifiee ou absente, relancer', time.time(), j['id']))
+                continue
+            if max_h and _too_big(json.loads(e['probe'] or '{}'), max_h):
+                after = (j['batch'], j['id'])
                 continue
             now = time.time()
             token = secrets.token_hex(8)
@@ -224,18 +253,22 @@ def _record_permanent_failure(j, reason):
         db.run('UPDATE episodes SET bad=1,issues=? WHERE path=?', (json.dumps(issues), j['path']))
 
 
-def fail(job_id, host_id, reason, final=False, token=None, requeue=False):
+def fail(job_id, host_id, reason, final=False, token=None, requeue=False, skip=False):
     """Echec cote agent : remise en file tant qu'il reste des tentatives, sinon echec definitif."""
     with db.tx():       # le reaper et l'agent peuvent signaler le meme job en meme temps
-        _fail(job_id, host_id, reason, final, token, requeue)
+        _fail(job_id, host_id, reason, final, token, requeue, skip)
 
 
-def _fail(job_id, host_id, reason, final, token, requeue=False):
+def _fail(job_id, host_id, reason, final, token, requeue=False, skip=False):
     j = db.one('SELECT * FROM jobs WHERE id=?', (job_id,))
     # Un job deja recu ('verifying') appartient au hub : un echec signale par l'agent (reponse a l'envoi perdue,
     # par exemple) ne doit ni effacer le fichier en cours de verification ni remettre le job en file.
     if not owns(j, host_id, token) or j['status'] not in RUNNING:
         return
+    if skip and not j['cancel']:
+        # l'agent juge le fichier impossible a reencoder sans perte (Dolby Vision sans repli HDR10, agent >= 1.12.0) :
+        # ni erreur ni fichier defectueux, l'original est garde et le fichier n'est plus propose
+        return _skip(job_id, j, reason)
     if j['cancel'] == 2:     # interrompu pour laisser passer un fichier force : retour en tete, sans penalite
         journal.info('queue', 'job %d interrompu pour un fichier force, remis en file (%s)' % (
             job_id, j['path'].rsplit('/', 1)[-1]))
@@ -341,6 +374,10 @@ def reaper_loop():
             for j in db.q("SELECT id,host_id FROM jobs WHERE status IN %s AND lease_until < ?" % RUNNING_SQL,
                           (time.time(),)):
                 fail(j['id'], j['host_id'], 'agent injoignable (bail expire)')
+            n = getattr(reaper_loop, 'n', 0) + 1
+            reaper_loop.n = n
+            if n % 30 == 1:     # toutes les 10 minutes
+                clean_chunks()
         except Exception as e:
             print('[reaper]', e, flush=True)
         time.sleep(20)
@@ -351,6 +388,38 @@ def upload_part(job_id):
     """Fichier temporaire propre a un envoi : deux envois du meme job (bail expire puis job repris) n'ecrivent
     jamais dans le meme fichier."""
     return os.path.join(config.STAGING_DIR, '%d.%s.mkv.part' % (job_id, secrets.token_hex(6)))
+
+
+def chunk_part(job_id, token):
+    """Fichier d'un envoi en morceaux : propre a la reservation (jeton), il survit d'un morceau a l'autre et
+    a un redemarrage du hub, pour que l'agent reprenne ou il en etait."""
+    tag = hashlib.sha256(str(token or '').encode()).hexdigest()[:12]
+    return os.path.join(config.STAGING_DIR, '%d.%s.chunks' % (job_id, tag))
+
+
+def chunk_size(path):
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def clean_chunks():
+    """Efface les envois en morceaux abandonnes (job fini, repris ailleurs, ou reservation remplacee)."""
+    try:
+        names = os.listdir(config.STAGING_DIR)
+    except OSError:
+        return
+    for f in names:
+        if not f.endswith('.chunks'):
+            continue
+        try:
+            job_id = int(f.split('.', 1)[0])
+        except ValueError:
+            continue
+        j = db.one('SELECT status,claim_token FROM jobs WHERE id=?', (job_id,))
+        if not j or j['status'] not in RUNNING or chunk_part(job_id, j['claim_token']) != os.path.join(config.STAGING_DIR, f):
+            _rm(os.path.join(config.STAGING_DIR, f))
 
 
 def accept_upload(job_id, host_id, token, part):
@@ -444,6 +513,12 @@ def finalize(job_id):
         return _fail_final(job_id, 'langues audio differentes')
     if sb['codec'] not in config.HEVC_CODECS:
         return _fail_final(job_id, 'la video n est pas en HEVC')
+    # HDR : un resultat en 8 bits ou sans transfert PQ/HLG serait lu comme du SDR (couleurs fausses)
+    if sa.get('hdr') and sb.get('hdr') != sa['hdr']:
+        return _fail_final(job_id, '%s perdu a l encodage (%s), l original est conserve' % (
+            sa['hdr'], sb.get('hdr') or 'SDR'))
+    if (sa.get('bits') or 8) > 8 and (sb.get('bits') or 8) < 10:
+        return _fail_final(job_id, 'video passee de %d a %d bits, l original est conserve' % (sa['bits'], sb['bits']))
     out_size = os.path.getsize(staged)
     gain = 100.0 * (1 - out_size / st.st_size)
     if sa['codec'] in config.AV1_CODECS:

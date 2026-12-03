@@ -183,6 +183,20 @@ def base_url(request):
     return (db.get_settings()['public_url'] or config.PUBLIC_URL or str(request.base_url)).rstrip('/')
 
 
+def remote_url():
+    """Adresse du hub pour les hosts a distance (relais HTTPS), '' si non configuree."""
+    return (db.get_settings().get('remote_url') or '').rstrip('/')
+
+
+def _check_url(value, label):
+    v = str(value or '').strip().rstrip('/')
+    if v and not re.match(r'https?://[^/\s]+', v):
+        raise HTTPException(400, "%s : elle doit commencer par http:// ou https://" % label)
+    if re.search(r'[\s\'"`$<>\\|;&(){}]', v):   # elle est recopiee dans les scripts d'installation
+        raise HTTPException(400, "%s : caractere non autorise" % label)
+    return v
+
+
 # ------------------------------------------------------------------ authentification
 @app.post('/api/login')
 async def login(request: Request, response: Response):
@@ -777,11 +791,9 @@ def _clean_settings(b):
         if 'language' in pc and not re.fullmatch(r'[a-z]{2}-[A-Z]{2}', pc['language']):
             pc['language'] = 'fr-FR'
     if 'public_url' in b:
-        b['public_url'] = b['public_url'].strip().rstrip('/')
-        if b['public_url'] and not re.match(r'https?://[^/\s]+', b['public_url']):
-            raise HTTPException(400, "URL publique du hub : elle doit commencer par http:// ou https://")
-        if re.search(r'[\s\'"`$<>\\|;&(){}]', b['public_url']):   # elle est recopiee dans les scripts d'installation
-            raise HTTPException(400, "URL publique du hub : caractere non autorise")
+        b['public_url'] = _check_url(b['public_url'], 'URL publique du hub')
+    if 'remote_url' in b:
+        b['remote_url'] = _check_url(b['remote_url'], 'Adresse du hub pour les hosts a distance')
     for k in ('sonarr', 'radarr'):
         u = (b.get(k) or {}).get('url')
         if u and not re.match(r'https?://[^/\s]+', u):
@@ -922,18 +934,21 @@ async def enroll(request: Request, user=Depends(ui)):
     b = await _json(request, strict=False)
     windows = b.get('os') == 'windows'
     reusable = bool(b.get('reusable'))
-    code = security.new_enroll_code(reusable)
-    url = base_url(request)
-    journal.info('agent', '%s genere %s pour %s (%s)' % (
+    remote = bool(b.get('remote'))
+    url = remote_url() if remote else base_url(request)
+    if remote and not url:
+        raise HTTPException(400, "renseignez d'abord l'adresse du hub pour les hosts a distance (Parametres)")
+    code = security.new_enroll_code(reusable, remote)
+    journal.info('agent', '%s genere %s pour %s (%s%s)' % (
         user, 'une cle reutilisable' if reusable else 'un code d enrolement (valable 1 h)', url,
-        'Windows' if windows else 'Linux'))
+        'Windows' if windows else 'Linux', ', host a distance' if remote else ''))
     if windows:
         command = ("powershell -NoProfile -ExecutionPolicy Bypass -Command \"irm '%s/enroll/%s/windows' | iex\""
                    % (_ps(url), code))
     else:
         command = "curl -fsSL %s | sudo bash" % shlex.quote('%s/enroll/%s' % (url, code))
     return {'command': command, 'expires_in': security.REUSABLE_FIRST_USE if reusable else 3600, 'url': url,
-            'os': 'windows' if windows else 'linux', 'reusable': reusable}
+            'os': 'windows' if windows else 'linux', 'reusable': reusable, 'remote': remote}
 
 
 @app.patch('/api/hosts/{host_id}')
@@ -1195,12 +1210,17 @@ def _ps(value):
     return str(value).replace("'", "''")
 
 
+def _script_url(code, request):
+    """Adresse du hub ecrite dans le script d'installation : celle des hosts a distance pour un code « a distance »."""
+    return (security.code_remote(code) and remote_url()) or base_url(request)
+
+
 @app.get('/enroll/{code}/windows', response_class=PlainTextResponse)
 async def enroll_script_windows(code: str, request: Request):
     if not security.code_valid(code):
         raise HTTPException(404, 'code invalide ou expire')
     reusable = bool(db.one('SELECT reusable FROM enroll_codes WHERE code_hash=?', (security.sha(code),))['reusable'])
-    return (ENROLL_PS1.replace('__HUB__', _ps(base_url(request))).replace('__CODE__', _ps(code))
+    return (ENROLL_PS1.replace('__HUB__', _ps(_script_url(code, request))).replace('__CODE__', _ps(code))
             .replace('$__REUSABLE__', '$true' if reusable else '$false')
             .replace('__FFURL__', _ps(FFMPEG_URL_WINDOWS)).replace('__PYURL__', _ps(PYTHON_URL_WINDOWS)))
 
@@ -1209,7 +1229,7 @@ async def enroll_script_windows(code: str, request: Request):
 async def enroll_script(code: str, request: Request):
     if not security.code_valid(code):
         raise HTTPException(404, 'code invalide ou expire')
-    return ENROLL_SH.replace('__HUB__', shlex.quote(base_url(request))).replace(
+    return ENROLL_SH.replace('__HUB__', shlex.quote(_script_url(code, request))).replace(
         '__CODE__', shlex.quote(code)).replace('__FFURL__', shlex.quote(FFMPEG_URL))
 
 
@@ -1245,12 +1265,14 @@ async def agent_register(request: Request):
         i += 1
         name = '%s-%d' % (base, i)
     token = security.new_host_token()
-    hid = db.run('INSERT INTO hosts(name,token_hash,enabled,gpus_enabled,info,last_seen,created) VALUES(?,?,?,?,?,?,?)',
-                 (name, security.sha(token), 1, '[]', json.dumps(_clean_info(b.get('info'))), time.time(), time.time()))
+    pol = json.dumps({'remote': True}) if key.get('remote') else '{}'
+    hid = db.run('INSERT INTO hosts(name,token_hash,enabled,gpus_enabled,info,last_seen,created,policy) '
+                 'VALUES(?,?,?,?,?,?,?,?)', (name, security.sha(token), 1, '[]', json.dumps(_clean_info(b.get('info'))),
+                                             time.time(), time.time(), pol))
     if key['reusable']:
         security.bind_code(code, hid)
-    journal.info('agent', 'nouveau host enregistre : %s (id %d)%s' % (name, hid, ' avec une cle reutilisable'
-                                                                      if key['reusable'] else ''))
+    journal.info('agent', 'nouveau host enregistre : %s (id %d)%s%s' % (
+        name, hid, ' avec une cle reutilisable' if key['reusable'] else '', ', a distance' if key.get('remote') else ''))
     return {'token': token, 'host_id': hid, 'name': name}
 
 
@@ -1274,8 +1296,12 @@ async def agent_heartbeat(request: Request, host=Depends(agent)):
     if todo == 'kick':      # agent < 1.4.0 : il s'arrete sur un 401 et Docker le relance avec le nouvel agent.py
         raise HTTPException(401, 'mise a jour : redemarrage demande')
     # adresse publique configuree : un agent qui joint le hub par une autre adresse (hub demenage) bascule dessus
-    # (agent >= 1.7.0), apres avoir verifie qu'elle repond et reconnait son jeton
-    hub_url = (db.get_settings()['public_url'] or config.PUBLIC_URL).rstrip('/')
+    # (agent >= 1.7.0), apres avoir verifie qu'elle repond et reconnait son jeton. Un host a distance recoit
+    # l'adresse du relais (ou aucune) : il ne doit jamais basculer sur l'adresse locale, et inversement.
+    if agents.policy(host)['remote']:
+        hub_url = remote_url()
+    else:
+        hub_url = (db.get_settings()['public_url'] or config.PUBLIC_URL).rstrip('/')
     return {'enabled': bool(host['enabled']), 'gpus_enabled': json.loads(gpus_enabled or '[]'),
             'paused': db.get_settings()['paused'], 'update': todo == 'update', 'hub_url': hub_url,
             'policy': agents.policy(host),
@@ -1321,12 +1347,73 @@ async def agent_progress(job_id: int, request: Request, host=Depends(agent)):
     return {'cancel': cancel}
 
 
+def _result_limit(j):
+    # Un resultat valide est plus petit que la source ; l'AV1 -> HEVC peut grossir de 1000 % au plus (reglage).
+    # Au-dela, c'est un envoi anormal qui ne doit pas pouvoir remplir le disque du hub.
+    return (j['src_size'] or 0) * 11 + (256 << 20)
+
+
+def _int_header(request, name):
+    v = request.headers.get(name)
+    return int(v) if v and v.isdigit() else None
+
+
+@app.get('/api/agent/jobs/{job_id}/result')
+async def agent_result_status(job_id: int, request: Request, host=Depends(agent)):
+    """Envoi en morceaux (agent >= 1.12.0) : octets deja recus, pour reprendre apres une coupure."""
+    j = _own_job(job_id, host, request)
+    return {'received': jobs.chunk_size(jobs.chunk_part(job_id, _token(request))), 'chunk_max': CHUNK_MAX}
+
+
+CHUNK_MAX = 256 << 20       # taille maximale d'un morceau (l'agent envoie 64 Mo : passe aussi les relais limites a 100 Mo)
+
+
+async def _result_chunk(j, request, host, offset):
+    """Un morceau d'un envoi en plusieurs fois : en-tetes X-Upload-Offset (position du morceau) et X-Upload-Total
+    (taille du fichier entier). Un morceau coupe en route garde ce qui est arrive : l'agent redemande ou reprendre."""
+    total = _int_header(request, 'x-upload-total')
+    if total is None or total > _result_limit(j):
+        raise HTTPException(413 if total else 400, 'taille totale absente ou trop grande')
+    token = _token(request)
+    part = jobs.chunk_part(j['id'], token)
+    have = jobs.chunk_size(part)
+    if offset > have:
+        return JSONResponse({'detail': 'reprendre a %d' % have, 'received': have}, status_code=416)
+    received = 0
+    try:
+        with open(part, 'r+b' if have else 'wb') as f:
+            f.seek(offset)
+            f.truncate()
+            async for chunk in request.stream():
+                received += len(chunk)
+                if received > CHUNK_MAX or offset + received > total:
+                    raise IOError('morceau trop volumineux')
+                f.write(chunk)
+    except IOError as e:
+        if 'volumineux' in str(e):
+            jobs._rm(part)
+            raise HTTPException(413, 'morceau trop volumineux')
+        raise HTTPException(400, 'envoi interrompu')
+    except Exception:
+        raise HTTPException(400, 'envoi interrompu')
+    have = offset + received
+    if have < total:
+        return {'received': have}
+    if not jobs.accept_upload(j['id'], host['id'], token, part):
+        journal.warn('queue', 'job %d : resultat de %s refuse, le job ne lui appartient plus' % (j['id'], host['name']))
+        raise HTTPException(409, 'job non attribue a cet hote')
+    journal.info('queue', 'job %d : fichier encode recu de %s (%.2f Go, en morceaux), verification en cours' % (
+        j['id'], host['name'], total / 1e9))
+    return {'status': 'verifying', 'received': have}
+
+
 @app.put('/api/agent/jobs/{job_id}/result')
 async def agent_result(job_id: int, request: Request, host=Depends(agent)):
     j = _own_job(job_id, host, request)
-    # Un resultat valide est plus petit que la source ; l'AV1 -> HEVC peut grossir de 1000 % au plus (reglage).
-    # Au-dela, c'est un envoi anormal qui ne doit pas pouvoir remplir le disque du hub.
-    limit = (j['src_size'] or 0) * 11 + (256 << 20)
+    offset = _int_header(request, 'x-upload-offset')
+    if offset is not None:
+        return await _result_chunk(j, request, host, offset)
+    limit = _result_limit(j)
     expected = request.headers.get('content-length')
     if expected and expected.isdigit() and int(expected) > limit:
         raise HTTPException(413, 'resultat trop volumineux')
@@ -1359,7 +1446,7 @@ async def agent_fail(job_id: int, request: Request, host=Depends(agent)):
     # requeue : l'agent rend le fichier parce que ses conditions de travail ne sont plus remplies (portable
     # debranche, PC de nouveau utilise...) : remis en file sans tentative perdue
     jobs.fail(job_id, host['id'], str(b.get('reason', 'echec'))[:300], final=bool(b.get('final')), token=_token(request),
-              requeue=bool(b.get('requeue')))
+              requeue=bool(b.get('requeue')), skip=bool(b.get('skip')))
     return {'ok': True}
 
 

@@ -38,7 +38,7 @@ jobs:
       - name: Dependances (ffmpeg pour les tests d'encodage en mode CPU)
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
-          pip install -r requirements.txt
+          pip install -r requirements-dev.txt
       - name: Tests unitaires
         run: |
           for t in tests/test_*.py; do

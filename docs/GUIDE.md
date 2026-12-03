@@ -284,8 +284,9 @@ exemple `paused` mis à `true` par un script) est prise en compte à la lecture 
 
 ## Tests
 
-Chaque `tests/test_*.py` est un script autonome : `python tests/test_lot1.py`. `python -m pytest tests` les lance tous,
-chacun dans son propre processus (voir `tests/conftest.py`).
+Dépendances des tests : `pip install -r requirements-dev.txt` (ajoute `httpx2`, le client de test de FastAPI, et
+pytest). Chaque `tests/test_*.py` est un script autonome : `python tests/test_lot1.py`. `python -m pytest tests` les
+lance tous, chacun dans son propre processus (voir `tests/conftest.py`).
 
 `python tests/e2e.py` (nécessite `ffmpeg`, `ffprobe` et `libx265`) : hub + deux agents, vrais petits fichiers,
 concurrence, panne d'un agent, scan, quarantaine.

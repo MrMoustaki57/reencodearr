@@ -1,0 +1,4 @@
+-r requirements.txt
+# client de test de FastAPI (starlette.testclient), pour tests/*.py
+httpx2>=2
+pytest

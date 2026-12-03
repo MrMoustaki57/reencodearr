@@ -75,7 +75,7 @@ def too_many_failures(ip):
         return len([t for t in _fails.get(ip, []) if now - t < 300]) >= 5
 
 
-def login(username, password, ip):
+def login(username, password, ip, agent=''):
     if too_many_failures(ip):
         return None, 'trop'
     row = db.one('SELECT pw_hash FROM users WHERE username=?', (username,))
@@ -88,24 +88,50 @@ def login(username, password, ip):
         with _fails_lock:
             _fails.setdefault(ip, []).append(time.time())
         return None, 'refus'
-    return open_session(username), None
+    return open_session(username, ip, agent), None
 
 
-def open_session(username):
+def open_session(username, ip='', agent=''):
     token = secrets.token_urlsafe(32)
-    db.run('DELETE FROM sessions WHERE expires<?', (time.time(),))      # menage des sessions expirees
-    db.run('INSERT INTO sessions(token_hash,username,expires) VALUES(?,?,?)',
-           (sha(token), username, time.time() + SESSION_TTL))
+    now = time.time()
+    db.run('DELETE FROM sessions WHERE expires<?', (now,))      # menage des sessions expirees
+    db.run('INSERT INTO sessions(token_hash,username,expires,ip,agent,created,last_seen) VALUES(?,?,?,?,?,?,?)',
+           (sha(token), username, now + SESSION_TTL, str(ip)[:64], str(agent)[:200], now, now))
     return token
 
 
 def session_user(token):
     if not token:
         return None
-    row = db.one('SELECT username,expires FROM sessions WHERE token_hash=?', (sha(token),))
+    h = sha(token)
+    row = db.one('SELECT username,expires,last_seen FROM sessions WHERE token_hash=?', (h,))
     if not row or row['expires'] < time.time():
         return None
+    if time.time() - (row['last_seen'] or 0) > 60:        # derniere activite, notee au plus une fois par minute
+        db.run('UPDATE sessions SET last_seen=? WHERE token_hash=?', (time.time(), h))
     return row['username']
+
+
+def sessions(username, current):
+    cur = sha(current or '')
+    return [{'id': r['token_hash'][:12], 'ip': r['ip'] or '?', 'agent': r['agent'] or '', 'created': r['created'],
+             'last_seen': r['last_seen'], 'current': r['token_hash'] == cur}
+            for r in db.q('SELECT * FROM sessions WHERE username=? AND expires>? ORDER BY last_seen DESC',
+                          (username, time.time()))]
+
+
+def close_other_sessions(username, current):
+    with db.tx() as c:
+        return c.execute('DELETE FROM sessions WHERE username=? AND token_hash<>?', (username, sha(current or ''))).rowcount
+
+
+def new_address(ip):
+    """Premiere connexion reussie depuis cette adresse ? (les 50 dernieres adresses connues sont gardees)"""
+    known = db.get_settings().get('known_ips') or []
+    if ip in known:
+        return False
+    db.set_settings({'known_ips': (known + [ip])[-50:]})
+    return bool(known)          # la toute premiere connexion n'est pas une alerte
 
 
 def logout(token):
@@ -164,3 +190,29 @@ def bind_code(code, host_id):
 
 def new_host_token():
     return secrets.token_urlsafe(32)
+
+
+PREV_GRACE = 600        # l'ancien jeton d'un agent reste accepte 10 min apres la bascule (requetes deja parties)
+
+
+def rotate_host_token(host_id):
+    """Prepare un nouveau jeton : remis a l'agent au prochain heartbeat, actif des que l'agent s'en sert."""
+    token = new_host_token()
+    db.run('UPDATE hosts SET token_next_hash=?, token_next=? WHERE id=?', (sha(token), token, host_id))
+
+
+def host_by_token(token):
+    """(host, bascule) pour un jeton d'agent : jeton actuel ; nouveau jeton, qui devient alors le jeton actuel
+    (bascule=True) ; ou ancien jeton pendant PREV_GRACE apres la bascule. (None, False) sinon."""
+    h = sha(token)
+    row = db.one('SELECT * FROM hosts WHERE token_hash=?', (h,))
+    if row:
+        return row, False
+    now = time.time()
+    with db.tx() as c:
+        row = c.execute('SELECT id FROM hosts WHERE token_next_hash=?', (h,)).fetchone()
+        if row:
+            c.execute('UPDATE hosts SET token_prev_hash=token_hash, token_prev_until=?, token_hash=?, '
+                      'token_next_hash=NULL, token_next=NULL, token_rotated=? WHERE id=?', (now + PREV_GRACE, h, now, row['id']))
+            return c.execute('SELECT * FROM hosts WHERE id=?', (row['id'],)).fetchone(), True
+    return db.one('SELECT * FROM hosts WHERE token_prev_hash=? AND token_prev_until>?', (h, now)), False

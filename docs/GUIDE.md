@@ -195,7 +195,37 @@ Un fichier relancé qui échoue de nouveau revient dans l'onglet.
 
 - Mots de passe hachés (scrypt), cookie `HttpOnly` + `SameSite=Strict`, en-tête anti-CSRF, blocage après 5 échecs.
 - Les agents s'authentifient par un jeton propre à chaque host ; l'enrôlement utilise un code à usage unique (1 h).
-- Placez le hub derrière HTTPS (reverse proxy) si vous l'exposez hors du réseau local.
+- **Renouveler le jeton** (onglet Hosts, agent 1.11.0 ou plus) : le hub prépare un nouveau jeton, l'agent le reçoit à
+  son signe de vie suivant, l'enregistre dans `config.json` puis s'en sert. L'ancien jeton est refusé 10 minutes plus
+  tard. Rien n'est interrompu. À faire si le `config.json` d'une machine a pu être copié (PC prêté, image disque).
+- **Sessions ouvertes** (Paramètres) : adresse, navigateur, dates ; « Fermer les autres sessions » déconnecte tous les
+  autres navigateurs. Changer le mot de passe ferme aussi toutes les sessions.
+- **Journal** (source « auth ») : connexions, échecs, blocages, et un avertissement pour toute connexion depuis une
+  adresse jamais vue.
+
+### HTTPS (reverse proxy)
+
+Hors du réseau local, placez le hub derrière un reverse proxy HTTPS. Exemple avec Caddy (certificat automatique) :
+
+```
+reencodearr.exemple.fr {
+    reverse_proxy 192.168.1.78:8095
+    request_body {
+        max_size 0          # pas de limite : les agents envoient des fichiers de plusieurs Go
+    }
+}
+```
+
+Avec Nginx (ou Nginx Proxy Manager, onglet « Advanced ») : `client_max_body_size 0;`, `proxy_request_buffering off;`
+et `proxy_read_timeout 3600s;`, sinon l'envoi des résultats échoue (413 ou coupure).
+
+Ensuite :
+- Paramètres → **URL publique du hub** : `https://reencodearr.exemple.fr` (les agents basculent seuls sur cette
+  adresse, voir « Déménager le hub »).
+- Variable `FORWARDED_ALLOW_IPS=<adresse du proxy>` dans le compose du hub : le hub lit alors la vraie adresse des
+  visiteurs dans `X-Forwarded-For`. Sans elle, toutes les connexions semblent venir du proxy, et le blocage après 5
+  échecs bloquerait tout le monde d'un coup.
+- Le cookie de session passe en `Secure` automatiquement derrière HTTPS.
 
 ## Dossier de transit (STAGING_DIR)
 
@@ -262,6 +292,8 @@ ignorés, pièces jointes conservées, signes de vie pendant un encodage sans pr
 horaires, secteur, PC utilisé, température, fichier rendu sans tentative perdue).
 `python tests/test_gpu_amd.py` (quelques secondes) : GPU AMD et VAAPI (slots, commandes ffmpeg, réglage).
 `python tests/test_lecture_directe.py` (quelques secondes, sans ffmpeg) : lecture directe des sources sur le partage.
+`python tests/test_jetons_sessions.py` (quelques secondes, sans ffmpeg) : renouvellement du jeton d'un agent,
+sessions ouvertes, alerte de nouvelle adresse.
 `python tests/test_echecs.py` (quelques secondes, sans ffmpeg) : onglet Échecs (causes, relance groupée, mise à
 l'écart).
 `python tests/test_migration_hub.py` (quelques secondes, sans ffmpeg) : changement d'adresse du hub propagé aux

@@ -108,9 +108,11 @@ def agent(request: Request):
     auth = request.headers.get('authorization', '')
     if not auth.startswith('Bearer '):
         raise HTTPException(401)
-    row = db.one('SELECT * FROM hosts WHERE token_hash=?', (security.sha(auth[7:]),))
+    row, rotated = security.host_by_token(auth[7:])
     if not row:
         raise HTTPException(401)
+    if rotated:
+        journal.info('agent', '%s utilise son nouveau jeton : l ancien sera refuse dans 10 minutes' % row['name'])
     db.run('UPDATE hosts SET last_seen=? WHERE id=?', (time.time(), row['id']))
     return row
 
@@ -190,14 +192,17 @@ async def login(request: Request, response: Response):
     ip = request.client.host if request.client else '?'
     # scrypt occupe le processeur un instant : hors de la boucle d'evenements, pour ne pas figer agents et interface
     token, err = await run_in_threadpool(security.login, str(body.get('username', ''))[:200],
-                                         str(body.get('password', '')), ip)
+                                         str(body.get('password', '')), ip, request.headers.get('user-agent', ''))
     if err == 'trop':
         journal.warn('auth', 'connexion bloquee (trop d echecs) depuis %s' % ip)
         raise HTTPException(429, 'trop de tentatives, reessayez dans quelques minutes')
     if err:
         journal.warn('auth', 'echec de connexion pour "%s" depuis %s' % (str(body.get('username', ''))[:40], ip))
         raise HTTPException(401, 'identifiants incorrects')
-    journal.info('auth', 'connexion de %s depuis %s' % (body.get('username'), ip))
+    if security.new_address(ip):
+        journal.warn('auth', 'connexion de %s depuis une adresse jamais vue : %s' % (body.get('username'), ip))
+    else:
+        journal.info('auth', 'connexion de %s depuis %s' % (body.get('username'), ip))
     _set_session_cookie(request, response, token)
     return {'ok': True}
 
@@ -229,7 +234,8 @@ async def setup_admin(request: Request, response: Response):
         raise HTTPException(409 if 'existe' in err else 400, err)
     ip = request.client.host if request.client else '?'
     journal.info('auth', 'assistant : compte administrateur %s cree depuis %s' % (user, ip))
-    _set_session_cookie(request, response, security.open_session(user))
+    security.new_address(ip)
+    _set_session_cookie(request, response, security.open_session(user, ip, request.headers.get('user-agent', '')))
     return {'ok': True}
 
 
@@ -252,6 +258,19 @@ def logout(request: Request, response: Response, user=Depends(ui)):
     security.logout(request.cookies.get(COOKIE))
     response.delete_cookie(COOKIE, path='/')
     return {'ok': True}
+
+
+@app.get('/api/sessions')
+def sessions(request: Request, user=Depends(ui)):
+    return {'sessions': security.sessions(user, request.cookies.get(COOKIE))}
+
+
+@app.post('/api/sessions/close-others')
+def sessions_close(request: Request, user=Depends(ui)):
+    n = security.close_other_sessions(user, request.cookies.get(COOKIE))
+    ip = request.client.host if request.client else '?'
+    journal.warn('auth', '%s ferme ses %d autre(s) session(s) depuis %s' % (user, n, ip))
+    return {'closed': n}
 
 
 @app.get('/api/me')
@@ -678,7 +697,7 @@ def _coerce(default, v):
 
 def _clean_settings(b):
     """Valide et normalise un lot de parametres (formulaire ou fichier importe). Leve HTTPException(400)."""
-    b = {k: v for k, v in b.items() if k in db.DEFAULTS and k != 'setup_done'}   # setup_done : reserve a /api/setup/*
+    b = {k: v for k, v in b.items() if k in db.DEFAULTS and k not in ('setup_done', 'known_ips')}   # reserves au hub
     try:
         for k in list(b):
             d = db.DEFAULTS[k]
@@ -863,6 +882,7 @@ def _host_view(h, hub_url):
             'qsv': bool(info.get('qsv')), 'vaapi': bool(info.get('vaapi')), 'amf': bool(info.get('amf')),
             'policy': agents.policy(h), 'waiting': info.get('waiting') or '', 'conditions': info.get('conditions') or {},
             'direct': info.get('direct') or {},
+            'token_pending': bool(h['token_next']), 'token_rotated': h['token_rotated'],
             'policy_supported': agents.vtuple(info.get('version')) >= (1, 8, 0),
             'reusable_key': bool(db.one('SELECT 1 FROM enroll_codes WHERE host_id=?', (h['id'],))),
             'running': [{'gpu': r['gpu'], 'series': library.display(r['series']), 'file': r['path'].rsplit('/', 1)[-1],
@@ -924,6 +944,16 @@ async def host_patch(host_id: int, request: Request, user=Depends(ui)):
             raise HTTPException(400, 'nom deja utilise')
     journal.info('agent', '%s modifie le host %d : %s' % (user, host_id, json.dumps(
         {k: b[k] for k in ('enabled', 'gpus_enabled', 'name', 'policy') if k in b})[:300]))
+    return {'ok': True}
+
+
+@app.post('/api/hosts/{host_id}/rotate-token')
+def host_rotate(host_id: int, user=Depends(ui)):
+    h = db.one('SELECT * FROM hosts WHERE id=?', (host_id,))
+    if not h:
+        raise HTTPException(404)
+    security.rotate_host_token(host_id)
+    journal.info('agent', '%s renouvelle le jeton de %s' % (user, h['name']))
     return {'ok': True}
 
 
@@ -1229,7 +1259,9 @@ async def agent_heartbeat(request: Request, host=Depends(agent)):
     hub_url = (db.get_settings()['public_url'] or config.PUBLIC_URL).rstrip('/')
     return {'enabled': bool(host['enabled']), 'gpus_enabled': json.loads(gpus_enabled or '[]'),
             'paused': db.get_settings()['paused'], 'update': todo == 'update', 'hub_url': hub_url,
-            'policy': agents.policy(host)}
+            'policy': agents.policy(host),
+            # jeton renouvele (bouton de l'onglet Hosts, agent >= 1.11.0) : l'agent l'enregistre puis s'en sert
+            **({'new_token': host['token_next']} if host['token_next'] else {})}
 
 
 @app.post('/api/agent/claim')

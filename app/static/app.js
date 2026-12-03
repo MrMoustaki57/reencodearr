@@ -551,7 +551,8 @@ async function loadHosts() {
       ${hs.running.filter(r => String(r.gpu) === String(g.id)).map(r => `<small>▶ ${esc(r.series)} — ${esc(r.file)} (${Math.round(r.progress)} %, ${esc(PHASE[r.phase] || r.phase)})</small>`).join('')}</span></label>`).join('')}
     ${hostUpdate(hs)}
     ${hostPolicy(hs)}
-    <div class="host-acts"><button class="btn small danger" data-del>Retirer ce host</button><button class="btn small" data-pol>Réglages du host</button>${hs.update.outdated && !hs.update.updating ? `<button class="btn small" data-upd ${hs.online ? '' : 'disabled title="host hors ligne"'}>Mettre à jour l'agent (${esc(hs.agent_version)} → ${esc(hs.update.latest)})</button>` : ''}</div></div>`).join('') : '<div class="empty">Aucun host. Cliquez sur « Ajouter un host ».</div>';
+    ${hs.token_pending ? `<div class="muted">🔑 Nouveau jeton prêt : l'agent le prendra au prochain signe de vie${hs.agent_version && !/^(1\.(1[1-9]|[2-9]\d)|[2-9])/.test(hs.agent_version) ? ' (agent 1.11.0 ou plus récent nécessaire : mettez-le à jour)' : ''}.</div>` : hs.token_rotated ? `<div class="hint">Jeton renouvelé le ${new Date(hs.token_rotated * 1000).toLocaleDateString('fr-FR')}.</div>` : ''}
+    <div class="host-acts"><button class="btn small danger" data-del>Retirer ce host</button><button class="btn small" data-pol>Réglages du host</button><button class="btn small" data-rot title="Donne un nouveau jeton à l'agent ; l'ancien est refusé 10 minutes après qu'il l'a pris">Renouveler le jeton</button>${hs.update.outdated && !hs.update.updating ? `<button class="btn small" data-upd ${hs.online ? '' : 'disabled title="host hors ligne"'}>Mettre à jour l'agent (${esc(hs.agent_version)} → ${esc(hs.update.latest)})</button>` : ''}</div></div>`).join('') : '<div class="empty">Aucun host. Cliquez sur « Ajouter un host ».</div>';
 }
 function policyText(p) {
   const t = [];
@@ -629,6 +630,11 @@ $('#hostList').onchange = async e => {
 $('#hostList').onclick = async e => {
   const card = e.target.closest('.host');
   if (e.target.dataset.pol !== undefined) return editPolicy(S.hosts.find(x => String(x.id) === card.dataset.id));
+  if (e.target.dataset.rot !== undefined) {
+    if (!await ask('Renouveler le jeton', 'L\'agent reçoit un nouveau jeton à son prochain signe de vie et l\'enregistre ; l\'ancien est refusé 10 minutes plus tard. Rien n\'est interrompu. Utile si le fichier config.json de la machine a pu être copié.', 'Renouveler')) return;
+    try { await api('POST', '/api/hosts/' + card.dataset.id + '/rotate-token'); toast('Nouveau jeton prêt pour l\'agent'); } catch (err) { toast(err.message); }
+    S.hash.hosts = ''; return loadHosts();
+  }
   if (e.target.dataset.upd !== undefined) {
     if (!await ask('Mettre à jour l\'agent', 'Ses encodages en cours sont interrompus et remis en file (sans tentative perdue) ; un envoi déjà commencé va à son terme.', 'Mettre à jour')) return;
     try { await api('POST', '/api/hosts/' + card.dataset.id + '/update'); toast('Mise à jour demandée'); } catch (err) { toast(err.message); }
@@ -731,6 +737,12 @@ async function loadStats() {
   const h = JSON.stringify(st); if (S.hash.stats === h) return; S.hash.stats = h;
   $('#statsBody').innerHTML = statsCard(st);
 }
+async function loadSessions() {
+  const d = await api('GET', '/api/sessions');
+  const fd = t => t ? new Date(t * 1000).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '?';
+  const brw = a => (/Firefox\//.test(a) ? 'Firefox' : /Edg\//.test(a) ? 'Edge' : /Chrome\//.test(a) ? 'Chrome' : /Safari\//.test(a) ? 'Safari' : 'Navigateur') + (/Windows/.test(a) ? ' · Windows' : /Android/.test(a) ? ' · Android' : /iPhone|iPad/.test(a) ? ' · iOS' : /Mac OS/.test(a) ? ' · macOS' : /Linux/.test(a) ? ' · Linux' : '');
+  $('#sessList').innerHTML = d.sessions.map(x => `<div>${x.current ? '<b>cette session</b> · ' : ''}${esc(x.ip)} · ${esc(brw(x.agent))} · ouverte le ${fd(x.created)}, active le ${fd(x.last_seen)}</div>`).join('') || 'Aucune';
+}
 async function loadSettings() {
   const d = await api('GET', '/api/settings');
   if (!S.sections) S.sections = (await api('GET', '/api/settings/sections').catch(() => ({ sections: [] }))).sections;
@@ -794,6 +806,10 @@ async function loadSettings() {
     <label>Ancien <input id="pw_old" type="password" autocomplete="current-password"></label>
     <label>Nouveau (8 caractères minimum) <input id="pw_new" type="password" autocomplete="new-password"></label>
     <div><button class="btn small" id="pw_btn">Changer le mot de passe</button></div></div>
+  <div class="card"><h3>Sessions ouvertes</h3>
+    <div id="sessList" class="muted">…</div>
+    <div><button class="btn small" id="sess_close">Fermer les autres sessions</button></div>
+    <p class="hint">Les connexions, les échecs et toute connexion depuis une adresse jamais vue sont notés dans le Journal (source « auth »).</p></div>
   <div class="card"><h3>Sauvegarde de la configuration</h3>
     <p class="hint">Exporte les réglages choisis dans un fichier JSON, à réimporter ici ou dans l'assistant d'une nouvelle installation. Les comptes, les hosts et l'historique des encodages n'en font pas partie.</p>
     <div class="checks">${S.sections.map(x => `<label class="row"><input type="checkbox" class="bk_sec" value="${x.id}" checked> ${esc(x.label)}</label>`).join('')}</div>
@@ -804,6 +820,7 @@ async function loadSettings() {
     <p class="hint">Reprend pas à pas Sonarr, Radarr, les affiches et l'adresse du hub. Le compte administrateur n'est pas touché.</p>
     <div><button class="btn small" id="setup_again">Relancer l'assistant</button></div></div>
   <div class="savebar"><span class="hint">Les réglages d'encodage s'appliquent aux prochains fichiers mis en file.</span><button class="btn primary" id="saveAll">Enregistrer les paramètres</button></div>`;
+  loadSessions().catch(() => {});
 }
 $('#settingsForm').onclick = async e => {
   const id = e.target.id;
@@ -846,6 +863,9 @@ $('#settingsForm').onclick = async e => {
       const r = await api('POST', '/api/settings/posters-test'); toast('Affiches : ' + Object.entries(r).map(([k, v]) => k.toUpperCase() + ' ' + v).join(' · '), 6000);
     }
     if (id === 'po_clear') { const r = await api('DELETE', '/api/posters/cache'); toast(r.removed + ' fichier(s) du cache supprimé(s)'); S.hash.library = ''; }
+    if (id === 'sess_close') {
+      const r = await api('POST', '/api/sessions/close-others'); toast(r.closed + ' autre(s) session(s) fermée(s)'); loadSessions();
+    }
     if (id === 'pw_btn') { await api('POST', '/api/password', { old: $('#pw_old').value, new: $('#pw_new').value }); toast('Mot de passe changé, reconnexion…'); setTimeout(showLogin, 1200); }
     if (id === 'purge') {
       if (!await ask('Vider la quarantaine', '<b>Tout le contenu de la quarantaine est supprimé définitivement.</b>', 'Supprimer définitivement', true)) return;

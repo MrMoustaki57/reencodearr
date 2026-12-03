@@ -312,7 +312,7 @@ def _queued():
 @app.get('/api/status')
 def status(user=Depends(ui)):
     """Etat leger pour l'en-tete (compteur de la file), interroge toutes les 3 s."""
-    return {'queued': _queued(), 'paused': db.get_settings()['paused']}
+    return {'queued': _queued(), 'paused': db.get_settings()['paused'], 'failures': jobs.failures_count()}
 
 
 @app.get('/api/series')
@@ -555,6 +555,47 @@ def job_retry(job_id: int, user=Depends(ui)):
     ok = jobs.retry_job(job_id)
     journal.info('queue', '%s relance le job %d : %s' % (user, job_id, 'remis en file' if ok else 'impossible'))
     return {'ok': ok}
+
+
+# ------------------------------------------------------------------ echecs
+@app.get('/api/failures')
+def failures(user=Depends(ui)):
+    """Echecs definitifs pas encore relances ni ecartes, regroupes par cause."""
+    names = {h['id']: h['name'] for h in db.q('SELECT id,name FROM hosts')}
+    known = {r['path'] for r in db.q("SELECT path FROM episodes WHERE path IN (SELECT path FROM jobs WHERE status='failed')")}
+    groups = {}
+    for r in jobs.open_failures():
+        groups.setdefault(jobs.cause_of(r['error']), []).append(
+            {'id': r['id'], 'series': library.display(r['series']), 'kind': 'movie' if library.is_movie(r['series']) else 'series',
+             'file': r['path'].rsplit('/', 1)[-1], 'error': r['error'], 'host': names.get(r['host_id']), 'gpu': r['gpu'],
+             'attempts': r['attempts'], 'finished': r['finished'], 'size': r['src_size'], 'exists': r['path'] in known})
+    order = [k for k, *_ in jobs.CAUSES]
+    out = [{'cause': k, 'label': jobs.CAUSE_INFO[k][0], 'hint': jobs.CAUSE_INFO[k][1], 'jobs': groups[k]}
+           for k in sorted(groups, key=lambda k: (-len(groups[k]), order.index(k)))]
+    return {'groups': out, 'total': sum(len(g['jobs']) for g in out)}
+
+
+def _failure_ids(b):
+    ids = b.get('ids')
+    if not isinstance(ids, list) or not ids or len(ids) > 5000 or not all(isinstance(i, int) for i in ids):
+        raise HTTPException(400, 'ids : liste de numeros de jobs attendue')
+    return ids
+
+
+@app.post('/api/failures/retry')
+async def failures_retry(request: Request, user=Depends(ui)):
+    ids = _failure_ids(await _json(request))
+    n = jobs.retry_failures(ids)
+    journal.info('queue', '%s relance %d echec(s) sur %d' % (user, n, len(ids)))
+    return {'retried': n, 'paused': db.get_settings()['paused']}
+
+
+@app.post('/api/failures/dismiss')
+async def failures_dismiss(request: Request, user=Depends(ui)):
+    ids = _failure_ids(await _json(request))
+    n = jobs.dismiss_failures(ids)
+    journal.info('queue', '%s ecarte %d echec(s)' % (user, n))
+    return {'dismissed': n}
 
 
 # ------------------------------------------------------------------ statistiques

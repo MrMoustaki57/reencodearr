@@ -260,6 +260,71 @@ def _fail(job_id, host_id, reason, final, token):
         _record_permanent_failure(j, reason)
 
 
+# ------------------------------------------------------------------ echecs (onglet Echecs)
+# cause -> (libelle, conseil, motifs cherches dans le message d'erreur) ; la premiere cause qui correspond gagne
+CAUSES = [
+    ('gpu', 'GPU ou pilote', "L'encodeur matériel a refusé de démarrer : vérifiez le pilote et l'état du GPU dans "
+     "l'onglet Hosts. Relancez une fois le host réparé.",
+     ('nvenc', 'cuda', 'qsv', 'vaapi', 'amf', 'no capable devices', 'out of memory', 'openencodesession',
+      'device creation failed', 'driver')),
+    ('disk', 'Espace disque', "Un agent manquait de place pour la source et le résultat. Libérez de l'espace "
+     "puis relancez.", ('espace disque', 'no space left')),
+    ('source', 'Source absente ou modifiée', "Le fichier a été déplacé, remplacé ou supprimé pendant l'encodage "
+     "(Sonarr/Radarr, par exemple). Relancez : le hub reprendra la version actuelle.",
+     ('original introuvable', 'original modifie', 'source introuvable', 'http error 404', 'http error 410')),
+    ('check', 'Résultat refusé à la vérification', "Le fichier encodé ne correspondait pas à l'original (durée, "
+     "pistes, langues) ou ne se décodait pas. Souvent une source abîmée : regardez le fichier avant de relancer.",
+     ('duree differente', 'nombre de pistes', 'langues audio', 'n est pas en hevc', 'erreur au decodage du resultat',
+      'illisible par ffprobe')),
+    ('name', 'Fichier déjà présent', "Un fichier du même nom existe déjà à côté de l'original. Retirez le doublon "
+     "puis relancez.", ('meme nom existe deja',)),
+    ('network', 'Agent ou réseau', "L'agent a disparu en cours de route (machine éteinte, veille, réseau coupé). "
+     "Ces échecs se relancent en général sans souci.",
+     ('injoignable', 'bail expire', 'timed out', 'timeout', 'connection', 'urlopen', 'remote end', 'reset by peer',
+      'hote supprime', 'broken pipe')),
+    ('hub', 'Hub', "Erreur du hub lui-même (redémarrage pendant une vérification, par exemple). Relancez.",
+     ('erreur interne', 'fichier encode perdu', 'redemarrage du serveur')),
+    ('ffmpeg', 'Erreur ffmpeg', "ffmpeg a échoué pour une autre raison : le message ci-dessous dit laquelle. "
+     "Une source abîmée ou un format exotique en est souvent la cause.", ('ffmpeg',)),
+    ('other', 'Autre', 'Voir le message de chaque fichier et le journal.', ()),
+]
+CAUSE_INFO = {k: (label, hint) for k, label, hint, _ in CAUSES}
+
+
+def cause_of(error):
+    e = (error or '').lower()
+    for key, _, _, words in CAUSES:
+        if any(w in e for w in words):
+            return key
+    return 'other'
+
+
+_OPEN_FAILURES = ("SELECT * FROM jobs j WHERE status='failed' AND dismissed=0 "
+                  "AND id=(SELECT MAX(id) FROM jobs WHERE path=j.path)")
+
+
+def open_failures():
+    """Echecs a traiter : dernier job de chaque fichier en echec definitif, ni relance ni ecarte depuis."""
+    return db.q(_OPEN_FAILURES + ' ORDER BY finished DESC')
+
+
+def failures_count():
+    return db.one('SELECT COUNT(*) AS n FROM (%s)' % _OPEN_FAILURES)['n']
+
+
+def retry_failures(ids):
+    """Relance des echecs (ids de jobs) ; renvoie le nombre remis en file."""
+    return sum(1 for i in ids if retry_job(int(i)))
+
+
+def dismiss_failures(ids):
+    """Ecarte des echecs de l'onglet (le fichier reste marque defectueux dans la bibliotheque)."""
+    ids = [int(i) for i in ids]
+    with db.tx() as c:
+        return sum(c.execute("UPDATE jobs SET dismissed=1 WHERE id=? AND status='failed' AND dismissed=0",
+                             (i,)).rowcount for i in ids)
+
+
 def reaper_loop():
     while True:
         try:

@@ -81,6 +81,8 @@ def init(path):
         # cle reutilisable (machine non persistante) : rattachee au host qu'elle a cree
         _conn.execute('ALTER TABLE enroll_codes ADD COLUMN reusable INTEGER DEFAULT 0')
         _conn.execute('ALTER TABLE enroll_codes ADD COLUMN host_id INTEGER')
+    if 'dismissed' not in {r[1] for r in _conn.execute('PRAGMA table_info(jobs)')}:   # hub 1.17.0 : vue Echecs
+        _conn.execute('ALTER TABLE jobs ADD COLUMN dismissed INTEGER DEFAULT 0')
 
 
 @contextmanager

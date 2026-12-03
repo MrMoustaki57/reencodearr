@@ -23,6 +23,10 @@ Conditions de travail (onglet Hosts, agent >= 1.8.0) : sur secteur seulement, PC
 plages horaires, temperature maximale, priorite basse. L'agent les verifie avant de prendre un fichier ; si une
 condition n'est plus remplie pendant un encodage, il rend le fichier au hub (remis en file sans tentative perdue).
 
+Lecture directe (onglet Hosts, agent >= 1.10.0) : si le host voit le partage des medias (\\\\nas\\series,
+/mnt/series...), la source est lue directement sur le partage au lieu d'etre telechargee depuis le hub. Le resultat
+est toujours envoye au hub, qui le verifie et remplace l'original.
+
 Mise a jour (bouton de l'onglet Hosts) : le hub repond {'update': true} au heartbeat ; l'agent ne prend plus de
 job, attend la fin de ceux en cours (le hub interrompt les encodages, qui repartent en file), telecharge
 agent.py depuis le hub, remplace son propre fichier et redemarre. Sous Windows, il s'arrete et la boucle run.ps1
@@ -41,7 +45,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.9.0'
+VERSION = '1.10.0'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -241,7 +245,7 @@ def host_info():
     info = {'gpus': gpus, 'platform': '%s %s' % (platform.system(), platform.release()),
             'version': VERSION, 'ffmpeg': CFG['ffmpeg'], 'self_update': True, 'qsv': qsv_status()[0],
             'vaapi': any(g['id'] == VAAPI for g in gpus), 'amf': amf_status()[0],
-            'waiting': STATE.get('waiting') or '', 'conditions': STATE.get('conditions') or {}}
+            'waiting': STATE.get('waiting') or '', 'conditions': STATE.get('conditions') or {}, 'direct': DIRECT}
     if _HAS_NVIDIA['v'] or not (info['qsv'] or info['vaapi'] or info['amf']):
         # pas de NVIDIA mais Quick Sync qui marche : rien a signaler cote NVENC
         ok, err = nvenc_status()
@@ -723,6 +727,39 @@ class KeepAlive:
         self.stop.set()
 
 
+DIRECT = {'used': 0, 'fallback': 0, 'why': ''}
+
+
+def direct_source(job):
+    """Chemin de la source sur le partage des medias (reglage « Acces direct aux medias » du host), si l'agent le
+    voit et que le fichier a la taille attendue ; sinon None et la source est telechargee depuis le hub.
+    Sous Windows, l'agent tourne en compte SYSTEM : le partage doit accepter le compte de la machine (ou l'invite)."""
+    pol = STATE.get('policy') or {}
+    root = pol.get('movies_root' if job.get('kind') == 'movie' else 'series_root') or ''
+    rel = job.get('rel') or ''
+    if not root or not rel:
+        return None
+    parts = [x for x in rel.split('/') if x]
+    why = ''
+    if not parts or any(x in ('.', '..') or (os.name == 'nt' and (':' in x or '\\' in x)) for x in parts):
+        why = 'chemin refuse : %s' % rel
+    else:
+        path = os.path.join(root, *parts)
+        try:
+            size = os.path.getsize(path)
+            if size == job.get('size'):
+                DIRECT['used'] += 1
+                log('job %d : lecture directe de %s' % (job['id'], path))
+                return path
+            why = 'taille differente sur le partage (%d au lieu de %s octets)' % (size, job.get('size'))
+        except OSError as e:
+            why = 'introuvable sur le partage : %s' % (e.strerror or e)
+    DIRECT['fallback'] += 1
+    DIRECT['why'] = why[:200]
+    log('job %d : %s, telechargement depuis le hub' % (job['id'], why))
+    return None
+
+
 def download(job, dest, report):
     req = urllib.request.Request('%s/api/agent/jobs/%d/source' % (CFG['hub'], job['id']), headers=headers(job))
     total = job.get('size') or 0
@@ -798,11 +835,16 @@ def process(job, gpu):
             log('impossible de prevenir le hub : %s' % e)
 
     try:
+        direct = direct_source(job)
         free = shutil.disk_usage(work).free
-        if free < (job.get('size') or 0) * 2 + (2 << 30):
+        if free < (job.get('size') or 0) * (1 if direct else 2) + (2 << 30):
             return fail('espace disque insuffisant sur %s' % CFG['dir'])
         log('job %d : %s (GPU %s)' % (job['id'], job['path'], gpu))
-        download(job, src, report)
+        if direct:
+            src = direct        # lu sur le partage des medias : pas de telechargement depuis le hub
+            report(0, 'encode', '')
+        else:
+            download(job, src, report)
         rc, err, cancel = run_ffmpeg(job, build_cmd(job, gpu, src, out, True), report)
         if rc != 0 and not cancel and gpu != 'cpu':
             log('job %d : decodage GPU en echec (%s), nouvel essai en decodage logiciel' % (job['id'], err[:120]))

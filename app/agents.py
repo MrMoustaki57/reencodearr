@@ -140,7 +140,10 @@ def view(host, info, hub_url):
 # ------------------------------------------------------------------ conditions de travail d'un host
 # evaluees par l'agent (agent >= 1.8.0) avant de prendre un fichier ; utiles surtout sur les portables de bureau
 POLICY_DEFAULT = {'ac_only': False, 'idle_only': False, 'idle_minutes': 10, 'hours': '', 'weekend_all_day': True,
-                  'max_temp': 0, 'interrupt': True, 'low_priority': False}
+                  'max_temp': 0, 'interrupt': True, 'low_priority': False,
+                  # lecture directe : racines des series et des films vues depuis la machine de l'agent
+                  # (\\\\nas\\series, /mnt/films...) ; vide = la source est telechargee depuis le hub
+                  'series_root': '', 'movies_root': ''}
 HOURS = re.compile(r'^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$')
 
 
@@ -174,4 +177,10 @@ def check_policy(b):
         if not isinstance(t, int) or (t and not 50 <= t <= 110):
             raise ValueError('temperature maximale : entre 50 et 110 degres, ou 0 pour aucune limite')
         p['max_temp'] = t
+    for k in ('series_root', 'movies_root'):
+        if k in b:
+            v = str(b[k] or '').strip()
+            if len(v) > 300 or any(ord(ch) < 32 for ch in v):
+                raise ValueError('chemin des medias invalide')
+            p[k] = v
     return p

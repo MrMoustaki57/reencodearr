@@ -163,6 +163,20 @@ fichier au hub : il repart en file **sans tentative perdue**. Décochez « Rendr
 l'encodage finir. La température n'interrompt jamais un encodage. La carte du host affiche « En attente : … » et
 signale une condition que la machine ne sait pas détecter (elle est alors ignorée).
 
+## Lecture directe des médias
+
+Par défaut, l'agent télécharge chaque source depuis le hub, qui la lit sur le NAS : le fichier traverse le réseau
+deux fois. Si la machine de l'agent voit elle-même le partage des médias, renseignez dans **Réglages du host** le
+dossier qui correspond, sur cette machine, à la racine des séries et à celle des films du hub (par exemple
+`\\nas\series` sous Windows, `/mnt/series` sous Linux ; en conteneur, montez le partage en lecture seule). L'agent
+1.10.0 ou plus récent lit alors la source directement. Le résultat est toujours envoyé au hub, qui le vérifie et
+remplace l'original.
+
+Si le fichier est introuvable sur le partage ou n'a pas la taille attendue, l'agent le télécharge comme avant ; la
+carte du host compte les fichiers lus en direct et donne la raison du dernier repli. Sous Windows, l'agent tourne en
+compte SYSTEM, qui accède au réseau avec le compte de la machine : le partage doit l'accepter (ou l'accès invité),
+sinon l'agent se rabat sur le téléchargement.
+
 ## Onglet Échecs
 
 Un fichier qui a épuisé ses tentatives apparaît dans l'onglet **Échecs** (le compteur orange en donne le nombre). Les
@@ -247,6 +261,7 @@ ignorés, pièces jointes conservées, signes de vie pendant un encodage sans pr
 `python tests/test_conditions.py` (quelques secondes, sans ffmpeg) : conditions de travail (validation, plages
 horaires, secteur, PC utilisé, température, fichier rendu sans tentative perdue).
 `python tests/test_gpu_amd.py` (quelques secondes) : GPU AMD et VAAPI (slots, commandes ffmpeg, réglage).
+`python tests/test_lecture_directe.py` (quelques secondes, sans ffmpeg) : lecture directe des sources sur le partage.
 `python tests/test_echecs.py` (quelques secondes, sans ffmpeg) : onglet Échecs (causes, relance groupée, mise à
 l'écart).
 `python tests/test_migration_hub.py` (quelques secondes, sans ffmpeg) : changement d'adresse du hub propagé aux

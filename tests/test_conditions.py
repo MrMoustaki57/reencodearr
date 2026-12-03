@@ -63,11 +63,22 @@ assert r.status_code == 200, r.text
 assert client.patch('/api/hosts/%d' % hid, json={'policy': {'hours': 'nuit'}}).status_code == 400
 h = [x for x in client.get('/api/hosts').json()['hosts'] if x['id'] == hid][0]
 assert h['policy']['ac_only'] and h['policy']['hours'] == '18:00-08:00' and h['policy']['low_priority'], h['policy']
-hb = client.post('/api/agent/heartbeat', json={'info': {'version': '1.8.0', 'gpus': [{'id': 'qsv', 'name': 'Intel'}]}},
-                 headers={'Authorization': 'Bearer jeton'}).json()
+
+
+def beat(**info):
+    return client.post('/api/agent/heartbeat', json={'info': dict({'version': '1.8.0', 'gpus': [{'id': 'qsv', 'name': 'Intel'}]},
+                                                                  **info)},
+                       headers={'Authorization': 'Bearer jeton'}).json()
+
+
+hb = beat(waiting='hors des plages horaires (18:00-08:00)', conditions={'ac': True, 'user': None, 'temp': 61.6})
 assert hb['policy']['ac_only'] and hb['policy']['hours'] == '18:00-08:00', hb
 h = [x for x in client.get('/api/hosts').json()['hosts'] if x['id'] == hid][0]
-assert h['waiting'] == '' and h['conditions'] == {}, 'etat de l agent mis a jour au heartbeat'
+assert h['waiting'] == 'hors des plages horaires (18:00-08:00)', h['waiting']
+assert h['conditions'] == {'ac': True, 'user': None, 'temp': 62}, h['conditions']
+beat(waiting='', conditions={'ac': 'oui', 'temp': 'chaud', 'autre': 1})
+h = [x for x in client.get('/api/hosts').json()['hosts'] if x['id'] == hid][0]
+assert h['waiting'] == '' and h['conditions'] == {}, ('etat de l agent mis a jour, valeurs invalides ecartees', h)
 db.run("UPDATE hosts SET info=? WHERE id=?", (json.dumps({'version': '1.7.1'}), hid))
 assert not [x for x in client.get('/api/hosts').json()['hosts'] if x['id'] == hid][0]['policy_supported']
 ok('API : enregistrement, envoi a l agent, etat d attente remonte, agent trop ancien signale')

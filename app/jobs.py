@@ -182,7 +182,12 @@ def claim(host, gpu):
             if e['codec'] in config.AV1_CODECS:
                 kbps = 0    # AV1 -> HEVC : pas de plafond de debit, le fichier peut grossir (limite verifiee au retour)
             journal.info('queue', 'job %d reserve par %s (GPU %s) : %s' % (j['id'], host['name'], gpu, j['path']))
+            movie = library.is_movie(j['path'])
             return {'id': j['id'], 'path': j['path'], 'series': j['series'], 'size': j['src_size'],
+                    # chemin relatif a la racine des films ou des series : un agent qui voit le partage des medias
+                    # lit la source directement au lieu de la telecharger (agent >= 1.10.0)
+                    'kind': 'movie' if movie else 'series',
+                    'rel': j['path'][len(config.MOVIE_PREFIX):] if movie else j['path'],
                     'duration': probe.get('duration', 0), 'quality': s['quality'], 'video_kbps': kbps, 'token': token}
 
 

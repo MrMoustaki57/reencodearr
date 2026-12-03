@@ -241,6 +241,9 @@ def main():
     for h in hosts:
         api('PATCH', '/api/hosts/%d' % h['id'], {'gpus_enabled': ['cpu']})
     check(all(x['gpus_enabled'] == ['cpu'] for x in api('GET', '/api/hosts')['hosts']), 'selection des GPU par host')
+    # le 1er host voit les medias (meme machine) : lecture directe ; l'autre telecharge depuis le hub
+    direct_host = hosts[0]['name']
+    api('PATCH', '/api/hosts/%d' % hosts[0]['id'], {'policy': {'series_root': LIB, 'movies_root': FILMS}})
 
     print('Encodage en file, sans doublon')
     api('PUT', '/api/settings', {'paused': True})
@@ -256,6 +259,10 @@ def main():
     jobs = [j for j in api('GET', '/api/queue')['jobs'] if j['series'] == 'ShowA']
     check(len(jobs) == 3 and all(j['status'] == 'done' and j['attempts'] == 1 for j in jobs), 'chaque episode encode une seule fois')
     check(len({j['host'] for j in jobs}) >= 1, 'hosts utilises : %s' % sorted({j['host'] for j in jobs}))
+    n_direct = sum(j['host'] == direct_host for j in jobs)
+    check(wait(lambda: [(h.get('direct') or {}).get('used', 0) for h in api('GET', '/api/hosts')['hosts']
+                        if h['name'] == direct_host] == [n_direct], timeout=40),
+          'lecture directe : %d episode(s) lu(s) sur le partage par %s, les autres telecharges' % (n_direct, direct_host))
 
     print('Resultat sur disque')
     files = sorted(os.listdir(os.path.join(LIB, 'ShowA', 'Season 1')))

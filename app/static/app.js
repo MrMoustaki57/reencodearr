@@ -551,7 +551,7 @@ async function loadHosts() {
       ${hs.running.filter(r => String(r.gpu) === String(g.id)).map(r => `<small>▶ ${esc(r.series)} — ${esc(r.file)} (${Math.round(r.progress)} %, ${esc(PHASE[r.phase] || r.phase)})</small>`).join('')}</span></label>`).join('')}
     ${hostUpdate(hs)}
     ${hostPolicy(hs)}
-    <div class="host-acts"><button class="btn small danger" data-del>Retirer ce host</button><button class="btn small" data-pol>Conditions de travail</button>${hs.update.outdated && !hs.update.updating ? `<button class="btn small" data-upd ${hs.online ? '' : 'disabled title="host hors ligne"'}>Mettre à jour l'agent (${esc(hs.agent_version)} → ${esc(hs.update.latest)})</button>` : ''}</div></div>`).join('') : '<div class="empty">Aucun host. Cliquez sur « Ajouter un host ».</div>';
+    <div class="host-acts"><button class="btn small danger" data-del>Retirer ce host</button><button class="btn small" data-pol>Réglages du host</button>${hs.update.outdated && !hs.update.updating ? `<button class="btn small" data-upd ${hs.online ? '' : 'disabled title="host hors ligne"'}>Mettre à jour l'agent (${esc(hs.agent_version)} → ${esc(hs.update.latest)})</button>` : ''}</div></div>`).join('') : '<div class="empty">Aucun host. Cliquez sur « Ajouter un host ».</div>';
 }
 function policyText(p) {
   const t = [];
@@ -562,18 +562,26 @@ function policyText(p) {
   if (p.low_priority) t.push('priorité basse');
   return t;
 }
+function hostDirect(hs) {
+  const p = hs.policy || {}, d = hs.direct || {};
+  if (!p.series_root && !p.movies_root) return '';
+  return `<div class="muted">Lecture directe des médias${d.used ? ` : ${d.used} fichier${d.used > 1 ? 's' : ''} lu${d.used > 1 ? 's' : ''} sur le partage` : ''}${d.fallback ? `, ${d.fallback} téléchargé${d.fallback > 1 ? 's' : ''} depuis le hub` : ''}</div>`
+    + (d.why && d.fallback ? `<div class="hint">Dernier repli : ${esc(d.why)}</div>` : '');
+}
 function hostPolicy(hs) {
   const p = hs.policy || {}, t = policyText(p), c = hs.conditions || {};
-  if (!t.length) return '';
+  if (!t.length) return hostDirect(hs);
   const unknown = [p.ac_only && c.ac === null && 'secteur', p.idle_only && c.user === null && 'utilisation du PC', p.max_temp && c.temp === null && 'température'].filter(Boolean);
   return `<div class="muted">Travaille seulement ${esc(t.join(' · '))}${p.interrupt ? '' : ' (un encodage commencé va à son terme)'}${c.temp != null ? ` · ${esc(c.temp)} °C` : ''}</div>`
     + (!hs.policy_supported && hs.agent_version ? `<div class="ep-issue">⚠ Agent ${esc(hs.agent_version)} : ces conditions demandent l'agent 1.8.0 ou plus récent. Mettez-le à jour.</div>` : '')
     + (hs.waiting ? `<div class="warn-txt">⏸ En attente : ${esc(hs.waiting)}</div>` : '')
-    + (unknown.length ? `<div class="hint">Non détectable sur cette machine, donc ignoré : ${esc(unknown.join(', '))}.</div>` : '');
+    + (unknown.length ? `<div class="hint">Non détectable sur cette machine, donc ignoré : ${esc(unknown.join(', '))}.</div>` : '')
+    + hostDirect(hs);
 }
 async function editPolicy(hs) {
   const p = hs.policy || {};
-  const ok = await dialog(`<h3>Conditions de travail : ${esc(hs.name)}</h3>
+  const ok = await dialog(`<h3>Réglages du host ${esc(hs.name)}</h3>
+    <h4>Conditions de travail</h4>
     <p class="hint">Pour les PC de bureau et les portables : le host ne prend un fichier que si toutes les conditions cochées sont remplies.</p>
     <div class="form">
     <label class="sort"><input type="checkbox" id="p_ac" ${p.ac_only ? 'checked' : ''}> Seulement sur secteur (pas sur batterie)</label>
@@ -585,15 +593,22 @@ async function editPolicy(hs) {
     <label class="sort"><input type="checkbox" id="p_int" ${p.interrupt !== false ? 'checked' : ''}> Rendre le fichier en cours dès qu'une condition n'est plus remplie (il repart en file sans tentative perdue)</label>
     <label class="sort"><input type="checkbox" id="p_low" ${p.low_priority ? 'checked' : ''}> ffmpeg en priorité basse (le PC reste fluide pour son utilisateur)</label>
     </div>
-    <p class="hint">La température n'interrompt jamais un encodage : elle retarde seulement le suivant, jusqu'à 5 °C sous la limite.</p>`,
+    <p class="hint">La température n'interrompt jamais un encodage : elle retarde seulement le suivant, jusqu'à 5 °C sous la limite.</p>
+    <h4>Accès direct aux médias (facultatif)</h4>
+    <p class="hint">Si cette machine voit le partage des médias, elle lit chaque source directement au lieu de la télécharger depuis le hub (deux fois moins de trafic pour le hub et le NAS). Indiquez le dossier qui correspond, sur cette machine, à la racine des séries et des films du hub. Sans accès (fichier introuvable, taille différente), elle télécharge comme avant. Sous Windows, l'agent tourne en compte SYSTEM : le partage doit accepter le compte de la machine ou l'accès invité.</p>
+    <div class="form">
+    <label>Séries <input id="p_sroot" placeholder="\\\\nas\\series ou /mnt/series" value="${esc(p.series_root || '')}" style="max-width:24em"></label>
+    <label>Films <input id="p_mroot" placeholder="\\\\nas\\films ou /mnt/films" value="${esc(p.movies_root || '')}" style="max-width:24em"></label>
+    </div>`,
     [{ label: 'Annuler', value: false }, { label: 'Enregistrer', value: true, cls: 'primary' }]);
   if (!ok) return;
   try {
     await api('PATCH', '/api/hosts/' + hs.id, { policy: {
       ac_only: $('#p_ac').checked, idle_only: $('#p_idle').checked, idle_minutes: parseInt($('#p_idle_min').value, 10) || 10,
       hours: $('#p_hours').value.trim(), weekend_all_day: $('#p_we').checked, max_temp: parseInt($('#p_temp').value, 10) || 0,
-      interrupt: $('#p_int').checked, low_priority: $('#p_low').checked } });
-    toast('Conditions enregistrées : le host les applique dans les 15 secondes.');
+      interrupt: $('#p_int').checked, low_priority: $('#p_low').checked,
+      series_root: $('#p_sroot').value.trim(), movies_root: $('#p_mroot').value.trim() } });
+    toast('Réglages enregistrés : le host les applique dans les 15 secondes.');
   } catch (err) { toast(err.message, 6000); }
   S.hash.hosts = ''; loadHosts();
 }

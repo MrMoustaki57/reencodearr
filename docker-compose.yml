@@ -13,6 +13,11 @@ services:
       PUBLIC_URL: "${PUBLIC_URL:-http://localhost:8095}"   # adresse que les agents utilisent pour joindre le hub
       ADMIN_USER: "${ADMIN_USER:-admin}"
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"  # vide : le compte est cree par l'assistant au 1er acces a l'interface
+      # fichiers encodes en transit (chacun ecrit en entier) : sur les disques des medias, pas sur le SSD de /data.
+      # Dans un dossier cache de /series, le remplacement est un simple renommage, sans copie.
+      STAGING_DIR: "${STAGING_DIR:-/series/.reencodearr-staging}"
+      # derriere un reverse proxy HTTPS : son adresse, pour lire la vraie adresse des visiteurs (X-Forwarded-For)
+      # FORWARDED_ALLOW_IPS: "192.168.1.10"
     volumes:
       - "${SERIES_PATH:-./series}:/series"                          # une sous-dossier = une serie
       - "${MOVIES_PATH:-./movies}:/movies"                          # un sous-dossier (ou un fichier) = un film ; facultatif

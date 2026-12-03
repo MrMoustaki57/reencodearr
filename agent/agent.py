@@ -1,14 +1,31 @@
 #!/usr/bin/env python3
-"""Agent Reencodearr : tourne sur une machine Linux ou Windows avec GPU NVIDIA.
+"""Agent Reencodearr : tourne sur une machine Linux ou Windows avec GPU NVIDIA (NVENC) ou Intel (Quick Sync).
 
 Aucune dependance hors bibliotheque standard. L'agent se connecte au hub (il n'ouvre aucun port) :
   - il envoie regulierement l'etat de ses GPU ;
   - un worker par GPU coche dans le hub demande un episode ; le hub en attribue un seul a un seul agent ;
-  - il telecharge la source, encode en HEVC (NVENC), controle le resultat, le renvoie au hub.
+  - il telecharge la source, encode en HEVC (NVENC, Quick Sync ou CPU), controle le resultat, le renvoie au hub.
+
+Identifiants des GPU (slots) : l'index nvidia-smi ('0', '1'...) pour NVIDIA, 'qsv' pour le GPU Intel integre ou
+Arc (Quick Sync), 'vaapi' pour un GPU AMD (ou Intel sans Quick Sync) sous Linux, 'amf' pour un GPU AMD sous
+Windows, 'cpu' pour l'encodage logiciel.
 
 Usage :
   agent.py register --hub URL --code CODE --name NOM --ffmpeg CHEMIN --dir DOSSIER
   agent.py run --dir DOSSIER
+
+Changement d'adresse du hub : le hub donne son adresse publique a chaque heartbeat. Si elle differe de celle que
+l'agent utilise, l'agent verifie que la nouvelle adresse repond et reconnait son jeton, puis l'enregistre dans
+config.json (et dans run.ps1 / boot.ps1 sous Windows). En secours, sur la machine :
+  agent.py set-hub --hub NOUVELLE_URL --dir DOSSIER
+
+Conditions de travail (onglet Hosts, agent >= 1.8.0) : sur secteur seulement, PC verrouille ou inutilise,
+plages horaires, temperature maximale, priorite basse. L'agent les verifie avant de prendre un fichier ; si une
+condition n'est plus remplie pendant un encodage, il rend le fichier au hub (remis en file sans tentative perdue).
+
+Lecture directe (onglet Hosts, agent >= 1.10.0) : si le host voit le partage des medias (\\\\nas\\series,
+/mnt/series...), la source est lue directement sur le partage au lieu d'etre telechargee depuis le hub. Le resultat
+est toujours envoye au hub, qui le verifie et remplace l'original.
 
 Mise a jour (bouton de l'onglet Hosts) : le hub repond {'update': true} au heartbeat ; l'agent ne prend plus de
 job, attend la fin de ceux en cours (le hub interrompt les encodages, qui repartent en file), telecharge
@@ -28,7 +45,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.5.4'
+VERSION = '1.11.0'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -58,6 +75,13 @@ def call(method, path, body=None, timeout=30, job=None):
     return json.loads(raw) if raw else {}
 
 
+QSV = 'qsv'          # identifiant du slot Intel Quick Sync
+VAAPI = 'vaapi'      # GPU AMD ou Intel sous Linux (VAAPI), quand Quick Sync n'est pas disponible
+AMF = 'amf'          # GPU AMD sous Windows (AMF)
+RENDER = os.environ.get('VAAPI_DEVICE') or '/dev/dri/renderD128'
+_HAS_NVIDIA = {'v': None}
+
+
 def gpu_info():
     gpus = []
     try:
@@ -68,6 +92,13 @@ def gpu_info():
             gpus.append({'id': i, 'name': name, 'mem_total': int(tot), 'mem_used': int(used)})
     except Exception:
         pass
+    _HAS_NVIDIA['v'] = bool(gpus)
+    if qsv_status()[0]:
+        gpus.append({'id': QSV, 'name': 'Intel Quick Sync', 'mem_total': 0, 'mem_used': 0})
+    elif vaapi_status()[0]:         # un GPU Intel passe par Quick Sync quand il le peut (meilleure qualite)
+        gpus.append({'id': VAAPI, 'name': render_name(), 'mem_total': 0, 'mem_used': 0})
+    if amf_status()[0]:
+        gpus.append({'id': AMF, 'name': 'AMD (AMF)', 'mem_total': 0, 'mem_used': 0})
     gpus.append({'id': 'cpu', 'name': 'Processeur (libx265, lent)', 'mem_total': 0, 'mem_used': 0})
     return gpus
 
@@ -81,18 +112,21 @@ def ffmpeg_has(encoder):
         return False
 
 
-_NV = {'t': 0.0, 'ok': None, 'err': ''}
+_TESTS = {}             # encodeur -> {'t', 'ok', 'err'}
 
 
-def nvenc_status():
-    """(ok, message) : encode vraiment une image avec hevc_nvenc. Resultat garde 10 minutes."""
-    if _NV['ok'] is not None and time.time() - _NV['t'] < 600:
-        return _NV['ok'], _NV['err']
+def encoder_status(encoder, pre=(), vf=()):
+    """(ok, message) : encode vraiment une image avec cet encodeur materiel. Resultat garde 10 minutes.
+    pre : options avant l'entree (peripherique VAAPI) ; vf : filtre (envoi de l'image vers le GPU)."""
+    st = _TESTS.get(encoder)
+    if st and time.time() - st['t'] < 600:
+        return st['ok'], st['err']
     ok, err = False, ''
-    if ffmpeg_has('hevc_nvenc'):
+    if ffmpeg_has(encoder):
         try:
-            p = subprocess.run([CFG['ffmpeg'], '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'color=c=black:s=256x256',
-                                '-frames:v', '1', '-c:v', 'hevc_nvenc', '-f', 'null', '-'],
+            p = subprocess.run([CFG['ffmpeg'], '-v', 'error', '-nostdin'] + list(pre) + [
+                                '-f', 'lavfi', '-i', 'color=c=black:s=256x256'] + list(vf) + [
+                                '-frames:v', '1', '-c:v', encoder, '-f', 'null', '-'],
                                capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
             ok = p.returncode == 0
             err = '' if ok else (p.stderr.strip().splitlines() or ['echec'])[-1:][0][:200]
@@ -102,15 +136,354 @@ def nvenc_status():
         except Exception as e:
             err = str(e)[:200]
     else:
-        err = 'ffmpeg sans encodeur hevc_nvenc'
-    _NV.update(t=time.time(), ok=ok, err=err)
+        err = 'ffmpeg sans encodeur %s' % encoder
+    if not ok and encoder == 'hevc_nvenc':
+        err = driver_hint(err)
+    _TESTS[encoder] = {'t': time.time(), 'ok': ok, 'err': err}
     return ok, err
 
 
+def nvidia_driver():
+    """Version du pilote NVIDIA (« 550.163.01 »), '' si inconnue."""
+    try:
+        out = subprocess.run(['nvidia-smi', '--query-gpu=driver_version', '--format=csv,noheader'], capture_output=True,
+                             text=True, encoding='utf-8', errors='replace', timeout=15).stdout
+        return (out.strip().splitlines() or [''])[0].strip()
+    except Exception:
+        return ''
+
+
+def driver_hint(err):
+    """ffmpeg compile pour un pilote plus recent que celui de la machine (ffmpeg 8.x de BtbN : pilote 570 ou plus) :
+    message clair au lieu de « No capable devices found » ou d'une version d'API."""
+    m = re.search(r'minimum required Nvidia driver for nvenc is ([0-9.]+)', err)
+    if not m:
+        return err
+    have = nvidia_driver()
+    return ('pilote NVIDIA %s trop ancien pour ce ffmpeg (%s ou plus requis) : mettez le pilote a jour ou utilisez '
+            'jellyfin-ffmpeg 7 (image agent -ffmpeg7, voir le guide)' % (have or 'installe', m.group(1)))[:200]
+
+
+def nvenc_status():
+    return encoder_status('hevc_nvenc')
+
+
+_NVENC_CAPS = {}
+
+
+def _nvenc_try(gpu, extra):
+    try:
+        p = subprocess.run([CFG['ffmpeg'], '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'color=c=black:s=256x256',
+                            '-frames:v', '1', '-c:v', 'hevc_nvenc', '-gpu', str(gpu)] + extra + ['-f', 'null', '-'],
+                           capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+        return p.returncode == 0
+    except Exception:
+        return True   # dans le doute, on garde le comportement habituel
+
+
+def nvenc_caps(gpu):
+    """Les GPU NVIDIA Pascal (GTX 10xx) et plus anciens n'ont en HEVC ni B-frames ni AQ temporelle : NVENC refuse
+    alors tout l'encodage (« No capable devices found »). On teste une image une fois par GPU et on s'en passe."""
+    if gpu not in _NVENC_CAPS:
+        if not _nvenc_try(gpu, []):
+            # NVENC ne marche pas du tout en ce moment (pilote, sessions occupees...) : on ne peut rien conclure sur
+            # les options, rien n'est garde et le prochain encodage refera le test
+            return {'bframes': True, 'temporal_aq': True}
+        caps = {'bframes': _nvenc_try(gpu, ['-bf', '3', '-b_ref_mode', 'middle']),
+                'temporal_aq': _nvenc_try(gpu, ['-temporal-aq', '1'])}
+        _NVENC_CAPS[gpu] = caps
+        missing = [k for k, v in caps.items() if not v]
+        if missing:
+            log('GPU %s : NVENC HEVC sans %s (NVIDIA Pascal ou plus ancien), encodage sans ces options'
+                % (gpu, ', '.join(missing)))
+    return _NVENC_CAPS[gpu]
+
+
+def qsv_status():
+    """GPU Intel (Quick Sync) : pilote Intel sous Windows ; sous Linux, /dev/dri et les paquets
+    intel-media-va-driver et libmfx-gen1.2 (ou libvpl2)."""
+    return encoder_status('hevc_qsv')
+
+
+def vaapi_status():
+    """GPU AMD (ou Intel sans Quick Sync) sous Linux : /dev/dri/renderD128 et le pilote VAAPI (mesa-va-drivers pour
+    AMD). Autre carte : variable d'environnement VAAPI_DEVICE."""
+    if os.name == 'nt':
+        return False, 'VAAPI : Linux seulement'
+    if not os.path.exists(RENDER):
+        return False, '%s absent' % RENDER
+    return encoder_status('hevc_vaapi', pre=['-vaapi_device', RENDER], vf=['-vf', 'format=nv12,hwupload'])
+
+
+def amf_status():
+    """GPU AMD sous Windows (pilote AMD Adrenalin ou Pro)."""
+    if os.name != 'nt':
+        return False, 'AMF : Windows seulement'
+    return encoder_status('hevc_amf')
+
+
+def render_name():
+    vendor = _read('/sys/class/drm/%s/device/vendor' % os.path.basename(RENDER)).lower()
+    return {'0x1002': 'AMD (VAAPI)', '0x8086': 'Intel (VAAPI)'}.get(vendor, 'GPU VAAPI')
+
+
+def slot_ok(gpu):
+    """Le slot peut-il encoder en ce moment ?"""
+    if gpu == 'cpu':
+        return True
+    if gpu == QSV:
+        return qsv_status()[0]
+    if gpu == VAAPI:
+        return vaapi_status()[0]
+    if gpu == AMF:
+        return amf_status()[0]
+    return nvenc_status()[0]
+
+
 def host_info():
-    ok, err = nvenc_status()
-    return {'gpus': gpu_info(), 'platform': '%s %s' % (platform.system(), platform.release()),
-            'version': VERSION, 'ffmpeg': CFG['ffmpeg'], 'nvenc': ok, 'nvenc_error': err, 'self_update': True}
+    gpus = gpu_info()
+    info = {'gpus': gpus, 'platform': '%s %s' % (platform.system(), platform.release()),
+            'version': VERSION, 'ffmpeg': CFG['ffmpeg'], 'self_update': True, 'qsv': qsv_status()[0],
+            'vaapi': any(g['id'] == VAAPI for g in gpus), 'amf': amf_status()[0],
+            'waiting': STATE.get('waiting') or '', 'conditions': STATE.get('conditions') or {}, 'direct': DIRECT}
+    if _HAS_NVIDIA['v'] or not (info['qsv'] or info['vaapi'] or info['amf']):
+        # pas de NVIDIA mais Quick Sync qui marche : rien a signaler cote NVENC
+        ok, err = nvenc_status()
+        info.update(nvenc=ok, nvenc_error=err)
+    return info
+
+
+# ------------------------------------------------------------------ conditions de travail (portables de bureau)
+# Chaque detection renvoie None quand elle est impossible sur cette machine : la condition est alors ignoree
+# (l'agent travaille) et l'onglet Hosts l'indique.
+POWER_DIR = '/sys/class/power_supply'
+THERMAL_DIR = '/sys/class/thermal'
+
+
+def on_ac():
+    """True sur secteur (ou machine sans batterie), False sur batterie, None si inconnu."""
+    try:
+        if os.name == 'nt':
+            import ctypes
+
+            class SPS(ctypes.Structure):
+                _fields_ = [('ACLineStatus', ctypes.c_ubyte), ('BatteryFlag', ctypes.c_ubyte),
+                            ('BatteryLifePercent', ctypes.c_ubyte), ('SystemStatusFlag', ctypes.c_ubyte),
+                            ('BatteryLifeTime', ctypes.c_ulong), ('BatteryFullLifeTime', ctypes.c_ulong)]
+            st = SPS()
+            if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(st)):
+                return None
+            if st.BatteryFlag == 128:           # pas de batterie : PC fixe
+                return True
+            return {0: False, 1: True}.get(st.ACLineStatus)
+        base = POWER_DIR
+        if not os.path.isdir(base):
+            return None
+        mains, battery = [], []
+        for name in os.listdir(base):
+            d = os.path.join(base, name)
+            kind = _read(os.path.join(d, 'type'))
+            if kind == 'Mains':
+                mains.append(_read(os.path.join(d, 'online')) == '1')
+            elif kind == 'Battery':
+                battery.append(_read(os.path.join(d, 'status')))
+        if mains:
+            return any(mains)
+        if not battery:
+            return True
+        return 'Discharging' not in battery
+    except Exception:
+        return None
+
+
+def _read(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ''
+
+
+def _windows_sessions():
+    """Sessions Windows ouvertes : liste de (verrouillee, minutes d'inactivite ou None). Lu depuis le compte SYSTEM
+    (WTSSessionInfoEx), qui ne voit pas directement le clavier de l'utilisateur."""
+    import ctypes
+    from ctypes import wintypes
+    wts = ctypes.windll.wtsapi32
+
+    class SessionInfo(ctypes.Structure):
+        _fields_ = [('SessionId', wintypes.DWORD), ('pWinStationName', wintypes.LPWSTR), ('State', ctypes.c_int)]
+    ptr, count = ctypes.POINTER(SessionInfo)(), wintypes.DWORD()
+    if not wts.WTSEnumerateSessionsW(None, 0, 1, ctypes.byref(ptr), ctypes.byref(count)):
+        raise OSError('WTSEnumerateSessions')
+    out = []
+    try:
+        for i in range(count.value):
+            si = ptr[i]
+            if si.SessionId == 0 or si.State != 0:      # session 0 (services) ou session deconnectee
+                continue
+            buf, size = ctypes.c_void_p(), wintypes.DWORD()
+            if not wts.WTSQuerySessionInformationW(None, si.SessionId, 25, ctypes.byref(buf), ctypes.byref(size)):
+                continue
+            try:
+                raw = ctypes.string_at(buf, size.value)
+            finally:
+                wts.WTSFreeMemory(buf)
+            if len(raw) < 208:
+                continue
+            # WTSINFOEXW : Level, puis (alignement 8) SessionId, SessionState, SessionFlags, WinStationName[33],
+            # UserName[21], DomainName[18], puis LogonTime, ConnectTime, DisconnectTime, LastInputTime, CurrentTime
+            flags = int.from_bytes(raw[16:20], 'little', signed=True)
+            user = raw[86:128].decode('utf-16-le', 'ignore').split('\x00')[0]
+            if not user:
+                continue
+            last, now = int.from_bytes(raw[192:200], 'little'), int.from_bytes(raw[200:208], 'little')
+            idle = (now - last) / 6e8 if last and now >= last else None
+            out.append((flags == 0, idle))      # WTS_SESSIONSTATE_LOCK = 0, UNLOCK = 1
+    finally:
+        wts.WTSFreeMemory(ptr)
+    return out
+
+
+def _linux_sessions():
+    p = subprocess.run(['loginctl', 'list-sessions', '--no-legend'], capture_output=True, text=True, timeout=10)
+    if p.returncode != 0:
+        raise OSError(p.stderr.strip() or 'loginctl')
+    out = []
+    for line in p.stdout.splitlines():
+        sid = line.split()[0] if line.split() else ''
+        if not sid:
+            continue
+        q = subprocess.run(['loginctl', 'show-session', sid, '-p', 'Class', '-p', 'Active', '-p', 'Remote',
+                            '-p', 'LockedHint', '-p', 'IdleHint', '-p', 'IdleSinceHint'],
+                           capture_output=True, text=True, timeout=10)
+        v = dict(x.split('=', 1) for x in q.stdout.splitlines() if '=' in x)
+        if v.get('Class') != 'user' or v.get('Active') != 'yes' or v.get('Remote') == 'yes':
+            continue
+        since = int(v.get('IdleSinceHint') or 0)
+        idle = (time.time() - since / 1e6) / 60 if v.get('IdleHint') == 'yes' and since else 0.0
+        out.append((v.get('LockedHint') == 'yes', idle))
+    return out
+
+
+def user_active(idle_minutes):
+    """True si quelqu'un utilise la machine (session ouverte, deverrouillee, activite recente), False sinon,
+    None si on ne peut pas le savoir."""
+    try:
+        sessions = _windows_sessions() if os.name == 'nt' else _linux_sessions()
+    except Exception:
+        return None
+    for locked, idle in sessions:
+        if not locked and (idle is None or idle < idle_minutes):
+            return True
+    return False
+
+
+_TEMP = {'t': 0.0, 'v': None}
+
+
+def temperature():
+    """Temperature la plus haute (degres) parmi les GPU NVIDIA et les sondes du processeur, None si inconnue.
+    Mesuree au plus une fois par minute (la lecture WMI sous Windows prend une seconde)."""
+    if time.time() - _TEMP['t'] < 60:
+        return _TEMP['v']
+    temps = []
+    try:
+        p = subprocess.run(['nvidia-smi', '--query-gpu=temperature.gpu', '--format=csv,noheader,nounits'],
+                           capture_output=True, text=True, timeout=15)
+        temps += [float(x) for x in p.stdout.split() if x.replace('.', '', 1).isdigit()]
+    except Exception:
+        pass
+    try:
+        if os.name == 'nt':
+            p = subprocess.run(['powershell', '-NoProfile', '-Command',
+                                '(Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature).'
+                                'CurrentTemperature'], capture_output=True, text=True, timeout=20)
+            temps += [int(x) / 10 - 273.15 for x in p.stdout.split() if x.isdigit() and int(x) > 2732]
+        else:
+            base = THERMAL_DIR
+            for z in os.listdir(base) if os.path.isdir(base) else []:
+                v = _read(os.path.join(base, z, 'temp'))
+                if v.lstrip('-').isdigit() and 0 < int(v) < 150000:
+                    temps.append(int(v) / 1000)
+    except Exception:
+        pass
+    _TEMP.update(t=time.time(), v=round(max(temps)) if temps else None)
+    return _TEMP['v']
+
+
+def in_hours(pol, now=None):
+    t = time.localtime(now)
+    if pol.get('weekend_all_day') and t.tm_wday >= 5:
+        return True
+    h = pol.get('hours') or ''
+    if not h:
+        return True
+    a, b = [int(x[:2]) * 60 + int(x[3:]) for x in h.split('-')]
+    m = t.tm_hour * 60 + t.tm_min
+    return a <= m < b if a < b else (m >= a or m < b)      # plage qui passe minuit (18:00-08:00)
+
+
+def check_conditions(pol):
+    """Raison pour laquelle l'agent ne doit pas travailler maintenant ('' si rien ne l'en empeche),
+    plus l'etat de chaque condition pour l'onglet Hosts. hot : seule la temperature bloque."""
+    state = {}
+    reasons = []
+    if not in_hours(pol):
+        reasons.append('hors des plages horaires (%s)' % pol['hours'])
+    if pol.get('ac_only'):
+        ac = on_ac()
+        state['ac'] = ac
+        if ac is False:
+            reasons.append('sur batterie')
+    if pol.get('idle_only'):
+        busy = user_active(pol.get('idle_minutes') or 10)
+        state['user'] = busy
+        if busy:
+            reasons.append('PC utilise')
+    hot = False
+    if pol.get('max_temp'):
+        t = temperature()
+        state['temp'] = t
+        # hysteresis de 5 degres : on reprend quand la machine a refroidi
+        limit = pol['max_temp'] - 5 if STATE.get('hot') else pol['max_temp']
+        hot = t is not None and t >= limit
+        if hot:
+            reasons.append('trop chaud (%d degres)' % t)
+    STATE['hot'] = hot
+    return ', '.join(reasons), state, hot and len(reasons) == 1
+
+
+def update_conditions():
+    try:
+        why, state, only_hot = check_conditions(STATE.get('policy') or {})
+    except Exception as e:
+        log('conditions : %s' % e)
+        return
+    if why != STATE.get('waiting'):
+        log('conditions : %s' % (why or 'remplies, reprise du travail'))
+    STATE.update(waiting=why, conditions=state, only_hot=only_hot)
+
+
+def conditions_loop():
+    """Evalue les conditions toutes les 15 s (le heartbeat les remonte au hub)."""
+    while not STOP.is_set():
+        update_conditions()
+        STOP.wait(15)
+
+
+def must_yield():
+    """Un encodage en cours doit-il etre rendu au hub ? (pas pour la temperature : l'encodage chauffe forcement)"""
+    return bool(STATE.get('waiting')) and not STATE.get('only_hot') and (STATE.get('policy') or {}).get('interrupt', True)
+
+
+def popen_priority():
+    """Options de subprocess pour faire tourner ffmpeg en priorite basse (le PC reste fluide pour l'utilisateur)."""
+    if not (STATE.get('policy') or {}).get('low_priority'):
+        return {}
+    if os.name == 'nt':
+        return {'creationflags': 0x00004000}        # BELOW_NORMAL_PRIORITY_CLASS
+    return {'preexec_fn': lambda: os.nice(10)}
 
 
 # ------------------------------------------------------------------ encodage d'un episode
@@ -207,12 +580,39 @@ def build_cmd(job, gpu, src, out, hwdecode):
     cmd = [CFG['ffmpeg'], '-y', '-hide_banner', '-loglevel', 'error', '-nostdin', '-progress', 'pipe:1', '-nostats']
     if gpu == 'cpu':
         enc = ['-c:v:0', 'libx265', '-preset', q['cpu_preset'], '-crf', str(q['cpu_crf']), '-x265-params', 'log-level=error']
+    elif gpu == QSV:
+        if hwdecode:
+            cmd += ['-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv']
+        # qualite constante (ICQ) : -global_quality joue le role du CQ de NVENC. Pas de plafond de debit : le controle
+        # du hub ignore deja un resultat qui ne fait pas gagner assez de place.
+        enc = ['-c:v:0', 'hevc_qsv', '-preset', str(q.get('qsv_preset') or 'slow'),
+               '-global_quality', str(q.get('qsv_quality') or 25)]
+    elif gpu == VAAPI:
+        qp = str(q.get('amd_qp') or 24)
+        if hwdecode:
+            cmd += ['-hwaccel', 'vaapi', '-hwaccel_device', RENDER, '-hwaccel_output_format', 'vaapi']
+            enc = ['-c:v:0', 'hevc_vaapi', '-rc_mode', 'CQP', '-qp', qp]
+        else:       # decodage logiciel : l'image est envoyee au GPU (filtre sur la seule video encodee)
+            cmd += ['-vaapi_device', RENDER]
+            enc = ['-filter:v:0', 'format=nv12|vaapi,hwupload', '-c:v:0', 'hevc_vaapi', '-rc_mode', 'CQP', '-qp', qp]
+    elif gpu == AMF:
+        qp = str(q.get('amd_qp') or 24)
+        if hwdecode:
+            cmd += ['-hwaccel', 'd3d11va']
+        enc = ['-c:v:0', 'hevc_amf', '-usage', 'transcoding', '-quality', 'quality', '-rc', 'cqp',
+               '-qp_i', qp, '-qp_p', qp]
     else:
         if hwdecode:
             cmd += ['-hwaccel', 'cuda', '-hwaccel_device', gpu, '-hwaccel_output_format', 'cuda']
         enc = ['-c:v:0', 'hevc_nvenc', '-gpu', gpu, '-preset', q['preset'], '-tune', q['tune'], '-rc', 'vbr',
-               '-cq', str(q['cq']), '-b:v', '0', '-rc-lookahead', str(q['lookahead']), '-spatial-aq', '1',
-               '-temporal-aq', '1', '-bf', str(q['bframes']), '-b_ref_mode', 'middle']
+               '-cq', str(q['cq']), '-b:v', '0', '-rc-lookahead', str(q['lookahead']), '-spatial-aq', '1']
+        caps = nvenc_caps(gpu)
+        if caps['temporal_aq']:
+            enc += ['-temporal-aq', '1']
+        if q['bframes'] and caps['bframes']:
+            enc += ['-bf', str(q['bframes']), '-b_ref_mode', 'middle']
+        else:
+            enc += ['-bf', '0']
         # plafond de debit : evite qu'une source deja compacte soit reencodee en un fichier plus gros
         cap = int((job.get('video_kbps') or 0) * (q.get('maxrate_pct') or 0) / 100)
         if cap > 300:
@@ -230,7 +630,7 @@ def build_cmd(job, gpu, src, out, hwdecode):
 def run_ffmpeg(job, cmd, report):
     """Lance ffmpeg, remonte la progression au hub, s'arrete si le hub demande l'annulation."""
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8',
-                         errors='replace')
+                         errors='replace', **popen_priority())
     err = []
     threading.Thread(target=lambda: err.extend(p.stderr.readlines()), daemon=True).start()
     dur = float(job.get('duration') or 0)
@@ -287,7 +687,13 @@ def short_error(text, keep=260):
 def check_decode(out, gpu):
     """Decodage video complet du resultat. L'audio est copie tel quel : on ne le decode pas."""
     cmd = [CFG['ffmpeg'], '-v', 'error', '-nostdin']
-    if gpu != 'cpu':
+    if gpu == QSV:
+        cmd += ['-hwaccel', 'qsv']
+    elif gpu == VAAPI:
+        cmd += ['-hwaccel', 'vaapi', '-hwaccel_device', RENDER]
+    elif gpu == AMF:
+        cmd += ['-hwaccel', 'd3d11va']
+    elif gpu != 'cpu':
         cmd += ['-hwaccel', 'cuda', '-hwaccel_device', gpu]
     cmd += LOCAL_ONLY + ['-i', out, '-map', '0:v:0', '-f', 'null', '-']
     p = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace')
@@ -319,6 +725,39 @@ class KeepAlive:
 
     def __exit__(self, *exc):
         self.stop.set()
+
+
+DIRECT = {'used': 0, 'fallback': 0, 'why': ''}
+
+
+def direct_source(job):
+    """Chemin de la source sur le partage des medias (reglage « Acces direct aux medias » du host), si l'agent le
+    voit et que le fichier a la taille attendue ; sinon None et la source est telechargee depuis le hub.
+    Sous Windows, l'agent tourne en compte SYSTEM : le partage doit accepter le compte de la machine (ou l'invite)."""
+    pol = STATE.get('policy') or {}
+    root = pol.get('movies_root' if job.get('kind') == 'movie' else 'series_root') or ''
+    rel = job.get('rel') or ''
+    if not root or not rel:
+        return None
+    parts = [x for x in rel.split('/') if x]
+    why = ''
+    if not parts or any(x in ('.', '..') or (os.name == 'nt' and (':' in x or '\\' in x)) for x in parts):
+        why = 'chemin refuse : %s' % rel
+    else:
+        path = os.path.join(root, *parts)
+        try:
+            size = os.path.getsize(path)
+            if size == job.get('size'):
+                DIRECT['used'] += 1
+                log('job %d : lecture directe de %s' % (job['id'], path))
+                return path
+            why = 'taille differente sur le partage (%d au lieu de %s octets)' % (size, job.get('size'))
+        except OSError as e:
+            why = 'introuvable sur le partage : %s' % (e.strerror or e)
+    DIRECT['fallback'] += 1
+    DIRECT['why'] = why[:200]
+    log('job %d : %s, telechargement depuis le hub' % (job['id'], why))
+    return None
 
 
 def download(job, dest, report):
@@ -372,6 +811,9 @@ def process(job, gpu):
     out = os.path.join(work, 'out.mkv')
 
     def report(pct, phase, speed):
+        if phase != 'upload' and must_yield():
+            yielded['why'] = STATE.get('waiting')
+            return True         # arrete ffmpeg (ou le telechargement) : le fichier est rendu au hub
         try:
             return bool(call('POST', '/api/agent/jobs/%d/progress' % job['id'],
                              {'progress': round(pct, 1), 'phase': phase, 'speed': speed}, timeout=15,
@@ -379,19 +821,30 @@ def process(job, gpu):
         except Exception:
             return False
 
+    yielded = {}
+
     def fail(reason, final=False):
-        log('job %d : echec : %s' % (job['id'], reason))
+        requeue = bool(yielded)
+        if requeue:
+            reason = yielded['why']
+        log('job %d : %s : %s' % (job['id'], 'rendu au hub' if requeue else 'echec', reason))
         try:
-            call('POST', '/api/agent/jobs/%d/fail' % job['id'], {'reason': reason, 'final': final}, job=job)
+            call('POST', '/api/agent/jobs/%d/fail' % job['id'], {'reason': reason, 'final': final and not requeue,
+                                                                 'requeue': requeue}, job=job)
         except Exception as e:
             log('impossible de prevenir le hub : %s' % e)
 
     try:
+        direct = direct_source(job)
         free = shutil.disk_usage(work).free
-        if free < (job.get('size') or 0) * 2 + (2 << 30):
+        if free < (job.get('size') or 0) * (1 if direct else 2) + (2 << 30):
             return fail('espace disque insuffisant sur %s' % CFG['dir'])
         log('job %d : %s (GPU %s)' % (job['id'], job['path'], gpu))
-        download(job, src, report)
+        if direct:
+            src = direct        # lu sur le partage des medias : pas de telechargement depuis le hub
+            report(0, 'encode', '')
+        else:
+            download(job, src, report)
         rc, err, cancel = run_ffmpeg(job, build_cmd(job, gpu, src, out, True), report)
         if rc != 0 and not cancel and gpu != 'cpu':
             log('job %d : decodage GPU en echec (%s), nouvel essai en decodage logiciel' % (job['id'], err[:120]))
@@ -454,11 +907,99 @@ def self_update():
 STATE = {'enabled': False, 'gpus': [], 'paused': False, 'updating': False}
 
 
+HUB_URL = re.compile(r'''https?://[^/\s'"`$<>\\|;&(){}]+(/[^\s'"`$<>\\|;&(){}]*)?''')
+_MIGRATE = {'t': 0.0}
+
+
+def check_hub(url):
+    """None si le hub a cette adresse repond et reconnait le jeton de l'agent, sinon la raison."""
+    req = urllib.request.Request(url + '/api/agent/heartbeat', data=json.dumps({'info': host_info()}).encode(),
+                                 method='POST', headers=headers(**{'Content-Type': 'application/json'}))
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            if 'enabled' not in json.loads(r.read() or b'{}'):
+                return 'reponse inattendue'
+    except urllib.error.HTTPError as e:
+        return 'jeton refuse (base du hub non reprise ?)' if e.code == 401 else 'HTTP %d' % e.code
+    except Exception as e:
+        return str(e)[:150]
+    return None
+
+
+def save_config(**changes):
+    """Ecrit config.json d'un coup (fichier temporaire puis renommage) : jamais de configuration a moitie ecrite."""
+    path = os.path.join(CFG['dir'], 'config.json')
+    with open(path) as f:
+        conf = json.load(f)
+    conf.update(changes)
+    tmp = path + '.new'
+    with open(tmp, 'w') as f:
+        json.dump(conf, f)
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, path)
+
+
+def take_new_token(token):
+    """Jeton renouvele par le hub : enregistre d'abord (un redemarrage ne doit pas repartir avec l'ancien, refuse
+    10 min apres la bascule), puis utilise pour les appels suivants."""
+    if not isinstance(token, str) or not 20 <= len(token) <= 200 or token == CFG.get('token'):
+        return False
+    try:
+        save_config(token=token)
+    except Exception as e:
+        log('nouveau jeton impossible a enregistrer (%s) : on garde l actuel' % e)
+        return False
+    CFG['token'] = token
+    log('nouveau jeton recu du hub et enregistre')
+    return True
+
+
+def set_hub(new):
+    """Enregistre la nouvelle adresse du hub : config.json, et sous Windows run.ps1 / boot.ps1 (qui la contiennent)."""
+    old = CFG['hub']
+    save_config(hub=new)
+    for name in ('run.ps1', 'boot.ps1'):
+        p = os.path.join(CFG['dir'], name)
+        if os.path.isfile(p):
+            with open(p, encoding='ascii', errors='replace') as f:
+                text = f.read()
+            if "'" + old in text:
+                with open(p, 'w', encoding='ascii', errors='replace') as f:
+                    f.write(text.replace("'" + old, "'" + new))
+    CFG['hub'] = new
+
+
+def maybe_migrate(url):
+    """Le hub annonce une autre adresse publique : on bascule si elle repond (essai toutes les 10 minutes au plus)."""
+    url = str(url or '').rstrip('/')
+    if not url or url == CFG['hub'] or not HUB_URL.fullmatch(url) or time.time() - _MIGRATE['t'] < 600:
+        return False
+    _MIGRATE['t'] = time.time()
+    why = check_hub(url)
+    if why:
+        log('le hub annonce l adresse %s, injoignable depuis cette machine (%s) : on garde %s' % (url, why, CFG['hub']))
+        return False
+    old = CFG['hub']
+    set_hub(url)
+    log('adresse du hub changee : %s -> %s' % (old, url))
+    return True
+
+
 def heartbeat_loop():
     while not STOP.is_set():
         try:
             r = call('POST', '/api/agent/heartbeat', {'info': host_info()})
+            pol = r.get('policy') or {}
+            if pol != STATE.get('policy'):     # nouvelles conditions : appliquees avant qu'un worker prenne un fichier
+                STATE['policy'] = pol
+                update_conditions()
             STATE.update(enabled=r.get('enabled', False), gpus=r.get('gpus_enabled', []), paused=r.get('paused', False))
+            maybe_migrate(r.get('hub_url'))
+            if r.get('new_token'):
+                take_new_token(r['new_token'])
             if r.get('update') and not STATE['updating']:
                 STATE['updating'] = True
                 log('mise a jour demandee par le hub')
@@ -475,7 +1016,7 @@ def heartbeat_loop():
 def worker_loop(gpu):
     while not STOP.is_set():
         if STATE['enabled'] and not STATE['paused'] and not STATE['updating'] and gpu in STATE['gpus'] \
-                and (gpu == 'cpu' or nvenc_status()[0]):
+                and not STATE.get('waiting') and slot_ok(gpu):
             with BUSY_LOCK:
                 BUSY.add(gpu)
             try:
@@ -498,6 +1039,7 @@ def cmd_run(a):
     CFG['dir'] = a.dir
     log('agent %s demarre (hub %s)' % (VERSION, CFG['hub']))
     threading.Thread(target=heartbeat_loop, daemon=True).start()
+    threading.Thread(target=conditions_loop, daemon=True).start()
     started = set()
     while not STOP.is_set():
         for g in gpu_info():
@@ -528,6 +1070,21 @@ def cmd_register(a):
     print('Enregistre sous le nom %s' % res['name'])
 
 
+def cmd_set_hub(a):
+    """Secours : change l'adresse du hub sur la machine (droits administrateur), sans reinstaller."""
+    CFG.update(json.load(open(os.path.join(a.dir, 'config.json'))))
+    CFG['dir'] = a.dir
+    url = a.hub.rstrip('/')
+    if not HUB_URL.fullmatch(url):
+        sys.exit('adresse invalide : %s' % url)
+    why = None if a.no_check else check_hub(url)
+    if why:
+        sys.exit('%s ne repond pas comme le hub de cet agent : %s (--no-check pour forcer)' % (url, why))
+    old = CFG['hub']
+    set_hub(url)
+    print('Adresse du hub : %s -> %s. Redemarrez l agent pour l appliquer.' % (old, url))
+
+
 def main():
     for stream in (sys.stdout, sys.stderr):     # un nom de fichier accentue ne doit jamais faire echouer un log
         try:
@@ -544,9 +1101,13 @@ def main():
     r.add_argument('--dir', default='/opt/reencodearr-agent')
     u = sub.add_parser('run')
     u.add_argument('--dir', default='/opt/reencodearr-agent')
+    h = sub.add_parser('set-hub')
+    h.add_argument('--hub', required=True)
+    h.add_argument('--dir', default='/opt/reencodearr-agent')
+    h.add_argument('--no-check', action='store_true')
     a = ap.parse_args()
     try:
-        cmd_register(a) if a.cmd == 'register' else cmd_run(a)
+        {'register': cmd_register, 'run': cmd_run, 'set-hub': cmd_set_hub}[a.cmd](a)
     except KeyboardInterrupt:
         STOP.set()
 

@@ -8,10 +8,17 @@ from contextlib import contextmanager
 _lock = threading.RLock()
 _conn = None
 _settings_json = None      # reglages fusionnes avec les valeurs par defaut, gardes en memoire (un seul processus)
+_settings_ver = None       # PRAGMA data_version lors de la mise en cache : change si un autre processus ecrit la base
 
 DEFAULTS = {
+    'known_ips': [],
+    'quarantine_alert_gb': 200,       # alerte quand la quarantaine depasse ce volume (0 = jamais)                  # adresses deja vues a la connexion (alerte sur une nouvelle adresse)
     'quality': {'cq': 28, 'preset': 'p6', 'tune': 'hq', 'lookahead': 32, 'bframes': 3,
-                'cpu_crf': 28, 'cpu_preset': 'medium', 'maxrate_pct': 70},
+                'cpu_crf': 28, 'cpu_preset': 'medium', 'maxrate_pct': 70,
+                # GPU Intel (Quick Sync, agent >= 1.6.0) : qualite constante ICQ, meme echelle que le CQ de NVENC
+                'qsv_quality': 25, 'qsv_preset': 'slow',
+                # GPU AMD (VAAPI sous Linux, AMF sous Windows ; agent >= 1.9.0) : QP constant
+                'amd_qp': 24},
     'replace_mode': 'replace',        # replace = supprime l'original ; quarantine = le garde dans .quarantaine
     'bad_delete_mode': 'quarantine',  # delete | quarantine
     'rename': {'enabled': True, 'strip_tag': True, 'pad3': False},
@@ -78,6 +85,18 @@ def init(path):
         # cle reutilisable (machine non persistante) : rattachee au host qu'elle a cree
         _conn.execute('ALTER TABLE enroll_codes ADD COLUMN reusable INTEGER DEFAULT 0')
         _conn.execute('ALTER TABLE enroll_codes ADD COLUMN host_id INTEGER')
+    if 'dismissed' not in {r[1] for r in _conn.execute('PRAGMA table_info(jobs)')}:   # hub 1.17.0 : vue Echecs
+        _conn.execute('ALTER TABLE jobs ADD COLUMN dismissed INTEGER DEFAULT 0')
+    if 'policy' not in {r[1] for r in _conn.execute('PRAGMA table_info(hosts)')}:   # hub 1.18.0 : conditions de travail
+        _conn.execute("ALTER TABLE hosts ADD COLUMN policy TEXT DEFAULT '{}'")
+    if 'token_next_hash' not in {r[1] for r in _conn.execute('PRAGMA table_info(hosts)')}:   # hub 1.21.0
+        # renouvellement du jeton d'un agent : nouveau jeton remis au heartbeat, ancien accepte encore 10 min
+        for col in ('token_next_hash TEXT', 'token_next TEXT', 'token_prev_hash TEXT', 'token_prev_until REAL',
+                    'token_rotated REAL'):
+            _conn.execute('ALTER TABLE hosts ADD COLUMN ' + col)
+    if 'ip' not in {r[1] for r in _conn.execute('PRAGMA table_info(sessions)')}:   # hub 1.21.0 : sessions ouvertes
+        for col in ('ip TEXT', 'agent TEXT', 'created REAL', 'last_seen REAL'):
+            _conn.execute('ALTER TABLE sessions ADD COLUMN ' + col)
 
 
 @contextmanager
@@ -113,8 +132,12 @@ def get_settings():
     """Reglages fusionnes avec les valeurs par defaut. Lus tres souvent (chaque signe de vie d'un agent, chaque
     rafraichissement de l'interface) : la base n'est relue qu'apres une modification. Chaque appel renvoie sa
     propre copie, que l'appelant peut modifier."""
-    global _settings_json
+    global _settings_json, _settings_ver
     with _lock:
+        # une modification faite hors du hub (sqlite3, script d'administration : pause...) est prise en compte a chaud
+        ver = _conn.execute('PRAGMA data_version').fetchone()[0]
+        if ver != _settings_ver:
+            _settings_json, _settings_ver = None, ver
         if _settings_json is None:
             out = json.loads(json.dumps(DEFAULTS))
             for r in q('SELECT key,value FROM settings'):

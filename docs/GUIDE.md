@@ -88,7 +88,49 @@ pas le faire seuls : le hub les arrête, et en conteneur Docker les relance avec
 service systemd, un tel agent repart dans son ancienne version : l'onglet affiche alors la commande à lancer une fois
 sur la machine, les mises à jour suivantes passent par le bouton.
 
-Fonctionnement d'un encodage : l'agent télécharge la source, encode (NVENC, avec repli en décodage logiciel si le
+**GPU Intel (Quick Sync, agent 1.6.0 et plus)** : un GPU Intel intégré ou Arc apparaît dans l'onglet Hosts comme
+« GPU Intel ». Il est coché d'office sur un nouveau host, à cocher à la main sur un host existant. Sous Windows, le
+pilote graphique Intel suffit ; sous Linux, installez `intel-media-va-driver` et `libmfx-gen1.2`, et en Docker passez
+`/dev/dri` au conteneur (voir `docker-compose.agent.yml`). La qualité se règle à part (Paramètres → Qualité Quick Sync,
+25 par défaut, même échelle que le CQ de NVENC). Un portable encode nettement moins vite qu'une carte NVIDIA de bureau :
+branchez-le en Ethernet, le transfert des fichiers devient sinon plus long que l'encodage.
+
+**GPU AMD (agent 1.9.0 et plus)** : sous Linux, un GPU AMD apparaît comme « GPU VAAPI » (encodeur `hevc_vaapi`). Il faut
+`/dev/dri/renderD128` et le pilote VA-API de Mesa (`sudo apt install mesa-va-drivers`, déjà présent dans l'image Docker
+de l'agent, avec `/dev/dri` passé au conteneur). Une autre carte se choisit avec la variable `VAAPI_DEVICE`. Un GPU
+Intel passe par Quick Sync quand il le peut, et par VAAPI sinon. Sous Windows, un GPU AMD apparaît comme « GPU AMD »
+(encodeur `hevc_amf`, pilote AMD à jour). La qualité se règle dans Paramètres → « QP des GPU AMD et VAAPI » (24 par
+défaut, plus bas = meilleure qualité).
+
+**Pilote NVIDIA et version de ffmpeg** : le ffmpeg 8.x téléchargé par défaut (BtbN) exige le pilote NVIDIA **570 ou
+plus**. Avec un pilote plus ancien (par exemple le 550 des paquets Debian 13), NVENC ne marche pas et l'onglet Hosts
+l'indique. Deux solutions : mettre le pilote à jour, ou utiliser jellyfin-ffmpeg 7, qui accepte ces pilotes et les GPU
+Pascal (GTX 10xx). En service systemd, installez le paquet `jellyfin-ffmpeg7` (dépôt
+[repo.jellyfin.org](https://jellyfin.org/docs/general/installation/linux)) puis relancez la commande d'installation :
+elle le choisit d'elle-même. En Docker, prenez l'image `reencodearr-agent:latest-ffmpeg7`.
+
+**Docker et nvidia-uvm (pilote NVIDIA des paquets Debian)** : `/dev/nvidia-uvm` n'est pas créé au démarrage et le
+NVIDIA Container Toolkit ne le transmet pas, ce qui empêche CUDA (décodage GPU) de démarrer dans le conteneur. Sur l'hôte,
+installez `nvidia-modprobe` et ajoutez un service qui crée ces fichiers au démarrage :
+
+```ini
+# /etc/systemd/system/nvidia-uvm-init.service  (puis : systemctl enable --now nvidia-uvm-init)
+[Unit]
+Description=Cree /dev/nvidia-uvm pour les conteneurs
+Before=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/nvidia-modprobe -u -c=0
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Puis décommentez les lignes `/dev/nvidia-uvm` et `/dev/nvidia-uvm-tools` de `devices` dans `docker-compose.agent.yml`.
+
+Fonctionnement d'un encodage : l'agent télécharge la source, encode (NVENC ou Quick Sync, avec repli en décodage logiciel si le
 décodage GPU échoue), décode le résultat pour vérifier, l'envoie au hub. Le hub contrôle (durée, pistes, langues,
 codec, gain), copie sous un nom caché `.xxx.part`, renomme, puis traite l'original (suppression ou quarantaine).
 Si un agent disparaît, son bail expire et l'épisode repart en file.
@@ -102,13 +144,149 @@ et lance `EpisodeSearch` sur les épisodes devenus manquants. Pour un film, c'es
 `MoviesSearch` s'il est surveillé et n'a plus de fichier. Chaque bibliothèque a sa propre `.quarantaine/`, vidée à la
 main dans Paramètres.
 
+## Conditions de travail (PC de bureau, portables)
+
+Bouton **Conditions de travail** d'un host (agent 1.8.0 ou plus récent) : le host ne prend un fichier que si toutes
+les conditions cochées sont remplies.
+
+- **Sur secteur** : rien sur batterie. Une machine sans batterie compte comme sur secteur.
+- **PC verrouillé ou inutilisé** : personne de connecté, session verrouillée, ou aucune activité depuis N minutes.
+  Sous Windows, l'agent (compte SYSTEM) lit l'état des sessions (WTS) ; sous Linux, `loginctl`. Les connexions à
+  distance (SSH) ne comptent pas.
+- **Plage horaire**, par exemple `18:00-08:00` (heure de la machine), avec ou sans le week-end entier.
+- **Température maximale** : GPU NVIDIA (`nvidia-smi`) et sondes du processeur (`/sys/class/thermal`, WMI sous
+  Windows). L'encodage suivant attend que la machine soit redescendue 5 °C sous la limite.
+- **Priorité basse** : ffmpeg tourne en priorité « inférieure à la normale », le PC reste fluide.
+
+Par défaut, quand une condition tombe pendant un encodage (portable débranché, utilisateur de retour), l'agent rend le
+fichier au hub : il repart en file **sans tentative perdue**. Décochez « Rendre le fichier en cours » pour laisser
+l'encodage finir. La température n'interrompt jamais un encodage. La carte du host affiche « En attente : … » et
+signale une condition que la machine ne sait pas détecter (elle est alors ignorée).
+
+## Lecture directe des médias
+
+Par défaut, l'agent télécharge chaque source depuis le hub, qui la lit sur le NAS : le fichier traverse le réseau
+deux fois. Si la machine de l'agent voit elle-même le partage des médias, renseignez dans **Réglages du host** le
+dossier qui correspond, sur cette machine, à la racine des séries et à celle des films du hub (par exemple
+`\\nas\series` sous Windows, `/mnt/series` sous Linux ; en conteneur, montez le partage en lecture seule). L'agent
+1.10.0 ou plus récent lit alors la source directement. Le résultat est toujours envoyé au hub, qui le vérifie et
+remplace l'original.
+
+Si le fichier est introuvable sur le partage ou n'a pas la taille attendue, l'agent le télécharge comme avant ; la
+carte du host compte les fichiers lus en direct et donne la raison du dernier repli. Sous Windows, l'agent tourne en
+compte SYSTEM, qui accède au réseau avec le compte de la machine : le partage doit l'accepter (ou l'accès invité),
+sinon l'agent se rabat sur le téléchargement.
+
+## Temps restant, statistiques par machine, alerte de quarantaine
+
+- **File d'attente** : fin estimée de la file au rythme des 6 dernières heures (tous hosts confondus), et temps restant
+  de chaque encodage en cours.
+- **Statistiques** : par machine, fichiers et gain total, ceux des 7 derniers jours, et débit pendant l'encodage (Go
+  de source par heure, pour comparer un GPU et un portable) ; temps estimé pour encoder le reste de la bibliothèque.
+- **Alerte de quarantaine** : au-delà du seuil réglé dans Paramètres (200 Go par défaut, 0 = jamais), un bandeau
+  s'affiche en haut de l'interface et une ligne est écrite au journal. La taille est mesurée toutes les 10 minutes.
+
+## Onglet Échecs
+
+Un fichier qui a épuisé ses tentatives apparaît dans l'onglet **Échecs** (le compteur orange en donne le nombre). Les
+échecs y sont regroupés par cause, déduite du message d'erreur : GPU ou pilote, espace disque, source absente ou
+modifiée, résultat refusé à la vérification, fichier déjà présent, agent ou réseau, hub, erreur ffmpeg. Chaque groupe
+rappelle quoi vérifier avant de relancer.
+
+- **Relancer** (un fichier, un groupe, ou « Tout relancer ») remet les fichiers en file et retire leur marque
+  « défectueux ». Un fichier sorti de la bibliothèque ou déjà en file est ignoré.
+- **Écarter** retire un échec de l'onglet sans le relancer : le fichier reste marqué défectueux dans la bibliothèque.
+- Le lien **journal** ouvre le journal filtré sur ce job, avec le détail de chaque tentative.
+
+Un fichier relancé qui échoue de nouveau revient dans l'onglet.
+
 ## Sécurité
 
 - Mots de passe hachés (scrypt), cookie `HttpOnly` + `SameSite=Strict`, en-tête anti-CSRF, blocage après 5 échecs.
 - Les agents s'authentifient par un jeton propre à chaque host ; l'enrôlement utilise un code à usage unique (1 h).
-- Placez le hub derrière HTTPS (reverse proxy) si vous l'exposez hors du réseau local.
+- **Renouveler le jeton** (onglet Hosts, agent 1.11.0 ou plus) : le hub prépare un nouveau jeton, l'agent le reçoit à
+  son signe de vie suivant, l'enregistre dans `config.json` puis s'en sert. L'ancien jeton est refusé 10 minutes plus
+  tard. Rien n'est interrompu. À faire si le `config.json` d'une machine a pu être copié (PC prêté, image disque).
+- **Sessions ouvertes** (Paramètres) : adresse, navigateur, dates ; « Fermer les autres sessions » déconnecte tous les
+  autres navigateurs. Changer le mot de passe ferme aussi toutes les sessions.
+- **Journal** (source « auth ») : connexions, échecs, blocages, et un avertissement pour toute connexion depuis une
+  adresse jamais vue.
+
+### HTTPS (reverse proxy)
+
+Hors du réseau local, placez le hub derrière un reverse proxy HTTPS. Exemple avec Caddy (certificat automatique) :
+
+```
+reencodearr.exemple.fr {
+    reverse_proxy 192.168.1.78:8095
+    request_body {
+        max_size 0          # pas de limite : les agents envoient des fichiers de plusieurs Go
+    }
+}
+```
+
+Avec Nginx (ou Nginx Proxy Manager, onglet « Advanced ») : `client_max_body_size 0;`, `proxy_request_buffering off;`
+et `proxy_read_timeout 3600s;`, sinon l'envoi des résultats échoue (413 ou coupure).
+
+Ensuite :
+- Paramètres → **URL publique du hub** : `https://reencodearr.exemple.fr` (les agents basculent seuls sur cette
+  adresse, voir « Déménager le hub »).
+- Variable `FORWARDED_ALLOW_IPS=<adresse du proxy>` dans le compose du hub : le hub lit alors la vraie adresse des
+  visiteurs dans `X-Forwarded-For`. Sans elle, toutes les connexions semblent venir du proxy, et le blocage après 5
+  échecs bloquerait tout le monde d'un coup.
+- Le cookie de session passe en `Secure` automatiquement derrière HTTPS.
+
+## Dossier de transit (STAGING_DIR)
+
+Chaque fichier encodé reçu d'un agent est écrit en entier dans le dossier de transit avant vérification. Par défaut il
+est dans `/data/staging`, à côté de la base : sur un NAS où `/data` est sur SSD, cela use vite les SSD (1,7 To écrits en
+2 jours constatés). Réglez la variable `STAGING_DIR` vers les disques des médias, idéalement un dossier caché de la
+bibliothèque, comme `/series/.reencodearr-staging` (valeur de `docker-compose.yml`). Sur le même système de fichiers que
+le fichier remplacé, le résultat y est simplement renommé au lieu d'être recopié. Les dossiers cachés sont ignorés par
+le scan de Reencodearr et par Jellyfin.
+
+## Déménager le hub
+
+Le hub annonce son **URL publique** (onglet Réglages) aux agents à chaque heartbeat. Un agent 1.7.0 ou plus récent qui
+joint le hub par une autre adresse vérifie que la nouvelle répond et reconnaît son jeton, puis l'enregistre lui-même :
+`config.json`, et sous Windows `run.ps1` et `boot.ps1` dans `C:\ProgramData\Reencodearr-agent`. Rien à faire sur les
+machines, y compris les PC Windows où l'agent tourne en compte SYSTEM. Si la nouvelle adresse ne répond pas (pare-feu,
+jeton inconnu), l'agent garde l'ancienne, l'écrit dans son journal et réessaie 10 minutes plus tard.
+
+1. Mettez à jour les agents en 1.7.0 ou plus (bouton « Mettre à jour l'agent » de l'onglet Hosts) : les plus anciens
+   ne savent pas changer d'adresse.
+2. Arrêtez l'ancien hub, copiez `/data/hub.db` sur la nouvelle machine (les jetons des agents sont dans la base), et
+   démarrez le nouveau hub. Dans ses Réglages, mettez sa propre adresse en URL publique.
+3. Redémarrez l'ancien hub, mettez-le en pause (il ne distribue plus de travail) et réglez son URL publique sur la
+   nouvelle adresse. Les agents basculent en moins d'une minute.
+4. Quand tous les hosts sont « en ligne » sur le nouveau hub, arrêtez l'ancien pour de bon.
+
+Un agent en conteneur garde la nouvelle adresse dans `/data/config.json` : la variable `HUB_URL` ne sert plus qu'au
+premier démarrage (et en secours si l'adresse enregistrée ne répond pas). Pensez tout de même à la corriger dans le
+fichier compose.
+
+En secours, sur une machine dont l'ancien hub n'existe plus, lancez en administrateur :
+
+```
+# Windows (PowerShell administrateur), puis redémarrez le PC
+& "$env:ProgramData\Reencodearr-agent\python\python.exe" "$env:ProgramData\Reencodearr-agent\agent.py" set-hub --hub http://192.168.1.78:8095 --dir "$env:ProgramData\Reencodearr-agent"
+# Linux, puis redémarrez le service de l'agent
+sudo python3 /opt/reencodearr-agent/agent.py set-hub --hub http://192.168.1.78:8095
+```
+
+`set-hub` vérifie que le hub répond et reconnaît le jeton de la machine (`--no-check` pour forcer). Un agent trop ancien
+pour avoir cette commande se réinstalle simplement avec la commande d'ajout d'un host du nouveau hub.
+
+## Réglages modifiés hors de l'interface
+
+Les réglages sont gardés en mémoire, mais une modification écrite directement dans `hub.db` par un autre programme (par
+exemple `paused` mis à `true` par un script) est prise en compte à la lecture suivante.
 
 ## Tests
+
+Dépendances des tests : `pip install -r requirements-dev.txt` (ajoute `httpx2`, le client de test de FastAPI, et
+pytest). Chaque `tests/test_*.py` est un script autonome : `python tests/test_lot1.py`. `python -m pytest tests` les
+lance tous, chacun dans son propre processus (voir `tests/conftest.py`).
 
 `python tests/e2e.py` (nécessite `ffmpeg`, `ffprobe` et `libx265`) : hub + deux agents, vrais petits fichiers,
 concurrence, panne d'un agent, scan, quarantaine.
@@ -120,6 +298,18 @@ persistante (même host, ancien jeton refusé, encodage remis en file), révocat
 agent en conteneur et un ancien agent en service systemd.
 `python tests/test_pistes.py` (quelques secondes, ffmpeg facultatif) : sous-titres au codec inconnu et jaquettes
 ignorés, pièces jointes conservées, signes de vie pendant un encodage sans progression, annulation.
+`python tests/test_conditions.py` (quelques secondes, sans ffmpeg) : conditions de travail (validation, plages
+horaires, secteur, PC utilisé, température, fichier rendu sans tentative perdue).
+`python tests/test_gpu_amd.py` (quelques secondes) : GPU AMD et VAAPI (slots, commandes ffmpeg, réglage).
+`python tests/test_lecture_directe.py` (quelques secondes, sans ffmpeg) : lecture directe des sources sur le partage.
+`python tests/test_jetons_sessions.py` (quelques secondes, sans ffmpeg) : renouvellement du jeton d'un agent,
+sessions ouvertes, alerte de nouvelle adresse.
+`python tests/test_confort.py` (quelques secondes, sans ffmpeg) : temps restant, statistiques par machine, alerte
+de quarantaine.
+`python tests/test_echecs.py` (quelques secondes, sans ffmpeg) : onglet Échecs (causes, relance groupée, mise à
+l'écart).
+`python tests/test_migration_hub.py` (quelques secondes, sans ffmpeg) : changement d'adresse du hub propagé aux
+agents (config.json, run.ps1, boot.ps1), adresse refusée si elle ne répond pas, commande `set-hub`.
 
 ## Images Docker
 
@@ -129,6 +319,7 @@ GitHub Actions ([.github/workflows/docker.yml](../.github/workflows/docker.yml))
 |---|---|---|
 | `ghcr.io/romain350/reencodearr` (hub) | `app/config.py` (`VERSION`) | `<version>`, `latest`, `sha-<commit>` |
 | `ghcr.io/romain350/reencodearr-agent` (agent GPU) | `agent/docker/VERSION` | `<version>`, `latest`, `sha-<commit>` |
+| idem, variante jellyfin-ffmpeg 7 (pilote NVIDIA < 570) | `agent/docker/VERSION` | `<version>-ffmpeg7`, `latest-ffmpeg7` |
 
 Un tag Git `v1.7.0` (hub) ou `agent-v1.0.2` (agent) publie aussi ce tag d'image. Pour sortir une version : changer le
 numéro dans le fichier, fusionner dans `main`. Si les paquets ghcr.io sont privés, il faut se connecter à ghcr.io pour

@@ -40,6 +40,7 @@
       <button data-tab="movies" class="on">Films</button>
       <button data-tab="series">Séries</button>
       <button data-tab="queue">File d'attente <span id="qCount" class="pill"></span></button>
+      <button data-tab="failures">Échecs <span id="fCount" class="pill warn"></span></button>
       <button data-tab="hosts">Hosts</button>
       <button data-tab="stats">Statistiques</button>
       <button data-tab="logs">Journal</button>
@@ -50,6 +51,7 @@
     <span id="ver" class="ver"></span>
     <button class="btn small" id="logout">Déconnexion</button>
   </header>
+  <div id="alerts" hidden></div>
 
   <main>
     <section id="tab-library">
@@ -99,10 +101,18 @@
       <table class="tbl" id="queueTbl"></table>
     </section>
 
+    <section id="tab-failures" hidden>
+      <div class="toolbar">
+        <button class="btn primary" id="failRetryAll">Tout relancer</button>
+        <span id="failInfo" class="muted"></span>
+      </div>
+      <div id="failList"></div>
+    </section>
+
     <section id="tab-hosts" hidden>
       <div class="toolbar">
         <button class="btn primary" id="addHost">Ajouter un host</button>
-        <span class="muted">Chaque host (Linux ou Windows, GPU NVIDIA) télécharge l'épisode ou le film, l'encode sur ses GPU, puis le renvoie au hub.</span>
+        <span class="muted">Chaque host (Linux ou Windows, GPU NVIDIA ou Intel) télécharge l'épisode ou le film, l'encode sur ses GPU, puis le renvoie au hub.</span>
       </div>
       <div id="hostList" class="hosts"></div>
     </section>

@@ -182,7 +182,12 @@ def claim(host, gpu):
             if e['codec'] in config.AV1_CODECS:
                 kbps = 0    # AV1 -> HEVC : pas de plafond de debit, le fichier peut grossir (limite verifiee au retour)
             journal.info('queue', 'job %d reserve par %s (GPU %s) : %s' % (j['id'], host['name'], gpu, j['path']))
+            movie = library.is_movie(j['path'])
             return {'id': j['id'], 'path': j['path'], 'series': j['series'], 'size': j['src_size'],
+                    # chemin relatif a la racine des films ou des series : un agent qui voit le partage des medias
+                    # lit la source directement au lieu de la telecharger (agent >= 1.10.0)
+                    'kind': 'movie' if movie else 'series',
+                    'rel': j['path'][len(config.MOVIE_PREFIX):] if movie else j['path'],
                     'duration': probe.get('duration', 0), 'quality': s['quality'], 'video_kbps': kbps, 'token': token}
 
 
@@ -219,13 +224,13 @@ def _record_permanent_failure(j, reason):
         db.run('UPDATE episodes SET bad=1,issues=? WHERE path=?', (json.dumps(issues), j['path']))
 
 
-def fail(job_id, host_id, reason, final=False, token=None):
+def fail(job_id, host_id, reason, final=False, token=None, requeue=False):
     """Echec cote agent : remise en file tant qu'il reste des tentatives, sinon echec definitif."""
     with db.tx():       # le reaper et l'agent peuvent signaler le meme job en meme temps
-        _fail(job_id, host_id, reason, final, token)
+        _fail(job_id, host_id, reason, final, token, requeue)
 
 
-def _fail(job_id, host_id, reason, final, token):
+def _fail(job_id, host_id, reason, final, token, requeue=False):
     j = db.one('SELECT * FROM jobs WHERE id=?', (job_id,))
     # Un job deja recu ('verifying') appartient au hub : un echec signale par l'agent (reponse a l'envoi perdue,
     # par exemple) ne doit ni effacer le fichier en cours de verification ni remettre le job en file.
@@ -246,6 +251,11 @@ def _fail(job_id, host_id, reason, final, token):
             job_id, j['path'].rsplit('/', 1)[-1]))
         db.run("UPDATE jobs SET status='queued',host_id=NULL,gpu=NULL,progress=0,phase='',speed='',cancel=0,"
                "attempts=MAX(attempts-1,0),error='machine redemarree' WHERE id=?", (job_id,))
+    elif requeue and not j['cancel']:   # rendu par l'agent (conditions de travail) : sans penalite
+        journal.info('queue', 'job %d rendu par son host (%s), remis en file (%s)' % (
+            job_id, reason, j['path'].rsplit('/', 1)[-1]))
+        db.run("UPDATE jobs SET status='queued',host_id=NULL,gpu=NULL,progress=0,phase='',speed='',cancel=0,"
+               "attempts=MAX(attempts-1,0),error=? WHERE id=?", ('rendu : ' + reason, job_id))
     elif j['cancel']:
         journal.info('queue', 'job %d annule (%s)' % (job_id, j['path'].rsplit('/', 1)[-1]))
         db.run("UPDATE jobs SET status='canceled',finished=?,error='annule' WHERE id=?", (time.time(), job_id))
@@ -258,6 +268,71 @@ def _fail(job_id, host_id, reason, final, token):
         journal.error('queue', 'job %d (%s) ECHEC DEFINITIF : %s' % (job_id, j['path'].rsplit('/', 1)[-1], reason))
         db.run("UPDATE jobs SET status='failed',error=?,finished=? WHERE id=?", (reason, time.time(), job_id))
         _record_permanent_failure(j, reason)
+
+
+# ------------------------------------------------------------------ echecs (onglet Echecs)
+# cause -> (libelle, conseil, motifs cherches dans le message d'erreur) ; la premiere cause qui correspond gagne
+CAUSES = [
+    ('gpu', 'GPU ou pilote', "L'encodeur matériel a refusé de démarrer : vérifiez le pilote et l'état du GPU dans "
+     "l'onglet Hosts. Relancez une fois le host réparé.",
+     ('nvenc', 'cuda', 'qsv', 'vaapi', 'amf', 'no capable devices', 'out of memory', 'openencodesession',
+      'device creation failed', 'driver')),
+    ('disk', 'Espace disque', "Un agent manquait de place pour la source et le résultat. Libérez de l'espace "
+     "puis relancez.", ('espace disque', 'no space left')),
+    ('source', 'Source absente ou modifiée', "Le fichier a été déplacé, remplacé ou supprimé pendant l'encodage "
+     "(Sonarr/Radarr, par exemple). Relancez : le hub reprendra la version actuelle.",
+     ('original introuvable', 'original modifie', 'source introuvable', 'http error 404', 'http error 410')),
+    ('check', 'Résultat refusé à la vérification', "Le fichier encodé ne correspondait pas à l'original (durée, "
+     "pistes, langues) ou ne se décodait pas. Souvent une source abîmée : regardez le fichier avant de relancer.",
+     ('duree differente', 'nombre de pistes', 'langues audio', 'n est pas en hevc', 'erreur au decodage du resultat',
+      'illisible par ffprobe')),
+    ('name', 'Fichier déjà présent', "Un fichier du même nom existe déjà à côté de l'original. Retirez le doublon "
+     "puis relancez.", ('meme nom existe deja',)),
+    ('network', 'Agent ou réseau', "L'agent a disparu en cours de route (machine éteinte, veille, réseau coupé). "
+     "Ces échecs se relancent en général sans souci.",
+     ('injoignable', 'bail expire', 'timed out', 'timeout', 'connection', 'urlopen', 'remote end', 'reset by peer',
+      'hote supprime', 'broken pipe')),
+    ('hub', 'Hub', "Erreur du hub lui-même (redémarrage pendant une vérification, par exemple). Relancez.",
+     ('erreur interne', 'fichier encode perdu', 'redemarrage du serveur')),
+    ('ffmpeg', 'Erreur ffmpeg', "ffmpeg a échoué pour une autre raison : le message ci-dessous dit laquelle. "
+     "Une source abîmée ou un format exotique en est souvent la cause.", ('ffmpeg',)),
+    ('other', 'Autre', 'Voir le message de chaque fichier et le journal.', ()),
+]
+CAUSE_INFO = {k: (label, hint) for k, label, hint, _ in CAUSES}
+
+
+def cause_of(error):
+    e = (error or '').lower()
+    for key, _, _, words in CAUSES:
+        if any(w in e for w in words):
+            return key
+    return 'other'
+
+
+_OPEN_FAILURES = ("SELECT * FROM jobs j WHERE status='failed' AND dismissed=0 "
+                  "AND id=(SELECT MAX(id) FROM jobs WHERE path=j.path)")
+
+
+def open_failures():
+    """Echecs a traiter : dernier job de chaque fichier en echec definitif, ni relance ni ecarte depuis."""
+    return db.q(_OPEN_FAILURES + ' ORDER BY finished DESC')
+
+
+def failures_count():
+    return db.one('SELECT COUNT(*) AS n FROM (%s)' % _OPEN_FAILURES)['n']
+
+
+def retry_failures(ids):
+    """Relance des echecs (ids de jobs) ; renvoie le nombre remis en file."""
+    return sum(1 for i in ids if retry_job(int(i)))
+
+
+def dismiss_failures(ids):
+    """Ecarte des echecs de l'onglet (le fichier reste marque defectueux dans la bibliotheque)."""
+    ids = [int(i) for i in ids]
+    with db.tx() as c:
+        return sum(c.execute("UPDATE jobs SET dismissed=1 WHERE id=? AND status='failed' AND dismissed=0",
+                             (i,)).rowcount for i in ids)
 
 
 def reaper_loop():
@@ -402,14 +477,26 @@ def finalize(job_id):
     _series_hook(group)
 
 
+def _place(staged, tmp):
+    """Pose le fichier verifie sous son nom cache a cote de l'original. Meme systeme de fichiers (staging dans la
+    bibliotheque) : simple renommage, rien n'est reecrit. Sinon (EXDEV...) : copie, puis controle de la taille."""
+    try:
+        os.replace(staged, tmp)
+        return 'renomme'
+    except OSError:
+        pass
+    shutil.copyfile(staged, tmp)
+    if os.path.getsize(tmp) != os.path.getsize(staged):
+        raise IOError('copie incomplete')
+    return 'copie'
+
+
 def replace_file(src, staged, target, mode, quarantine_to):
-    """Copie sous un nom cache (.part, ignore par Jellyfin), controle la taille, renomme atomiquement,
+    """Pose le resultat sous un nom cache (.part, ignore par Jellyfin), renomme atomiquement,
     et seulement apres traite l'original (suppression ou quarantaine)."""
     tmp = os.path.join(os.path.dirname(target), '.' + os.path.basename(target) + '.part')
     try:
-        shutil.copyfile(staged, tmp)
-        if os.path.getsize(tmp) != os.path.getsize(staged):
-            raise IOError('copie incomplete')
+        _place(staged, tmp)
         st = os.stat(src)
         try:
             os.chown(tmp, st.st_uid, st.st_gid)
@@ -470,7 +557,58 @@ def purge_quarantine():
     info = quarantine_info()
     for root in library.quarantine_roots():
         shutil.rmtree(root, ignore_errors=True)
+    QUARANTINE.update(files=0, size=0, t=time.time(), alerted=False)
     return info
+
+
+# taille de la quarantaine, mesuree en tache de fond (parcourir les dossiers a chaque rafraichissement couterait cher)
+QUARANTINE = {'files': 0, 'size': 0, 't': 0.0, 'alerted': False}
+
+
+def quarantine_alert():
+    """Texte d'alerte si la quarantaine depasse le seuil reglable (Go), sinon ''."""
+    limit = db.get_settings()['quarantine_alert_gb']
+    if not limit or QUARANTINE['size'] < limit * 1e9:
+        return ''
+    n = QUARANTINE['files']
+    return 'La quarantaine occupe %.0f Go (%d fichier%s), au-delà du seuil de %d Go : videz-la dans Paramètres si les ' \
+           'encodages vous conviennent.' % (QUARANTINE['size'] / 1e9, n, 's' if n > 1 else '', limit)
+
+
+def quarantine_check():
+    """Mesure la quarantaine ; une ligne au journal quand elle franchit le seuil (une seule fois par depassement)."""
+    QUARANTINE.update(quarantine_info(), t=time.time())
+    alert = quarantine_alert()
+    if alert and not QUARANTINE['alerted']:
+        journal.warn('system', alert)
+    QUARANTINE['alerted'] = bool(alert)
+
+
+def quarantine_loop():
+    while True:
+        try:
+            quarantine_check()
+        except Exception as e:
+            journal.error('system', 'mesure de la quarantaine : %s' % e)
+        time.sleep(600)
+
+
+def throughput(window=6 * 3600):
+    """Debit recent de la ferme (octets de source traites par seconde, tous hosts confondus), mesure sur les
+    fichiers termines dans la fenetre ; None si trop peu de donnees."""
+    now = time.time()
+    r = db.one("SELECT COUNT(*) n, COALESCE(SUM(src_size),0) s, MIN(started) t0 FROM jobs "
+               "WHERE status IN ('done','skipped') AND finished>? AND started IS NOT NULL", (now - window,))
+    if not r or (r['n'] or 0) < 2 or not r['t0'] or now - r['t0'] < 600:
+        return None
+    return r['s'] / (now - r['t0'])
+
+
+def queue_remaining():
+    """Octets de source qui restent a traiter dans la file (en attente + reste des encodages en cours)."""
+    r = db.one("SELECT COALESCE(SUM(CASE WHEN status='queued' THEN src_size ELSE src_size*(100-progress)/100 END),0) s "
+               "FROM jobs WHERE status IN ('queued','claimed','encoding','uploading')")
+    return int(r['s'] or 0)
 
 
 def start_background():
@@ -481,3 +619,4 @@ def start_background():
     requeue_pending_verifications()
     threading.Thread(target=verify_loop, daemon=True, name='verify').start()
     threading.Thread(target=reaper_loop, daemon=True, name='reaper').start()
+    threading.Thread(target=quarantine_loop, daemon=True, name='quarantine').start()

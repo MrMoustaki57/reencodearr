@@ -135,3 +135,52 @@ def view(host, info, hub_url):
         else:
             out['error'] = st['error']
     return out
+
+
+# ------------------------------------------------------------------ conditions de travail d'un host
+# evaluees par l'agent (agent >= 1.8.0) avant de prendre un fichier ; utiles surtout sur les portables de bureau
+POLICY_DEFAULT = {'ac_only': False, 'idle_only': False, 'idle_minutes': 10, 'hours': '', 'weekend_all_day': True,
+                  'max_temp': 0, 'interrupt': True, 'low_priority': False,
+                  # lecture directe : racines des series et des films vues depuis la machine de l'agent
+                  # (\\\\nas\\series, /mnt/films...) ; vide = la source est telechargee depuis le hub
+                  'series_root': '', 'movies_root': ''}
+HOURS = re.compile(r'^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$')
+
+
+def policy(host):
+    try:
+        p = json.loads(host['policy'] or '{}')
+    except (ValueError, TypeError, IndexError, KeyError):
+        p = {}
+    return dict(POLICY_DEFAULT, **{k: v for k, v in p.items() if k in POLICY_DEFAULT})
+
+
+def check_policy(b):
+    """Valide des conditions envoyees par l'interface ; renvoie la politique complete ou leve ValueError."""
+    if not isinstance(b, dict):
+        raise ValueError('objet attendu')
+    p = dict(POLICY_DEFAULT)
+    for k in ('ac_only', 'idle_only', 'weekend_all_day', 'interrupt', 'low_priority'):
+        if k in b:
+            p[k] = bool(b[k])
+    if 'idle_minutes' in b:
+        if not isinstance(b['idle_minutes'], int) or not 1 <= b['idle_minutes'] <= 240:
+            raise ValueError('inactivite : entre 1 et 240 minutes')
+        p['idle_minutes'] = b['idle_minutes']
+    if 'hours' in b:
+        h = str(b['hours'] or '').replace(' ', '')
+        if h and (not HOURS.match(h) or h[:5] == h[6:]):
+            raise ValueError('plage horaire : format HH:MM-HH:MM, par exemple 18:00-08:00')
+        p['hours'] = h
+    if 'max_temp' in b:
+        t = b['max_temp'] or 0
+        if not isinstance(t, int) or (t and not 50 <= t <= 110):
+            raise ValueError('temperature maximale : entre 50 et 110 degres, ou 0 pour aucune limite')
+        p['max_temp'] = t
+    for k in ('series_root', 'movies_root'):
+        if k in b:
+            v = str(b[k] or '').strip()
+            if len(v) > 300 or any(ord(ch) < 32 for ch in v):
+                raise ValueError('chemin des medias invalide')
+            p[k] = v
+    return p

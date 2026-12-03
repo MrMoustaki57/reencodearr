@@ -108,9 +108,11 @@ def agent(request: Request):
     auth = request.headers.get('authorization', '')
     if not auth.startswith('Bearer '):
         raise HTTPException(401)
-    row = db.one('SELECT * FROM hosts WHERE token_hash=?', (security.sha(auth[7:]),))
+    row, rotated = security.host_by_token(auth[7:])
     if not row:
         raise HTTPException(401)
+    if rotated:
+        journal.info('agent', '%s utilise son nouveau jeton : l ancien sera refuse dans 10 minutes' % row['name'])
     db.run('UPDATE hosts SET last_seen=? WHERE id=?', (time.time(), row['id']))
     return row
 
@@ -157,12 +159,23 @@ def _clean_info(info):
         out['gpus'] = [{'id': str(g['id'])[:16], 'name': str(g.get('name') or '')[:80],
                         'mem_total': _int(g.get('mem_total')), 'mem_used': _int(g.get('mem_used'))}
                        for g in info['gpus'][:64] if isinstance(g, dict) and g.get('id') is not None]
-    for k, n in (('platform', 80), ('version', 20), ('ffmpeg', 260), ('nvenc_error', 200)):
+    for k, n in (('platform', 80), ('version', 20), ('ffmpeg', 260), ('nvenc_error', 200), ('waiting', 200)):
         if info.get(k) is not None:
             out[k] = str(info[k])[:n]
-    for k in ('nvenc', 'self_update'):
+    for k in ('nvenc', 'qsv', 'vaapi', 'amf', 'self_update'):
         if isinstance(info.get(k), bool):
             out[k] = info[k]
+    # conditions de travail (agent >= 1.8.0) : True / False / None (non detectable), temperature en degres
+    c = info.get('conditions')
+    if isinstance(c, dict):
+        out['conditions'] = {k: c[k] for k in ('ac', 'user') if k in c and (c[k] is None or isinstance(c[k], bool))}
+        if 'temp' in c and (c['temp'] is None or (isinstance(c['temp'], (int, float)) and -50 < c['temp'] < 200)):
+            out['conditions']['temp'] = None if c['temp'] is None else round(c['temp'])
+    # lecture directe des sources sur le partage (agent >= 1.10.0)
+    d = info.get('direct')
+    if isinstance(d, dict):
+        out['direct'] = {'used': _int(d.get('used')), 'fallback': _int(d.get('fallback')),
+                         'why': str(d.get('why') or '')[:200]}
     return out
 
 
@@ -179,14 +192,17 @@ async def login(request: Request, response: Response):
     ip = request.client.host if request.client else '?'
     # scrypt occupe le processeur un instant : hors de la boucle d'evenements, pour ne pas figer agents et interface
     token, err = await run_in_threadpool(security.login, str(body.get('username', ''))[:200],
-                                         str(body.get('password', '')), ip)
+                                         str(body.get('password', '')), ip, request.headers.get('user-agent', ''))
     if err == 'trop':
         journal.warn('auth', 'connexion bloquee (trop d echecs) depuis %s' % ip)
         raise HTTPException(429, 'trop de tentatives, reessayez dans quelques minutes')
     if err:
         journal.warn('auth', 'echec de connexion pour "%s" depuis %s' % (str(body.get('username', ''))[:40], ip))
         raise HTTPException(401, 'identifiants incorrects')
-    journal.info('auth', 'connexion de %s depuis %s' % (body.get('username'), ip))
+    if security.new_address(ip):
+        journal.warn('auth', 'connexion de %s depuis une adresse jamais vue : %s' % (body.get('username'), ip))
+    else:
+        journal.info('auth', 'connexion de %s depuis %s' % (body.get('username'), ip))
     _set_session_cookie(request, response, token)
     return {'ok': True}
 
@@ -218,7 +234,8 @@ async def setup_admin(request: Request, response: Response):
         raise HTTPException(409 if 'existe' in err else 400, err)
     ip = request.client.host if request.client else '?'
     journal.info('auth', 'assistant : compte administrateur %s cree depuis %s' % (user, ip))
-    _set_session_cookie(request, response, security.open_session(user))
+    security.new_address(ip)
+    _set_session_cookie(request, response, security.open_session(user, ip, request.headers.get('user-agent', '')))
     return {'ok': True}
 
 
@@ -241,6 +258,19 @@ def logout(request: Request, response: Response, user=Depends(ui)):
     security.logout(request.cookies.get(COOKIE))
     response.delete_cookie(COOKIE, path='/')
     return {'ok': True}
+
+
+@app.get('/api/sessions')
+def sessions(request: Request, user=Depends(ui)):
+    return {'sessions': security.sessions(user, request.cookies.get(COOKIE))}
+
+
+@app.post('/api/sessions/close-others')
+def sessions_close(request: Request, user=Depends(ui)):
+    n = security.close_other_sessions(user, request.cookies.get(COOKIE))
+    ip = request.client.host if request.client else '?'
+    journal.warn('auth', '%s ferme ses %d autre(s) session(s) depuis %s' % (user, n, ip))
+    return {'closed': n}
 
 
 @app.get('/api/me')
@@ -312,7 +342,9 @@ def _queued():
 @app.get('/api/status')
 def status(user=Depends(ui)):
     """Etat leger pour l'en-tete (compteur de la file), interroge toutes les 3 s."""
-    return {'queued': _queued(), 'paused': db.get_settings()['paused']}
+    alert = jobs.quarantine_alert()
+    return {'queued': _queued(), 'paused': db.get_settings()['paused'], 'failures': jobs.failures_count(),
+            'alerts': [alert] if alert else []}
 
 
 @app.get('/api/series')
@@ -502,12 +534,14 @@ def queue(user=Depends(ui)):
     rows = db.q("SELECT * FROM jobs WHERE status IN ('queued','claimed','encoding','uploading','verifying') "
                 "ORDER BY batch,id LIMIT 500")
     rows += db.q("SELECT * FROM jobs WHERE status IN ('done','failed','canceled','skipped') ORDER BY finished DESC LIMIT 80")
+    rate = jobs.throughput()
     return {'paused': db.get_settings()['paused'], 'queued': _queued(),
+            'eta_s': int(jobs.queue_remaining() / rate) if rate else None,
             'jobs': [{'id': r['id'], 'series': library.display(r['series']), 'kind': 'movie' if library.is_movie(r['series']) else 'series',
                       'file': r['path'].rsplit('/', 1)[-1],
                       'status': r['status'], 'progress': r['progress'], 'phase': r['phase'], 'speed': r['speed'],
                       'host': names.get(r['host_id']), 'gpu': r['gpu'], 'error': r['error'], 'attempts': r['attempts'],
-                      'in_size': r['src_size'], 'out_size': r['out_size']} for r in rows]}
+                      'in_size': r['src_size'], 'out_size': r['out_size'], 'started': r['started']} for r in rows]}
 
 
 @app.get('/api/logs')
@@ -557,6 +591,47 @@ def job_retry(job_id: int, user=Depends(ui)):
     return {'ok': ok}
 
 
+# ------------------------------------------------------------------ echecs
+@app.get('/api/failures')
+def failures(user=Depends(ui)):
+    """Echecs definitifs pas encore relances ni ecartes, regroupes par cause."""
+    names = {h['id']: h['name'] for h in db.q('SELECT id,name FROM hosts')}
+    known = {r['path'] for r in db.q("SELECT path FROM episodes WHERE path IN (SELECT path FROM jobs WHERE status='failed')")}
+    groups = {}
+    for r in jobs.open_failures():
+        groups.setdefault(jobs.cause_of(r['error']), []).append(
+            {'id': r['id'], 'series': library.display(r['series']), 'kind': 'movie' if library.is_movie(r['series']) else 'series',
+             'file': r['path'].rsplit('/', 1)[-1], 'error': r['error'], 'host': names.get(r['host_id']), 'gpu': r['gpu'],
+             'attempts': r['attempts'], 'finished': r['finished'], 'size': r['src_size'], 'exists': r['path'] in known})
+    order = [k for k, *_ in jobs.CAUSES]
+    out = [{'cause': k, 'label': jobs.CAUSE_INFO[k][0], 'hint': jobs.CAUSE_INFO[k][1], 'jobs': groups[k]}
+           for k in sorted(groups, key=lambda k: (-len(groups[k]), order.index(k)))]
+    return {'groups': out, 'total': sum(len(g['jobs']) for g in out)}
+
+
+def _failure_ids(b):
+    ids = b.get('ids')
+    if not isinstance(ids, list) or not ids or len(ids) > 5000 or not all(isinstance(i, int) for i in ids):
+        raise HTTPException(400, 'ids : liste de numeros de jobs attendue')
+    return ids
+
+
+@app.post('/api/failures/retry')
+async def failures_retry(request: Request, user=Depends(ui)):
+    ids = _failure_ids(await _json(request))
+    n = jobs.retry_failures(ids)
+    journal.info('queue', '%s relance %d echec(s) sur %d' % (user, n, len(ids)))
+    return {'retried': n, 'paused': db.get_settings()['paused']}
+
+
+@app.post('/api/failures/dismiss')
+async def failures_dismiss(request: Request, user=Depends(ui)):
+    ids = _failure_ids(await _json(request))
+    n = jobs.dismiss_failures(ids)
+    journal.info('queue', '%s ecarte %d echec(s)' % (user, n))
+    return {'dismissed': n}
+
+
 # ------------------------------------------------------------------ statistiques
 @app.get('/api/stats')
 def stats(user=Depends(ui)):
@@ -572,8 +647,14 @@ def stats(user=Depends(ui)):
                  "AND finished IS NOT NULL GROUP BY d ORDER BY d" % (day, done))
     top = db.q("SELECT series, COUNT(*) n, SUM(src_size) a, SUM(out_size) b FROM jobs WHERE %s "
                "GROUP BY series ORDER BY SUM(src_size-out_size) DESC LIMIT 8" % done)
-    hosts = db.q("SELECT COALESCE(h.name,'?') name, COUNT(*) n, SUM(j.src_size-j.out_size) saved FROM jobs j "
-                 "LEFT JOIN hosts h ON h.id=j.host_id WHERE j.%s GROUP BY j.host_id ORDER BY saved DESC" % done.replace(' AND ', ' AND j.'))
+    week = time.time() - 7 * day
+    hosts = db.q("SELECT COALESCE(h.name,'?') name, COUNT(*) n, SUM(j.src_size-j.out_size) saved, "
+                 "SUM(CASE WHEN j.finished>? THEN 1 ELSE 0 END) wn, "
+                 "SUM(CASE WHEN j.finished>? THEN j.src_size-j.out_size ELSE 0 END) wsaved, "
+                 "SUM(j.src_size) src, SUM(j.finished-j.started) busy FROM jobs j "
+                 "LEFT JOIN hosts h ON h.id=j.host_id WHERE j.%s GROUP BY j.host_id ORDER BY saved DESC"
+                 % done.replace(' AND ', ' AND j.'), (week, week))
+    rate = jobs.throughput()
 
     # Ce qui reste a encoder, estime avec le ratio mesure (repli : -50 %).
     todo = db.q("SELECT COUNT(*) n, COALESCE(SUM(size),0) s FROM episodes "
@@ -586,9 +667,14 @@ def stats(user=Depends(ui)):
         'daily': [{'day': d['d'] * day, 'n': d['n'], 'saved': d['saved'] or 0} for d in daily],
         'series': [{'name': library.display(x['series']), 'movie': library.is_movie(x['series']), 'n': x['n'], 'before': x['a'], 'after': x['b'],
                     'saved': x['a'] - x['b']} for x in top],
-        'hosts': [{'name': x['name'], 'n': x['n'], 'saved': x['saved'] or 0} for x in hosts],
+        'hosts': [{'name': x['name'], 'n': x['n'], 'saved': x['saved'] or 0, 'week_n': x['wn'] or 0,
+                   'week_saved': x['wsaved'] or 0,
+                   # debit d'un GPU de ce host pendant qu'il encode (Go de source par heure)
+                   'gb_per_hour': round(x['src'] / x['busy'] * 3600 / 1e9, 1) if x['busy'] else None} for x in hosts],
         'todo': {'files': todo['n'] or 0, 'size': todo['s'] or 0, 'estimated_saving': int(todo['s'] * (1 - r)),
-                 'ratio_used': round(r, 3), 'measured': ratio is not None},
+                 'ratio_used': round(r, 3), 'measured': ratio is not None,
+                 'eta_s': int(todo['s'] / rate) if rate else None},
+        'rate_gb_per_hour': round(rate * 3600 / 1e9, 1) if rate else None,
     }
 
 
@@ -606,7 +692,9 @@ def _mask(s):
 
 @app.get('/api/settings')
 def get_settings(user=Depends(ui)):
-    return {'settings': _mask(db.get_settings()), 'quarantine': jobs.quarantine_info()}
+    q = jobs.quarantine_info()
+    jobs.QUARANTINE.update(q, t=time.time())
+    return {'settings': _mask(db.get_settings()), 'quarantine': q}
 
 
 def _coerce(default, v):
@@ -626,7 +714,7 @@ def _coerce(default, v):
 
 def _clean_settings(b):
     """Valide et normalise un lot de parametres (formulaire ou fichier importe). Leve HTTPException(400)."""
-    b = {k: v for k, v in b.items() if k in db.DEFAULTS and k != 'setup_done'}   # setup_done : reserve a /api/setup/*
+    b = {k: v for k, v in b.items() if k in db.DEFAULTS and k not in ('setup_done', 'known_ips')}   # reserves au hub
     try:
         for k in list(b):
             d = db.DEFAULTS[k]
@@ -638,11 +726,20 @@ def _clean_settings(b):
                 b[k] = _coerce(d, b[k])
     except (TypeError, ValueError):
         raise HTTPException(400, 'valeur invalide dans les parametres')
+    if 'quarantine_alert_gb' in b:
+        b['quarantine_alert_gb'] = max(0, min(100000, b['quarantine_alert_gb']))
     q = b.get('quality')
     if q:
         for k, hi in (('cq', 51), ('lookahead', 64), ('bframes', 4), ('cpu_crf', 51), ('maxrate_pct', 300)):
             if k in q:
                 q[k] = max(0, min(hi, q[k]))
+        if 'qsv_quality' in q:
+            q['qsv_quality'] = max(1, min(51, q['qsv_quality']))
+        if 'amd_qp' in q:
+            q['amd_qp'] = max(1, min(51, q['amd_qp']))
+        if 'qsv_preset' in q and q['qsv_preset'] not in ('veryfast', 'faster', 'fast', 'medium', 'slow', 'slower',
+                                                         'veryslow'):
+            q['qsv_preset'] = 'slow'
         if 'preset' in q and q['preset'] not in ('p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'):
             q['preset'] = 'p6'
         if 'tune' in q and q['tune'] not in ('hq', 'll', 'ull', 'lossless'):
@@ -801,6 +898,11 @@ def _host_view(h, hub_url):
             'platform': info.get('platform'), 'agent_version': info.get('version'),
             'update': agents.view(h, info, hub_url),
             'ffmpeg': info.get('ffmpeg'), 'nvenc': info.get('nvenc'), 'nvenc_error': info.get('nvenc_error'),
+            'qsv': bool(info.get('qsv')), 'vaapi': bool(info.get('vaapi')), 'amf': bool(info.get('amf')),
+            'policy': agents.policy(h), 'waiting': info.get('waiting') or '', 'conditions': info.get('conditions') or {},
+            'direct': info.get('direct') or {},
+            'token_pending': bool(h['token_next']), 'token_rotated': h['token_rotated'],
+            'policy_supported': agents.vtuple(info.get('version')) >= (1, 8, 0),
             'reusable_key': bool(db.one('SELECT 1 FROM enroll_codes WHERE host_id=?', (h['id'],))),
             'running': [{'gpu': r['gpu'], 'series': library.display(r['series']), 'file': r['path'].rsplit('/', 1)[-1],
                          'progress': r['progress'], 'phase': r['phase']} for r in running]}
@@ -842,6 +944,12 @@ async def host_patch(host_id: int, request: Request, user=Depends(ui)):
         raise HTTPException(404)
     if 'gpus_enabled' in b and not isinstance(b['gpus_enabled'], list):
         raise HTTPException(400, 'gpus_enabled : liste attendue')
+    if 'policy' in b:
+        try:
+            pol = agents.check_policy(b['policy'])
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        db.run('UPDATE hosts SET policy=? WHERE id=?', (json.dumps(pol), host_id))
     if 'enabled' in b:
         db.run('UPDATE hosts SET enabled=? WHERE id=?', (1 if b['enabled'] else 0, host_id))
     if 'gpus_enabled' in b:
@@ -854,7 +962,17 @@ async def host_patch(host_id: int, request: Request, user=Depends(ui)):
         except Exception:
             raise HTTPException(400, 'nom deja utilise')
     journal.info('agent', '%s modifie le host %d : %s' % (user, host_id, json.dumps(
-        {k: b[k] for k in ('enabled', 'gpus_enabled', 'name') if k in b})[:300]))
+        {k: b[k] for k in ('enabled', 'gpus_enabled', 'name', 'policy') if k in b})[:300]))
+    return {'ok': True}
+
+
+@app.post('/api/hosts/{host_id}/rotate-token')
+def host_rotate(host_id: int, user=Depends(ui)):
+    h = db.one('SELECT * FROM hosts WHERE id=?', (host_id,))
+    if not h:
+        raise HTTPException(404)
+    security.rotate_host_token(host_id)
+    journal.info('agent', '%s renouvelle le jeton de %s' % (user, h['name']))
     return {'ok': True}
 
 
@@ -892,13 +1010,31 @@ command -v curl >/dev/null || { echo "curl est requis."; exit 1; }
 mkdir -p "$DIR"
 curl -fsSL "$HUB/agent/agent.py" -o "$DIR/agent.py"
 FF="$(command -v ffmpeg || true)"
-if [ -z "$FF" ] || ! "$FF" -hide_banner -encoders 2>/dev/null | grep -q hevc_nvenc; then
-  echo "ffmpeg avec NVENC absent : telechargement d'une version statique..."
+# jellyfin-ffmpeg (paquet jellyfin-ffmpeg7) : NVENC et Quick Sync, compatible avec les pilotes NVIDIA anterieurs a 570
+[ -x /usr/lib/jellyfin-ffmpeg/ffmpeg ] && FF=/usr/lib/jellyfin-ffmpeg/ffmpeg
+ENC="$([ -n "$FF" ] && "$FF" -hide_banner -encoders 2>/dev/null || true)"
+if ! grep -q hevc_nvenc <<<"$ENC" || ! grep -q hevc_qsv <<<"$ENC"; then
+  echo "ffmpeg avec NVENC et Quick Sync absent : telechargement d'une version statique..."
+  DRV="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -n1 || true)"
+  if [ -n "$DRV" ] && [ "${DRV%%.*}" -lt 570 ] 2>/dev/null; then
+    echo "Attention : pilote NVIDIA $DRV. Ce ffmpeg exige le pilote 570 ou plus : NVENC ne marchera pas."
+    echo "  Mettez le pilote a jour, ou installez jellyfin-ffmpeg7 (depot repo.jellyfin.org) puis relancez cette commande."
+  fi
   command -v xz >/dev/null || { echo "xz-utils est requis (apt install xz-utils)."; exit 1; }
   curl -fsSL "$FFMPEG_URL" -o "$DIR/ffmpeg.tar.xz"
   tar -xJf "$DIR/ffmpeg.tar.xz" -C "$DIR" --strip-components=2 --wildcards '*/bin/ffmpeg' '*/bin/ffprobe'
   rm -f "$DIR/ffmpeg.tar.xz"
   FF="$DIR/ffmpeg"
+fi
+# GPU Intel (Quick Sync) : ffmpeg a besoin du pilote VA-API Intel et du runtime oneVPL du systeme
+if grep -qs 0x8086 /sys/class/drm/card*/device/vendor && ! grep -q libmfx-gen <<<"$(ldconfig -p 2>/dev/null || true)"; then
+  echo "GPU Intel detecte : pour l'utiliser (Quick Sync), installez ses bibliotheques puis relancez l'agent :"
+  echo "  sudo apt install intel-media-va-driver libmfx-gen1.2   (Debian / Ubuntu)"
+fi
+# GPU AMD (VAAPI) : pilote VA-API de Mesa
+if grep -qs 0x1002 /sys/class/drm/card*/device/vendor && ! ls /usr/lib/*/dri/radeonsi_drv_video.so >/dev/null 2>&1; then
+  echo "GPU AMD detecte : pour l'utiliser (VAAPI), installez son pilote VA-API puis relancez l'agent :"
+  echo "  sudo apt install mesa-va-drivers   (Debian / Ubuntu)"
 fi
 python3 "$DIR/agent.py" register --hub "$HUB" --code "$CODE" --name "$(hostname)" --ffmpeg "$FF" --dir "$DIR"
 cat > /etc/systemd/system/reencodearr-agent.service <<UNIT
@@ -963,10 +1099,11 @@ function Install-Agent {
   $script:Ff = Join-Path $Dir 'ffmpeg\ffmpeg.exe'
   if (-not (Test-Path $script:Ff)) {
     $sys = Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
-    if ($sys -and ((Invoke-Native $sys.Source @('-hide_banner', '-encoders')) -match 'hevc_nvenc')) {
+    $encoders = if ($sys) { Invoke-Native $sys.Source @('-hide_banner', '-encoders') } else { @() }
+    if (($encoders -match 'hevc_nvenc') -and ($encoders -match 'hevc_qsv')) {
       $script:Ff = $sys.Source
     } else {
-      Write-Host 'Telechargement de ffmpeg avec NVENC...'
+      Write-Host 'Telechargement de ffmpeg avec NVENC et Quick Sync...'
       $zip = Join-Path $Dir 'ffmpeg.zip'; $tmp = Join-Path $Dir 'ffmpeg-tmp'
       Invoke-WebRequest -UseBasicParsing -Uri $FfmpegUrl -OutFile $zip
       if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
@@ -977,7 +1114,7 @@ function Install-Agent {
     }
   }
   if (-not (Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue)) {
-    Write-Host 'Attention : nvidia-smi introuvable. Sans pilote NVIDIA, seul le CPU (lent) pourra encoder.' -ForegroundColor Yellow
+    Write-Host 'nvidia-smi introuvable : pas de GPU NVIDIA. Un GPU Intel (Quick Sync) sera utilise s il est present, sinon seul le CPU (lent).' -ForegroundColor Yellow
   }
 }
 
@@ -1136,8 +1273,14 @@ async def agent_heartbeat(request: Request, host=Depends(agent)):
     todo = agents.on_heartbeat(host, info)
     if todo == 'kick':      # agent < 1.4.0 : il s'arrete sur un 401 et Docker le relance avec le nouvel agent.py
         raise HTTPException(401, 'mise a jour : redemarrage demande')
+    # adresse publique configuree : un agent qui joint le hub par une autre adresse (hub demenage) bascule dessus
+    # (agent >= 1.7.0), apres avoir verifie qu'elle repond et reconnait son jeton
+    hub_url = (db.get_settings()['public_url'] or config.PUBLIC_URL).rstrip('/')
     return {'enabled': bool(host['enabled']), 'gpus_enabled': json.loads(gpus_enabled or '[]'),
-            'paused': db.get_settings()['paused'], 'update': todo == 'update'}
+            'paused': db.get_settings()['paused'], 'update': todo == 'update', 'hub_url': hub_url,
+            'policy': agents.policy(host),
+            # jeton renouvele (bouton de l'onglet Hosts, agent >= 1.11.0) : l'agent l'enregistre puis s'en sert
+            **({'new_token': host['token_next']} if host['token_next'] else {})}
 
 
 @app.post('/api/agent/claim')
@@ -1213,7 +1356,10 @@ async def agent_result(job_id: int, request: Request, host=Depends(agent)):
 @app.post('/api/agent/jobs/{job_id}/fail')
 async def agent_fail(job_id: int, request: Request, host=Depends(agent)):
     b = await _json(request)
-    jobs.fail(job_id, host['id'], str(b.get('reason', 'echec'))[:300], final=bool(b.get('final')), token=_token(request))
+    # requeue : l'agent rend le fichier parce que ses conditions de travail ne sont plus remplies (portable
+    # debranche, PC de nouveau utilise...) : remis en file sans tentative perdue
+    jobs.fail(job_id, host['id'], str(b.get('reason', 'echec'))[:300], final=bool(b.get('final')), token=_token(request),
+              requeue=bool(b.get('requeue')))
     return {'ok': True}
 
 

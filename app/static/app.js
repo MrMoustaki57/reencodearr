@@ -55,6 +55,7 @@ async function api(method, path, body) {
   if (!r.ok) throw new Error(data.detail || ('erreur ' + r.status));
   return data;
 }
+const fmtEta = s => s == null ? '' : s < 90 ? 'moins de 2 min' : s < 3600 ? Math.round(s / 60) + ' min' : s < 48 * 3600 ? Math.floor(s / 3600) + ' h ' + String(Math.round(s % 3600 / 60)).padStart(2, '0') : Math.round(s / 86400) + ' jours';
 function toast(msg, ms = 3500) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, ms); }
 
 function dialog(html, buttons) {
@@ -270,7 +271,7 @@ const isLib = tab => tab === 'series' || tab === 'movies';
 function show(tab) {
   S.tab = tab;
   $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
-  for (const t of ['library', 'queue', 'hosts', 'stats', 'logs', 'settings']) $('#tab-' + t).hidden = t !== (isLib(tab) ? 'library' : tab);
+  for (const t of ['library', 'queue', 'failures', 'hosts', 'stats', 'logs', 'settings']) $('#tab-' + t).hidden = t !== (isLib(tab) ? 'library' : tab);
   if (isLib(tab)) setKind(tab === 'movies' ? 'movie' : 'series');
   if (tab === 'settings') loadSettings();
   if (tab === 'stats') loadStats();
@@ -301,6 +302,7 @@ function poll(now) {
     try {
       if (isLib(S.tab)) await loadLibrary();
       if (S.tab === 'queue') await loadQueue();
+      if (S.tab === 'failures') await loadFailures();
       if (S.tab === 'hosts') await loadHosts();
       if (S.tab === 'stats') await loadStats();
       if (S.tab === 'logs' && $('#logLive').checked) await loadLogs();
@@ -311,8 +313,12 @@ function poll(now) {
   run();
 }
 async function loadBadge() {
-  if (!isLib(S.tab) && S.tab !== 'queue') { const d = await api('GET', '/api/status'); S.queued = d.queued; S.paused = d.paused; }
+  const d = await api('GET', '/api/status'); S.queued = d.queued; S.paused = d.paused; S.failures = d.failures;
   $('#qCount').textContent = S.queued || '';
+  $('#fCount').textContent = S.failures || '';
+  const al = (d.alerts || []).map(a => `<div>⚠ ${esc(a)}</div>`).join('');
+  if ($('#alerts').innerHTML !== al) { $('#alerts').innerHTML = al; $('#alerts').hidden = !al; }
+  $('#fCount').title = S.failures ? S.failures + ' échec(s) à traiter' : '';
   $('#qCount').title = S.paused ? 'File en pause' : '';
 }
 
@@ -456,13 +462,13 @@ async function loadQueue() {
   S.paused = d.paused; S.queued = d.queued;
   $('#pauseBtn').textContent = S.paused ? 'Reprendre la file' : 'Mettre en pause';
   const act = d.jobs.filter(j => ['queued', 'claimed', 'encoding', 'uploading', 'verifying'].includes(j.status)).length;
-  $('#queueInfo').textContent = S.paused ? 'File en pause : aucun nouveau fichier n\'est distribué.' : act + ' fichier(s) en cours ou en attente';
+  $('#queueInfo').textContent = S.paused ? 'File en pause : aucun nouveau fichier n\'est distribué.' : act + ' fichier(s) en cours ou en attente' + (act && d.eta_s ? ` · fin estimée dans ${fmtEta(d.eta_s)} au rythme des 6 dernières heures` : '');
   const h = JSON.stringify(d.jobs); if (S.hash.queue === h) return; S.hash.queue = h;
   $('#queueTbl').innerHTML = '<tr><th>Série / film</th><th>Fichier</th><th>État</th><th>Progression</th><th>Host / GPU</th><th>Taille</th><th></th></tr>' +
     (d.jobs.length ? '' : '<tr class="empty-row"><td colspan="7">La file est vide. Sélectionnez des séries ou des films, puis « Encoder en HEVC ».</td></tr>') +
     d.jobs.map(j => `<tr><td>${j.kind === 'movie' ? '<span class="kind" title="Film">🎬</span> ' : ''}${esc(j.series)}</td><td>${esc(j.file)}</td>
       <td><span class="st ${esc(j.status)}">${esc(stLabel(j.status))}</span>${j.phase && ['claimed', 'encoding', 'uploading'].includes(j.status) ? ` <small class="muted">${PHASE[j.phase] !== stLabel(j.status) ? esc(PHASE[j.phase] || j.phase) + ' ' : ''}${esc(j.speed)}</small>` : ''}${j.error ? `<div class="ep-issue">${esc(j.error)}</div>` : ''}</td>
-      <td>${['encoding', 'uploading', 'claimed', 'verifying'].includes(j.status) ? `<div class="bar run" title="${Math.round(j.progress)} %"><i style="width:${j.progress}%"></i></div>` : ''}</td>
+      <td>${['encoding', 'uploading', 'claimed', 'verifying'].includes(j.status) ? `<div class="bar run" title="${Math.round(j.progress)} %"><i style="width:${j.progress}%"></i></div>${j.status === 'encoding' && j.started && j.progress > 3 ? `<small class="muted">reste ~${fmtEta((Date.now() / 1000 - j.started) * (100 - j.progress) / j.progress)}</small>` : ''}` : ''}</td>
       <td>${j.host ? esc(j.host) + ' · ' + (j.gpu === 'cpu' ? 'CPU' : 'GPU ' + esc(j.gpu)) : ''}</td>
       <td>${fmtSize(j.in_size)}${j.out_size ? ' → ' + fmtSize(j.out_size) : ''}</td>
       <td><div class="row-acts">${j.status === 'queued' ? `<button class="btn small" data-prio="${j.id}" title="Passe ce fichier en tête de la file d'attente">Prioriser</button><button class="btn small" data-force="${j.id}" title="Le lance tout de suite : si aucun GPU n'est libre, l'encodage le moins avancé est interrompu et remis en file juste derrière">Forcer</button>` : ''}${['queued', 'claimed', 'encoding', 'uploading'].includes(j.status) ? `<button class="btn small" data-cancel="${j.id}">Annuler</button>` : ''}${['failed', 'canceled', 'skipped'].includes(j.status) ? `<button class="btn small" data-retry="${j.id}">Relancer</button>` : ''}</div></td></tr>`).join('');
@@ -483,20 +489,132 @@ $('#queueTbl').onclick = async e => {
 };
 $('#pauseBtn').onclick = async () => { await api('PUT', '/api/settings', { paused: !S.paused }); S.hash.queue = ''; loadQueue(); };
 
+// ------------------------------------------------------------------ échecs
+async function loadFailures() {
+  const d = await api('GET', '/api/failures');
+  S.failGroups = d.groups;
+  $('#failRetryAll').hidden = !d.groups.some(g => g.jobs.some(j => j.exists));
+  $('#failInfo').textContent = d.total ? `${d.total} fichier${d.total > 1 ? 's' : ''} en échec, regroupé${d.total > 1 ? 's' : ''} par cause.` : '';
+  const h = JSON.stringify(d.groups); if (S.hash.failures === h) return; S.hash.failures = h;
+  const fd = t => t ? new Date(t * 1000).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+  $('#failList').innerHTML = d.total ? d.groups.map(g => `<div class="card fail-group">
+      <div class="fail-head"><h3>${esc(g.label)} <span class="pill warn">${g.jobs.length}</span></h3>
+        <div class="row-acts">${(n => n ? `<button class="btn small primary" data-fretry="${esc(g.cause)}">Relancer${n > 1 ? ' les ' + n : ''}</button>` : '')(g.jobs.filter(j => j.exists).length)}
+        <button class="btn small" data-fdismiss="${esc(g.cause)}" title="Retire ces fichiers de l'onglet Échecs sans les relancer (ils restent marqués défectueux)">Écarter</button></div></div>
+      <p class="hint">${esc(g.hint)}</p>
+      <table class="tbl"><tr><th>Série / film</th><th>Fichier</th><th>Message</th><th>Host / GPU</th><th>Date</th><th></th></tr>
+      ${g.jobs.map(j => `<tr><td>${j.kind === 'movie' ? '<span class="kind" title="Film">🎬</span> ' : ''}${esc(j.series)}</td>
+        <td>${esc(j.file)}${j.exists ? '' : ' <small class="muted">(fichier disparu)</small>'}</td>
+        <td><div class="ep-issue">${esc(j.error)}</div><small class="muted">${j.attempts} tentative${j.attempts > 1 ? 's' : ''} · <a href="#" data-flog="${j.id}">journal</a></small></td>
+        <td>${j.host ? esc(j.host) + (j.gpu ? ' · ' + (j.gpu === 'cpu' ? 'CPU' : 'GPU ' + esc(j.gpu)) : '') : ''}</td>
+        <td>${fd(j.finished)}</td>
+        <td><div class="row-acts">${j.exists ? `<button class="btn small" data-fretry-one="${j.id}">Relancer</button>` : ''}<button class="btn small" data-fdismiss-one="${j.id}">Écarter</button></div></td></tr>`).join('')}
+      </table></div>`).join('') : '<p class="muted empty-row">Aucun échec à traiter.</p>';
+}
+async function failAct(kind, ids) {
+  if (!ids.length) return;
+  try {
+    if (kind === 'retry') {
+      const r = await api('POST', '/api/failures/retry', { ids });
+      toast(`${r.retried} fichier${r.retried > 1 ? 's' : ''} remis en file${r.retried < ids.length ? ` (${ids.length - r.retried} impossible${ids.length - r.retried > 1 ? 's' : ''} : fichier disparu ou déjà en file)` : ''}${r.paused ? '. La file est en pause : reprenez-la pour les lancer.' : '.'}`, 6000);
+    } else {
+      const r = await api('POST', '/api/failures/dismiss', { ids });
+      toast(`${r.dismissed} échec${r.dismissed > 1 ? 's' : ''} écarté${r.dismissed > 1 ? 's' : ''}.`);
+    }
+  } catch (err) { toast(err.message); }
+  S.hash.failures = ''; await loadFailures(); loadBadge();
+}
+const failIds = cause => ((S.failGroups || []).find(g => g.cause === cause) || { jobs: [] }).jobs;
+$('#failList').onclick = async e => {
+  const t = e.target.dataset;
+  if (t.flog) { e.preventDefault(); show('logs'); $('#logSearch').value = 'job ' + t.flog + ' '; $('#logSearch').dispatchEvent(new Event('input')); return; }
+  if (t.fretryOne) return failAct('retry', [+t.fretryOne]);
+  if (t.fdismissOne) return failAct('dismiss', [+t.fdismissOne]);
+  if (t.fretry) return failAct('retry', failIds(t.fretry).filter(j => j.exists).map(j => j.id));
+  if (t.fdismiss) {
+    const n = failIds(t.fdismiss).length;
+    if (n > 1 && !await dialog(`<h3>Écarter ${n} échecs ?</h3><p>Ils disparaissent de cet onglet sans être relancés. Les fichiers restent marqués défectueux dans la bibliothèque, et vous pourrez toujours les encoder de nouveau depuis la bibliothèque.</p>`,
+      [{ label: 'Annuler', value: false }, { label: 'Écarter', value: true, cls: 'primary' }])) return;
+    return failAct('dismiss', failIds(t.fdismiss).map(j => j.id));
+  }
+};
+$('#failRetryAll').onclick = () => failAct('retry', (S.failGroups || []).flatMap(g => g.jobs.filter(j => j.exists).map(j => j.id)));
+
 // ------------------------------------------------------------------ hosts
 async function loadHosts() {
-  const d = await api('GET', '/api/hosts'); const h = JSON.stringify(d.hosts);
+  const d = await api('GET', '/api/hosts'); S.hosts = d.hosts; const h = JSON.stringify(d.hosts);
   if (S.hash.hosts === h) return; S.hash.hosts = h;
   if (document.activeElement && document.activeElement.closest('#hostList') && document.activeElement.type === 'checkbox') return;
   $('#hostList').innerHTML = d.hosts.length ? d.hosts.map(hs => `<div class="host" data-id="${esc(hs.id)}">
     <h3 class="host-head"><span class="dot ${hs.online ? 'on' : ''}" title="${hs.online ? 'en ligne' : 'hors ligne'}"></span>${esc(hs.name)}<span class="grow"></span>
       <label class="sort small-row"><input type="checkbox" data-enabled ${hs.enabled ? 'checked' : ''}> actif</label></h3>
-    <div class="muted">${hs.online ? 'en ligne' : 'hors ligne'} · ${esc(hs.platform || '')} · agent ${esc(hs.agent_version || '?')} ${hs.reusable_key ? ' · machine non persistante' : ''} · NVENC ${hs.nvenc ? 'oui' : '<span class="warn-txt">ne fonctionne pas</span>'}</div>${!hs.nvenc && hs.nvenc_error ? `<div class="ep-issue">⚠ ${esc(hs.nvenc_error)} — les GPU de ce host ne reçoivent aucun épisode.</div>` : ''}
+    <div class="muted">${hs.online ? 'en ligne' : 'hors ligne'} · ${esc(hs.platform || '')} · agent ${esc(hs.agent_version || '?')} ${hs.reusable_key ? ' · machine non persistante' : ''} ${hs.nvenc !== null || !(hs.qsv || hs.vaapi || hs.amf) ? ` · NVENC ${hs.nvenc ? 'oui' : '<span class="warn-txt">ne fonctionne pas</span>'}` : ''}${hs.qsv ? ' · Quick Sync oui' : ''}${hs.vaapi ? ' · VAAPI oui' : ''}${hs.amf ? ' · AMD AMF oui' : ''}</div>${hs.nvenc === false && hs.nvenc_error ? `<div class="ep-issue">⚠ ${esc(hs.nvenc_error)} — les GPU NVIDIA de ce host ne reçoivent aucun épisode.</div>` : ''}
     ${hs.gpus.map(g => `<label class="gpu"><input type="checkbox" data-gpu="${esc(g.id)}" ${hs.gpus_enabled.includes(String(g.id)) ? 'checked' : ''}>
-      <span><b>${g.id === 'cpu' ? 'CPU' : 'GPU ' + esc(g.id)}</b> ${esc(g.name)}${g.mem_total ? `<small>${esc(g.mem_used)}/${esc(g.mem_total)} Mo de VRAM utilisés</small>` : '<small>encodage logiciel : lent, à éviter sauf besoin</small>'}
+      <span><b>${g.id === 'cpu' ? 'CPU' : g.id === 'qsv' ? 'GPU Intel' : g.id === 'vaapi' ? 'GPU VAAPI' : g.id === 'amf' ? 'GPU AMD' : 'GPU ' + esc(g.id)}</b> ${esc(g.name)}${g.mem_total ? `<small>${esc(g.mem_used)}/${esc(g.mem_total)} Mo de VRAM utilisés</small>` : g.id === 'qsv' ? '<small>encodage matériel Intel (HEVC hevc_qsv)</small>' : g.id === 'vaapi' ? '<small>encodage matériel (HEVC hevc_vaapi)</small>' : g.id === 'amf' ? '<small>encodage matériel AMD (HEVC hevc_amf)</small>' : '<small>encodage logiciel : lent, à éviter sauf besoin</small>'}
       ${hs.running.filter(r => String(r.gpu) === String(g.id)).map(r => `<small>▶ ${esc(r.series)} — ${esc(r.file)} (${Math.round(r.progress)} %, ${esc(PHASE[r.phase] || r.phase)})</small>`).join('')}</span></label>`).join('')}
     ${hostUpdate(hs)}
-    <div class="host-acts"><button class="btn small danger" data-del>Retirer ce host</button>${hs.update.outdated && !hs.update.updating ? `<button class="btn small" data-upd ${hs.online ? '' : 'disabled title="host hors ligne"'}>Mettre à jour l'agent (${esc(hs.agent_version)} → ${esc(hs.update.latest)})</button>` : ''}</div></div>`).join('') : '<div class="empty">Aucun host. Cliquez sur « Ajouter un host ».</div>';
+    ${hostPolicy(hs)}
+    ${hs.token_pending ? `<div class="muted">🔑 Nouveau jeton prêt : l'agent le prendra au prochain signe de vie${hs.agent_version && !/^(1\.(1[1-9]|[2-9]\d)|[2-9])/.test(hs.agent_version) ? ' (agent 1.11.0 ou plus récent nécessaire : mettez-le à jour)' : ''}.</div>` : hs.token_rotated ? `<div class="hint">Jeton renouvelé le ${new Date(hs.token_rotated * 1000).toLocaleDateString('fr-FR')}.</div>` : ''}
+    <div class="host-acts"><button class="btn small danger" data-del>Retirer ce host</button><button class="btn small" data-pol>Réglages du host</button><button class="btn small" data-rot title="Donne un nouveau jeton à l'agent ; l'ancien est refusé 10 minutes après qu'il l'a pris">Renouveler le jeton</button>${hs.update.outdated && !hs.update.updating ? `<button class="btn small" data-upd ${hs.online ? '' : 'disabled title="host hors ligne"'}>Mettre à jour l'agent (${esc(hs.agent_version)} → ${esc(hs.update.latest)})</button>` : ''}</div></div>`).join('') : '<div class="empty">Aucun host. Cliquez sur « Ajouter un host ».</div>';
+}
+function policyText(p) {
+  const t = [];
+  if (p.hours) t.push('de ' + p.hours.replace('-', ' à ') + (p.weekend_all_day ? ', toute la journée le week-end' : ''));
+  if (p.ac_only) t.push('sur secteur');
+  if (p.idle_only) t.push(`PC verrouillé ou inutilisé depuis ${p.idle_minutes} min`);
+  if (p.max_temp) t.push(`sous ${p.max_temp} °C`);
+  if (p.low_priority) t.push('priorité basse');
+  return t;
+}
+function hostDirect(hs) {
+  const p = hs.policy || {}, d = hs.direct || {};
+  if (!p.series_root && !p.movies_root) return '';
+  return `<div class="muted">Lecture directe des médias${d.used ? ` : ${d.used} fichier${d.used > 1 ? 's' : ''} lu${d.used > 1 ? 's' : ''} sur le partage` : ''}${d.fallback ? `, ${d.fallback} téléchargé${d.fallback > 1 ? 's' : ''} depuis le hub` : ''}</div>`
+    + (d.why && d.fallback ? `<div class="hint">Dernier repli : ${esc(d.why)}</div>` : '');
+}
+function hostPolicy(hs) {
+  const p = hs.policy || {}, t = policyText(p), c = hs.conditions || {};
+  if (!t.length) return hostDirect(hs);
+  const unknown = [p.ac_only && c.ac === null && 'secteur', p.idle_only && c.user === null && 'utilisation du PC', p.max_temp && c.temp === null && 'température'].filter(Boolean);
+  return `<div class="muted">Travaille seulement ${esc(t.join(' · '))}${p.interrupt ? '' : ' (un encodage commencé va à son terme)'}${c.temp != null ? ` · ${esc(c.temp)} °C` : ''}</div>`
+    + (!hs.policy_supported && hs.agent_version ? `<div class="ep-issue">⚠ Agent ${esc(hs.agent_version)} : ces conditions demandent l'agent 1.8.0 ou plus récent. Mettez-le à jour.</div>` : '')
+    + (hs.waiting ? `<div class="warn-txt">⏸ En attente : ${esc(hs.waiting)}</div>` : '')
+    + (unknown.length ? `<div class="hint">Non détectable sur cette machine, donc ignoré : ${esc(unknown.join(', '))}.</div>` : '')
+    + hostDirect(hs);
+}
+async function editPolicy(hs) {
+  const p = hs.policy || {};
+  const ok = await dialog(`<h3>Réglages du host ${esc(hs.name)}</h3>
+    <h4>Conditions de travail</h4>
+    <p class="hint">Pour les PC de bureau et les portables : le host ne prend un fichier que si toutes les conditions cochées sont remplies.</p>
+    <div class="form">
+    <label class="sort"><input type="checkbox" id="p_ac" ${p.ac_only ? 'checked' : ''}> Seulement sur secteur (pas sur batterie)</label>
+    <label class="sort"><input type="checkbox" id="p_idle" ${p.idle_only ? 'checked' : ''}> Seulement quand le PC est verrouillé, sans session ouverte, ou inutilisé depuis
+      <input id="p_idle_min" type="number" min="1" max="240" value="${esc(p.idle_minutes || 10)}" style="width:5em"> min</label>
+    <label>Plage horaire (vide = toute la journée) <input id="p_hours" placeholder="18:00-08:00" value="${esc(p.hours || '')}"></label>
+    <label class="sort"><input type="checkbox" id="p_we" ${p.weekend_all_day !== false ? 'checked' : ''}> Toute la journée le samedi et le dimanche</label>
+    <label>Température maximale en °C (0 = pas de limite) <input id="p_temp" type="number" min="0" max="110" value="${esc(p.max_temp || 0)}"></label>
+    <label class="sort"><input type="checkbox" id="p_int" ${p.interrupt !== false ? 'checked' : ''}> Rendre le fichier en cours dès qu'une condition n'est plus remplie (il repart en file sans tentative perdue)</label>
+    <label class="sort"><input type="checkbox" id="p_low" ${p.low_priority ? 'checked' : ''}> ffmpeg en priorité basse (le PC reste fluide pour son utilisateur)</label>
+    </div>
+    <p class="hint">La température n'interrompt jamais un encodage : elle retarde seulement le suivant, jusqu'à 5 °C sous la limite.</p>
+    <h4>Accès direct aux médias (facultatif)</h4>
+    <p class="hint">Si cette machine voit le partage des médias, elle lit chaque source directement au lieu de la télécharger depuis le hub (deux fois moins de trafic pour le hub et le NAS). Indiquez le dossier qui correspond, sur cette machine, à la racine des séries et des films du hub. Sans accès (fichier introuvable, taille différente), elle télécharge comme avant. Sous Windows, l'agent tourne en compte SYSTEM : le partage doit accepter le compte de la machine ou l'accès invité.</p>
+    <div class="form">
+    <label>Séries <input id="p_sroot" placeholder="\\\\nas\\series ou /mnt/series" value="${esc(p.series_root || '')}" style="max-width:24em"></label>
+    <label>Films <input id="p_mroot" placeholder="\\\\nas\\films ou /mnt/films" value="${esc(p.movies_root || '')}" style="max-width:24em"></label>
+    </div>`,
+    [{ label: 'Annuler', value: false }, { label: 'Enregistrer', value: true, cls: 'primary' }]);
+  if (!ok) return;
+  try {
+    await api('PATCH', '/api/hosts/' + hs.id, { policy: {
+      ac_only: $('#p_ac').checked, idle_only: $('#p_idle').checked, idle_minutes: parseInt($('#p_idle_min').value, 10) || 10,
+      hours: $('#p_hours').value.trim(), weekend_all_day: $('#p_we').checked, max_temp: parseInt($('#p_temp').value, 10) || 0,
+      interrupt: $('#p_int').checked, low_priority: $('#p_low').checked,
+      series_root: $('#p_sroot').value.trim(), movies_root: $('#p_mroot').value.trim() } });
+    toast('Réglages enregistrés : le host les applique dans les 15 secondes.');
+  } catch (err) { toast(err.message, 6000); }
+  S.hash.hosts = ''; loadHosts();
 }
 function hostUpdate(hs) {
   const u = hs.update || {};
@@ -514,6 +632,12 @@ $('#hostList').onchange = async e => {
 };
 $('#hostList').onclick = async e => {
   const card = e.target.closest('.host');
+  if (e.target.dataset.pol !== undefined) return editPolicy(S.hosts.find(x => String(x.id) === card.dataset.id));
+  if (e.target.dataset.rot !== undefined) {
+    if (!await ask('Renouveler le jeton', 'L\'agent reçoit un nouveau jeton à son prochain signe de vie et l\'enregistre ; l\'ancien est refusé 10 minutes plus tard. Rien n\'est interrompu. Utile si le fichier config.json de la machine a pu être copié.', 'Renouveler')) return;
+    try { await api('POST', '/api/hosts/' + card.dataset.id + '/rotate-token'); toast('Nouveau jeton prêt pour l\'agent'); } catch (err) { toast(err.message); }
+    S.hash.hosts = ''; return loadHosts();
+  }
   if (e.target.dataset.upd !== undefined) {
     if (!await ask('Mettre à jour l\'agent', 'Ses encodages en cours sont interrompus et remis en file (sans tentative perdue) ; un envoi déjà commencé va à son terme.', 'Mettre à jour')) return;
     try { await api('POST', '/api/hosts/' + card.dataset.id + '/update'); toast('Mise à jour demandée'); } catch (err) { toast(err.message); }
@@ -607,14 +731,20 @@ function statsCard(st) {
     </div>
     ${chart}
     ${top ? `<h4>Plus gros gains par série ou film</h4>${top}` : ''}
-    ${st.hosts.length > 1 ? `<h4>Par machine</h4><p class="hint">${st.hosts.map(h => `${esc(h.name)} : ${h.n} fich. (−${fmtSize(h.saved)})`).join(' · ')}</p>` : ''}
-    ${td.files ? `<div class="todo">Il reste <b>${td.files}</b> fichier${td.files > 1 ? 's' : ''} à encoder (${fmtSize(td.size)}). Au rythme mesuré (−${Math.round(100 * (1 - td.ratio_used))} %${td.measured ? '' : ', estimation par défaut'}), cela libérerait environ <b>${fmtSize(td.estimated_saving)}</b> de plus.</div>` : ''}
+    ${st.hosts.length ? `<h4>Par machine</h4><table class="tbl"><tr><th>Host</th><th>Fichiers</th><th>Gagné</th><th>7 derniers jours</th><th>Débit en encodage</th></tr>${st.hosts.map(h => `<tr><td>${esc(h.name)}</td><td>${h.n}</td><td>−${fmtSize(h.saved)}</td><td>${h.week_n ? `${h.week_n} fich. · −${fmtSize(h.week_saved)}` : '—'}</td><td>${h.gb_per_hour != null ? h.gb_per_hour + ' Go/h' : '—'}</td></tr>`).join('')}</table>` : ''}
+    ${td.files ? `<div class="todo">Il reste <b>${td.files}</b> fichier${td.files > 1 ? 's' : ''} à encoder (${fmtSize(td.size)}). Au rythme mesuré (−${Math.round(100 * (1 - td.ratio_used))} %${td.measured ? '' : ', estimation par défaut'}), cela libérerait environ <b>${fmtSize(td.estimated_saving)}</b> de plus${td.eta_s ? `, en ${fmtEta(td.eta_s)} environ au rythme actuel (${st.rate_gb_per_hour} Go/h)` : ''}.</div>` : ''}
     <p class="hint">Calculé sur les encodages validés par Reencodearr (taille avant / après). Les anciens encodages faits hors de l'application ne sont pas comptés.</p></div>`;
 }
 async function loadStats() {
   const st = await api('GET', '/api/stats').catch(() => null);
   const h = JSON.stringify(st); if (S.hash.stats === h) return; S.hash.stats = h;
   $('#statsBody').innerHTML = statsCard(st);
+}
+async function loadSessions() {
+  const d = await api('GET', '/api/sessions');
+  const fd = t => t ? new Date(t * 1000).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '?';
+  const brw = a => (/Firefox\//.test(a) ? 'Firefox' : /Edg\//.test(a) ? 'Edge' : /Chrome\//.test(a) ? 'Chrome' : /Safari\//.test(a) ? 'Safari' : 'Navigateur') + (/Windows/.test(a) ? ' · Windows' : /Android/.test(a) ? ' · Android' : /iPhone|iPad/.test(a) ? ' · iOS' : /Mac OS/.test(a) ? ' · macOS' : /Linux/.test(a) ? ' · Linux' : '');
+  $('#sessList').innerHTML = d.sessions.map(x => `<div>${x.current ? '<b>cette session</b> · ' : ''}${esc(x.ip)} · ${esc(brw(x.agent))} · ouverte le ${fd(x.created)}, active le ${fd(x.last_seen)}</div>`).join('') || 'Aucune';
 }
 async function loadSettings() {
   const d = await api('GET', '/api/settings');
@@ -630,6 +760,9 @@ async function loadSettings() {
     <label>Lookahead (images) <input id="q_look" type="number" min="0" max="64" value="${q.lookahead}"></label>
     <label>Images B <input id="q_bf" type="number" min="0" max="4" value="${q.bframes}"></label>
     <label>Plafond de débit (% du débit de la source, 0 = aucun) <input id="q_cap" type="number" min="0" max="300" value="${q.maxrate_pct}"></label>
+    <label>Qualité Quick Sync (GPU Intel, plus bas = meilleure qualité) <input id="q_qsv" type="number" min="1" max="51" value="${q.qsv_quality}"></label>
+    <label>Preset Quick Sync <select id="q_qsv_preset">${['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'].map(p => opt(p, q.qsv_preset)).join('')}</select></label>
+    <label>QP des GPU AMD et VAAPI (plus bas = meilleure qualité) <input id="q_amd" type="number" min="1" max="51" value="${q.amd_qp ?? 24}"></label>
     <label>CRF si encodage logiciel (CPU) <input id="q_crf" type="number" min="0" max="51" value="${q.cpu_crf}"></label>
     <label>Preset x265 si encodage logiciel (CPU) <select id="q_cpu_preset">${['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'].map(p => opt(p, q.cpu_preset)).join('')}</select></label>
     <p class="hint">Audio, sous-titres, chapitres et pièces jointes sont toujours copiés tels quels. Mesure sur des sources WEB : CQ 28 ≈ −55 %, Blu-ray ≈ −40 %.</p></div>
@@ -649,6 +782,7 @@ async function loadSettings() {
     <label>Retrait des fichiers défectueux <select id="bad_mode">${opt('quarantine', s.bad_delete_mode, 'Quarantaine (déplacés, récupérables)')}${opt('delete', s.bad_delete_mode, 'Suppression définitive')}</select></label>
     <label>Fichiers scannés en parallèle <input id="scan_conc" type="number" min="1" max="16" value="${s.scan.concurrency}"></label>
     <div class="hint">Quarantaine : ${d.quarantine.files} fichier(s), ${fmtSize(d.quarantine.size)}.</div>
+    <label>Alerte quand la quarantaine dépasse (Go, 0 = jamais) <input id="q_alert" type="number" min="0" max="100000" value="${s.quarantine_alert_gb ?? 200}"></label>
     <div><button class="btn small danger" id="purge" ${d.quarantine.files ? '' : 'disabled'}>Vider la quarantaine (définitif)</button></div></div>
   <div class="card"><h3>Sonarr</h3>
     <label>URL <input id="sn_url" placeholder="http://sonarr:8989" value="${esc(s.sonarr.url)}"></label>
@@ -676,6 +810,10 @@ async function loadSettings() {
     <label>Ancien <input id="pw_old" type="password" autocomplete="current-password"></label>
     <label>Nouveau (8 caractères minimum) <input id="pw_new" type="password" autocomplete="new-password"></label>
     <div><button class="btn small" id="pw_btn">Changer le mot de passe</button></div></div>
+  <div class="card"><h3>Sessions ouvertes</h3>
+    <div id="sessList" class="muted">…</div>
+    <div><button class="btn small" id="sess_close">Fermer les autres sessions</button></div>
+    <p class="hint">Les connexions, les échecs et toute connexion depuis une adresse jamais vue sont notés dans le Journal (source « auth »).</p></div>
   <div class="card"><h3>Sauvegarde de la configuration</h3>
     <p class="hint">Exporte les réglages choisis dans un fichier JSON, à réimporter ici ou dans l'assistant d'une nouvelle installation. Les comptes, les hosts et l'historique des encodages n'en font pas partie.</p>
     <div class="checks">${S.sections.map(x => `<label class="row"><input type="checkbox" class="bk_sec" value="${x.id}" checked> ${esc(x.label)}</label>`).join('')}</div>
@@ -686,6 +824,7 @@ async function loadSettings() {
     <p class="hint">Reprend pas à pas Sonarr, Radarr, les affiches et l'adresse du hub. Le compte administrateur n'est pas touché.</p>
     <div><button class="btn small" id="setup_again">Relancer l'assistant</button></div></div>
   <div class="savebar"><span class="hint">Les réglages d'encodage s'appliquent aux prochains fichiers mis en file.</span><button class="btn primary" id="saveAll">Enregistrer les paramètres</button></div>`;
+  loadSessions().catch(() => {});
 }
 $('#settingsForm').onclick = async e => {
   const id = e.target.id;
@@ -693,12 +832,12 @@ $('#settingsForm').onclick = async e => {
     if (e.target.dataset.preset) $('#q_cq').value = e.target.dataset.preset;
     if (id === 'saveAll') {
       await api('PUT', '/api/settings', {
-        quality: { cq: +$('#q_cq').value, preset: $('#q_preset').value, tune: $('#q_tune').value, lookahead: +$('#q_look').value, bframes: +$('#q_bf').value, cpu_crf: +$('#q_crf').value, cpu_preset: $('#q_cpu_preset').value, maxrate_pct: +$('#q_cap').value },
+        quality: { cq: +$('#q_cq').value, preset: $('#q_preset').value, tune: $('#q_tune').value, lookahead: +$('#q_look').value, bframes: +$('#q_bf').value, cpu_crf: +$('#q_crf').value, cpu_preset: $('#q_cpu_preset').value, maxrate_pct: +$('#q_cap').value, qsv_quality: +$('#q_qsv').value, qsv_preset: $('#q_qsv_preset').value, amd_qp: +$('#q_amd').value },
         replace_mode: $('#replace_mode').value, bad_delete_mode: $('#bad_mode').value,
         rename: { enabled: $('#rn_en').checked, strip_tag: $('#rn_tag').checked, pad3: $('#rn_pad').checked },
         tolerance_s: +$('#tol').value, min_gain_pct: +$('#gain').value, max_attempts: +$('#att').value,
         av1: { reencode: $('#av1_en').checked, max_growth_pct: +$('#av1_grow').value },
-        scan: { level: $('#scan_level').value, concurrency: +$('#scan_conc').value }, lease_s: +$('#lease').value, sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked }, radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked }, posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value }, public_url: $('#pub').value.trim()
+        scan: { level: $('#scan_level').value, concurrency: +$('#scan_conc').value }, lease_s: +$('#lease').value, sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked }, radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked }, posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value }, public_url: $('#pub').value.trim(), quarantine_alert_gb: +$('#q_alert').value || 0
       });
       toast('Paramètres enregistrés.'); loadSettings();
     }
@@ -728,6 +867,9 @@ $('#settingsForm').onclick = async e => {
       const r = await api('POST', '/api/settings/posters-test'); toast('Affiches : ' + Object.entries(r).map(([k, v]) => k.toUpperCase() + ' ' + v).join(' · '), 6000);
     }
     if (id === 'po_clear') { const r = await api('DELETE', '/api/posters/cache'); toast(r.removed + ' fichier(s) du cache supprimé(s)'); S.hash.library = ''; }
+    if (id === 'sess_close') {
+      const r = await api('POST', '/api/sessions/close-others'); toast(r.closed + ' autre(s) session(s) fermée(s)'); loadSessions();
+    }
     if (id === 'pw_btn') { await api('POST', '/api/password', { old: $('#pw_old').value, new: $('#pw_new').value }); toast('Mot de passe changé, reconnexion…'); setTimeout(showLogin, 1200); }
     if (id === 'purge') {
       if (!await ask('Vider la quarantaine', '<b>Tout le contenu de la quarantaine est supprimé définitivement.</b>', 'Supprimer définitivement', true)) return;

@@ -653,7 +653,7 @@ async function loadSettings() {
   <div class="card"><h3>Sonarr</h3>
     <label>URL <input id="sn_url" placeholder="http://sonarr:8989" value="${esc(s.sonarr.url)}"></label>
     <label>Clé API <input id="sn_key" type="password" value="${esc(s.sonarr.api_key)}" autocomplete="off"></label>
-    <label class="row"><input type="checkbox" id="sn_unmon" ${s.sonarr.unmonitor_done ? 'checked' : ''}> Désactiver le suivi d'une série dès qu'elle est entièrement encodée</label>
+    <label class="row"><input type="checkbox" id="sn_unmon" ${s.sonarr.unmonitor_done ? 'checked' : ''}> Désactiver le suivi d'une série terminée (plus diffusée) dès qu'elle est entièrement encodée</label>
     <div><button class="btn small" id="sn_test">Tester la connexion</button></div>
     <p class="hint">Sert aux affiches et, après « Supprimer les défectueux », à rescanner la série puis relancer la recherche.</p></div>
   <div class="card"><h3>Radarr</h3>

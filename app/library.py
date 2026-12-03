@@ -23,6 +23,27 @@ scan_progress = {}              # serie -> [faits, total]
 _scan_level = {}                # serie -> niveau
 
 
+# Seuls ces problemes rendent un fichier « defectueux » (donc retirable par « Supprimer les defectueux ») :
+# 'scan' (fichier illisible ou abime) et 'encode' (echec definitif). Un 'skip' (deja compact) est un fichier sain.
+BAD_SOURCES = ('scan', 'encode')
+
+
+def is_bad(issues):
+    """Le fichier est-il defectueux d'apres sa liste de problemes ? Regle unique pour toutes les ecritures de bad."""
+    return any(i.get('src') in BAD_SOURCES for i in issues)
+
+
+def repair_skip_flags():
+    """Reparation (hub 1.14.5) : avant, un scan marquait comme defectueux un fichier « deja compact » (probleme
+    'skip'), que « Supprimer les defectueux » pouvait ensuite retirer. Retourne le nombre de fichiers corriges."""
+    fixed = 0
+    for r in db.q("SELECT path,issues FROM episodes WHERE bad=1 AND issues LIKE ?", ('%"skip"%',)):
+        if not is_bad(json.loads(r['issues'])):
+            db.run('UPDATE episodes SET bad=0 WHERE path=?', (r['path'],))
+            fixed += 1
+    return fixed
+
+
 def is_movie(key):
     """Cle de groupe ou chemin relatif d'un film (prefixe config.MOVIE_PREFIX) ?"""
     return str(key).startswith(config.MOVIE_PREFIX)
@@ -266,7 +287,7 @@ def _scan_worker():
             keep = [i for i in json.loads(row['issues']) if i.get('src') != 'scan']
             new = keep + [{'src': 'scan', 'msg': m} for m in issues]
             db.run('UPDATE episodes SET issues=?,bad=?,scanned_at=? WHERE path=?',
-                   (json.dumps(new), 1 if new else 0, time.time(), rel))
+                   (json.dumps(new), 1 if is_bad(new) else 0, time.time(), rel))
             if issues:
                 journal.warn('scan', '%s : %s' % (rel, ' | '.join(issues)))
         with _scan_lock:

@@ -123,12 +123,18 @@ def unmonitor_series(folder):
 
 
 def on_series_progress(folder):
-    """Appelee apres chaque episode termine : si la serie est finie, coupe le suivi Sonarr."""
+    """Appelee apres chaque episode termine : si la serie est finie, coupe le suivi Sonarr.
+    Jamais pour une serie encore diffusee (statut Sonarr 'continuing') : ses prochains episodes ne seraient plus
+    telecharges."""
     try:
-        if not (configured() and cfg().get('unmonitor_done', True)):
+        if not (configured() and cfg().get('unmonitor_done', False)):
             return
         ok, why = series_complete(folder)
         if not ok:
+            return
+        s = find_series(folder)
+        if s and s.get('status') == 'continuing':
+            journal.info('sonarr', '%s : serie entierement reencodee mais encore diffusee, suivi conserve' % folder)
             return
         res, msg = unmonitor_series(folder)
         if res == 'fait':

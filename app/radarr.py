@@ -122,7 +122,7 @@ def on_movie_progress(key):
     """Appelee apres chaque fichier termine : si le film est fini, coupe le suivi Radarr."""
     name = library.display(key)
     try:
-        if not (configured() and cfg().get('unmonitor_done', True)):
+        if not (configured() and cfg().get('unmonitor_done', False)):
             return
         ok, why = library.group_complete(key)
         if not ok:

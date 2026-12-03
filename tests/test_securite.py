@@ -122,7 +122,16 @@ def run():
 
     assert call('POST', '/api/login', raw=b'[1,2]')[0] == 400
     assert call('POST', '/api/login', raw=b'{pas du json')[0] == 400
-    assert call('POST', '/api/login', raw=b'{"username":"' + b'a' * (3 << 20) + b'"}')[0] == 413
+    # corps trop gros : refuse des l'annonce de sa taille. Le corps n'est pas envoye : le hub repond 413 et ferme
+    # la connexion sans le lire, et un client encore en train d'ecrire 3 Mo recevait alors un « connection reset »
+    # au lieu de la reponse (echec aleatoire du test)
+    c = http.client.HTTPConnection('127.0.0.1', PORT, timeout=30)
+    c.putrequest('POST', '/api/login')
+    for k, v in (('X-Requested-With', 'reencode'), ('Content-Type', 'application/json'), ('Content-Length', str(3 << 20))):
+        c.putheader(k, v)
+    c.endheaders()
+    assert c.getresponse().status == 413
+    c.close()
     assert call('POST', '/api/agent/register', raw=b'"x"')[0] == 400
     assert call('POST', '/api/login', {'username': 'admin', 'password': 'x' * 5000})[0] == 401
     assert call('POST', '/api/login', {'username': 'admin', 'password': 'testpass-123'})[0] == 200

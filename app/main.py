@@ -48,7 +48,10 @@ async def lifespan(app):
     for r in db.q("SELECT path,issues FROM episodes WHERE issues LIKE '%gain insuffisant%'"):
         keep = [i for i in json.loads(r['issues']) if 'gain insuffisant' not in i.get('msg', '')]
         db.run('UPDATE episodes SET issues=?,bad=? WHERE path=?',
-               (json.dumps(keep), 1 if any(i.get('src') in ('scan', 'encode') for i in keep) else 0, r['path']))
+               (json.dumps(keep), 1 if library.is_bad(keep) else 0, r['path']))
+    fixed = library.repair_skip_flags()
+    if fixed:
+        journal.info('system', '%d fichier(s) deja compact(s) marque(s) a tort comme defectueux : corrige(s)' % fixed)
     jobs.start_background()
     library.start_background()
     yield

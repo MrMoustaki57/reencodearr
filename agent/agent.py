@@ -28,7 +28,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.5.3'
+VERSION = '1.5.4'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -115,6 +115,9 @@ def host_info():
 
 # ------------------------------------------------------------------ encodage d'un episode
 UNKNOWN_CODECS = ('unknown', 'none', '', None)
+# sous-titres que le format MKV ne sait pas contenir tels quels : convertis vers un format equivalent
+# (le mov_text des MP4 fait sinon echouer tout l'encodage : « Subtitle codec 94213 is not supported »)
+MKV_SUB_CONVERT = {'mov_text': 'srt'}
 DEFAULT_MAPS = ['-map', '0:v', '-map', '0:a', '-map', '0:s?', '-map', '0:t?']
 
 
@@ -135,7 +138,8 @@ def stream_maps(src, info=None):
         (« Subtitle codec none (0) is not supported ») ;
       - les pieces jointes (polices des sous-titres ASS...) qui ont un codec ou un type MIME pour les ecrire.
     Si ffprobe est indisponible, on garde l'ancien choix (tout copier).
-    info (dict) recoit 'fps', la cadence de la video encodee, qui sert a la progression (voir run_ffmpeg)."""
+    info (dict) recoit 'fps', la cadence de la video encodee, qui sert a la progression (voir run_ffmpeg), et
+    'codecs', les options de conversion des sous-titres que le MKV n'accepte pas tels quels (MKV_SUB_CONVERT)."""
     try:
         p = subprocess.run([ffprobe_path(), '-v', 'error'] + LOCAL_ONLY + [
                            '-show_entries', 'stream=index,codec_type,codec_name,avg_frame_rate,r_frame_rate:stream_disposition=attached_pic'
@@ -171,9 +175,17 @@ def stream_maps(src, info=None):
     # ordre : videos, puis audios / sous-titres / pieces jointes dans l'ordre de la source
     order = {'audio': 0, 'subtitle': 1, 'attachment': 2}
     other.sort(key=lambda s: (order[s['codec_type']], s['index']))
-    maps = []
+    maps, codecs, nsub = [], [], 0
     for s in video + other:
         maps += ['-map', '0:%d' % s['index']]
+        if s['codec_type'] == 'subtitle':
+            conv = MKV_SUB_CONVERT.get(s.get('codec_name'))
+            if conv:
+                codecs += ['-c:s:%d' % nsub, conv]
+            nsub += 1
+    if info is not None and codecs:
+        info['codecs'] = codecs
+        log('sous-titres convertis pour le MKV : %s' % ' '.join(codecs))
     return maps
 
 
@@ -210,7 +222,8 @@ def build_cmd(job, gpu, src, out, hwdecode):
     maps = stream_maps(src, info)
     job['fps'] = info.get('fps') or 0
     cmd += LOCAL_ONLY + ['-i', src] + maps + ['-map_chapters', '0',
-            '-map_metadata', '0', '-c', 'copy'] + enc + ['-max_muxing_queue_size', '2048', '-f', 'matroska', out]
+            '-map_metadata', '0', '-c', 'copy'] + info.get('codecs', []) + enc + [
+            '-max_muxing_queue_size', '2048', '-f', 'matroska', out]
     return cmd
 
 

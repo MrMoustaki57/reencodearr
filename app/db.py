@@ -20,8 +20,9 @@ DEFAULTS = {
     # AV1 -> HEVC (compatibilite) : le resultat peut etre plus gros, jusqu'a max_growth_pct % de plus que l'original
     'av1': {'reencode': False, 'max_growth_pct': 50},
     'scan': {'level': 'quick', 'concurrency': 2},
-    'sonarr': {'url': '', 'api_key': '', 'unmonitor_done': True},
-    'radarr': {'url': '', 'api_key': '', 'unmonitor_done': True},
+    # fin du suivi automatique : desactivee par defaut (choix explicite de l'utilisateur), voir sonarr.on_series_progress
+    'sonarr': {'url': '', 'api_key': '', 'unmonitor_done': False},
+    'radarr': {'url': '', 'api_key': '', 'unmonitor_done': False},
     'posters': {'tmdb_key': '', 'omdb_key': '', 'language': 'fr-FR'},
     'public_url': '',
     'max_attempts': 2,

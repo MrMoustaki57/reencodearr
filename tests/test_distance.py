@@ -74,9 +74,23 @@ def beat(token):
 
 assert beat(far['token'])['hub_url'] == 'https://reencodearr.example.org'
 assert beat(near['token'])['hub_url'] == 'http://192.168.1.78:8095'
+# machine non persistante inscrite avec une cle LOCALE, puis passee « Host a distance » : le script relu a chaque
+# demarrage doit donner l'adresse du relais (PC-JORDAN relisait en boucle un script vers l'adresse locale)
+np = client.post('/api/hosts/enroll', json={'os': 'windows', 'reusable': True}, headers=XH).json()
+npcode = np['command'].split('/enroll/')[1].split('/')[0]
+assert "'http://192.168.1.78:8095'" in client.get('/enroll/%s/windows' % npcode).text
+nph = client.post('/api/agent/register', json={'code': npcode, 'name': 'cousin', 'info': {}}).json()
+assert "'http://192.168.1.78:8095'" in client.get('/enroll/%s/windows' % npcode).text, 'pas encore a distance'
+r = client.patch('/api/hosts/%d' % nph['host_id'], json={'policy': {'remote': True}}, headers=XH)
+assert r.status_code == 200, r.text
+s2 = client.get('/enroll/%s/windows' % npcode).text
+assert "'https://reencodearr.example.org'" in s2 and '192.168.1.78' not in s2, 'host passe a distance : script du relais'
+assert beat(client.post('/api/agent/register', json={'code': npcode, 'name': 'cousin', 'info': {}}).json()['token'])[
+    'hub_url'] == 'https://reencodearr.example.org'
 assert client.put('/api/settings', json={'remote_url': ''}, headers=XH).status_code == 200
 assert beat(far['token'])['hub_url'] == '', 'sans adresse a distance : le host a distance ne bascule pas'
-ok('host a distance : commande, script et adresse annoncee au heartbeat ; le local garde l adresse locale')
+ok('host a distance : commande, script et adresse annoncee au heartbeat ; le local garde l adresse locale ; '
+   'cle reutilisable d un host passe a distance : script du relais')
 
 # ------------------------------------------------------------------ limites par host
 p = agents.check_policy({'max_source_gb': 8, 'max_height': 1080, 'remote': True})

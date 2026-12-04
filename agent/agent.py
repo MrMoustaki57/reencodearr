@@ -1388,8 +1388,8 @@ $T = [Reencodearr.Theme]
 
 $Labels = @{ travail = 'Au travail'; attente = 'En attente'; pause = 'En pause'; libre = 'Disponible';
              arret = 'Désactivé'; 'mise a jour' = 'Mise à jour'; absent = 'Agent arrêté' }
-$Results = @{ envoye = 'Encodé'; echec = 'Échec'; rendu = 'Rendu'; ignore = 'Ignoré' }
-$ResultColors = @{ envoye = $T::Green; echec = $T::Red2; rendu = $T::Amber; ignore = $T::Muted }
+$Results = @{ envoye = 'Encodé'; echec = 'Échec'; rendu = 'Rendu'; ignore = 'Ignoré'; annule = 'Annulé' }
+$ResultColors = @{ envoye = $T::Green; echec = $T::Red2; rendu = $T::Amber; ignore = $T::Muted; annule = $T::Muted }
 $Phases = @{ download = 'Téléchargement'; encode = 'Encodage'; check = 'Contrôle'; upload = 'Envoi au hub' }
 
 function Read-Json($name) {
@@ -1660,7 +1660,9 @@ def process(job, gpu):
         requeue = bool(yielded)
         if requeue:
             reason = yielded['why']
-        outcome.update(result='rendu' if requeue else 'ignore' if skip else 'echec', reason=reason)
+        # « annule » : le hub a repris le fichier (annulation, redemarrage du hub) ; ce n'est pas un echec du PC
+        result = 'rendu' if requeue else 'ignore' if skip else 'annule' if reason == 'annule' else 'echec'
+        outcome.update(result=result, reason=reason)
         log('job %d : %s : %s' % (job['id'], 'rendu au hub' if requeue else 'ignore' if skip else 'echec', reason))
         try:
             body = {'reason': reason, 'final': final and not requeue, 'requeue': requeue}

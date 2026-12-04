@@ -74,6 +74,13 @@ agent.process({'id': 9, 'path': 'S/x.mkv', 'size': 1, 'token': 'k'}, '1')
 assert agent.read_history()[0]['result'] == 'echec' and 'injoignable' in agent.read_history()[0]['reason']
 assert status()['jobs'] == []
 ok('traitement en echec : note dans l historique, plus rien en cours')
+agent.download = lambda job, dest, report: None
+agent.run_ffmpeg = lambda job, cmd, report: (255, '', True)      # le hub a annule le fichier
+agent.build_cmd = lambda *a, **k: ['ffmpeg']
+agent.process({'id': 10, 'path': 'S/y.mkv', 'size': 1, 'token': 'k'}, '1')
+assert agent.read_history()[0]['result'] == 'annule', agent.read_history()[0]
+assert "annule = 'Annulé'" in agent.TRAY_PS1
+ok('fichier annule par le hub : note « Annulé » et non « Échec »')
 
 # Windows : icone installee ; Linux : rien
 runs = []

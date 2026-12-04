@@ -114,6 +114,8 @@ assert "S-1-5-32-545" in ps and '-RunLevel Limited' in ps and 'tray.ps1' in ps, 
 assert len(runs) == 2, 'tache re-enregistree a chaque demarrage (Force), sans erreur'
 assert 'Terminate' in runs[0][-1] and "'*\\tray.ps1*'" in runs[0][-1], 'nouveau script : l ancienne icone est arretee'
 assert 'Terminate' not in runs[1][-1], 'script inchange : l icone ouverte n est pas touchee'
+# le PowerShell qui fait ce menage a lui aussi « tray.ps1 » dans sa ligne de commande : il ne doit pas se tuer
+assert ps.count('$_.ProcessId -ne $PID -and $_.CommandLine') == 2, ps
 # l'icone s'ouvre tout de suite dans les sessions deja ouvertes (la tache de groupe n'attend que la connexion),
 # sauf pour un utilisateur chez qui elle tourne deja
 assert "Name='explorer.exe'" in ps and '-LogonType Interactive' in ps and "if ($tr -contains $u) { continue }" in ps, ps
@@ -130,6 +132,12 @@ for need in ('status.json', 'history.json', 'NotifyIcon', 'Reencodearr.Bar', 'Da
              'Local\\ReencodearrIconeAfficher', "SetCurrentProcessExplicitAppUserModelID('Reencodearr.Agent')",
              'reencodearr.ico', "$args -contains '-Afficher'"):
     assert need in script, need
+# PowerShell : « f 'a' 1, 2, 3, 4 $c » passe 1, 2, 3, 4 comme UN tableau ; New-Label le recoit donc en un seul
+# parametre (avant 1.14.4, quatre parametres separes : tout etait decale et les textes de la fenetre invisibles)
+assert 'function New-Label($text, $box, $color, $size, $bold)' in script
+import re as _re
+for call in _re.findall(r"= New-Label (?:'[^']*'|\"[^\"]*\") ([^\n]+)", script):
+    assert _re.match(r"[\w$()+ ]+, [\w$()+ ]+, \d+, \d+ \$\w+::\w+ [\d.]+ \$(true|false)$", call.strip()), call
 assert script.count('{') == script.count('}') and script.count('(') == script.count(')'), 'accolades/parentheses'
 ok('Windows : tray.ps1 (avec BOM), dossier control ouvert aux utilisateurs, tache planifiee, raccourci ; Linux : rien')
 

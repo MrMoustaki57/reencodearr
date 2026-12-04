@@ -47,7 +47,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.14.3'
+VERSION = '1.14.4'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -1449,7 +1449,9 @@ def ensure_tray():
     # icone deja ouverte avec l'ancien script (elle garde le verrou et la nouvelle s'effacerait) : on l'arrete,
     # la tache relancee juste apres ouvre la nouvelle version dans chaque session
     stop_old = ("Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | "
-                "Where-Object { $_.CommandLine -like '*\\tray.ps1*' } | "
+                # sans exclure $PID, ce PowerShell (dont la ligne de commande contient aussi « tray.ps1 ») se tuait
+                # lui-meme ici, en silence (code 0) : ni raccourci, ni tache, ni icone relancee (agent 1.14.1 a 1.14.3)
+                "Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*\\tray.ps1*' } | "
                 "ForEach-Object { Invoke-CimMethod -InputObject $_ -MethodName Terminate | Out-Null }; ") if not same else ''
     ico = os.path.join(CFG['dir'], 'reencodearr.ico')
     try:
@@ -1481,7 +1483,7 @@ def ensure_tray():
           "| Sort-Object -Unique); "
           # ... sauf la ou l'icone tourne deja (sinon chaque redemarrage de l'agent ouvrirait sa fenetre)
           "$tr = @(Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | "
-          "Where-Object { $_.CommandLine -like '*\\tray.ps1*' } | ForEach-Object { "
+          "Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*\\tray.ps1*' } | ForEach-Object { "
           "$o = Invoke-CimMethod -InputObject $_ -MethodName GetOwner; $o.Domain + '\\' + $o.User }); "
           "foreach ($u in $us) { if ($tr -contains $u) { continue }; $n = '%s - ' + $u.Replace('\\', '_'); "
           "Register-ScheduledTask -TaskName $n -Action $a -Settings $s -Force "
@@ -1733,9 +1735,13 @@ function New-Button($text, $primary) {
   $b.Cursor = [System.Windows.Forms.Cursors]::Hand
   return $b
 }
-function New-Label($text, $x, $y, $w, $h, $color, $size, $bold) {
+# $box : x, y, largeur, hauteur. Appel : New-Label 'texte' 22, 132, 556, 20 $couleur 9 $false (les quatre nombres
+# separes par des virgules forment UN argument ; avec quatre parametres separes, tout etait decale et le texte invisible)
+function New-Label($text, $box, $color, $size, $bold) {
   $l = New-Object System.Windows.Forms.Label
-  $l.Text = $text; $l.Location = New-Object System.Drawing.Point $x, $y; $l.Size = New-Object System.Drawing.Size $w, $h
+  $l.Text = $text
+  $l.Location = New-Object System.Drawing.Point ([int]$box[0]), ([int]$box[1])
+  $l.Size = New-Object System.Drawing.Size ([int]$box[2]), ([int]$box[3])
   $l.ForeColor = $color; $l.BackColor = $T::Bg; $l.AutoEllipsis = $true
   $l.Font = New-Object System.Drawing.Font 'Segoe UI', $size, $(if ($bold) { [System.Drawing.FontStyle]::Bold } else { [System.Drawing.FontStyle]::Regular })
   return $l

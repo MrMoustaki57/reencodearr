@@ -46,7 +46,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.14.0'
+VERSION = '1.14.1'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -1160,13 +1160,18 @@ def ensure_tray():
     if not same:
         with open(path, 'w', encoding='utf-8-sig') as f:      # BOM : PowerShell 5.1 lit alors les accents
             f.write(TRAY_PS1)
+    # icone deja ouverte avec l'ancien script (elle garde le verrou et la nouvelle s'effacerait) : on l'arrete,
+    # la tache relancee juste apres ouvre la nouvelle version dans chaque session
+    stop_old = ("Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | "
+                "Where-Object { $_.CommandLine -like '*\\tray.ps1*' } | "
+                "ForEach-Object { Invoke-CimMethod -InputObject $_ -MethodName Terminate | Out-Null }; ") if not same else ''
     control = os.path.join(CFG['dir'], 'control')
     os.makedirs(control, exist_ok=True)
     try:    # les utilisateurs du PC (S-1-5-32-545) peuvent y deposer leurs demandes, et seulement la
         subprocess.run(['icacls', control, '/grant', '*S-1-5-32-545:(OI)(CI)M'], capture_output=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as e:
         log('icone : droits du dossier control : %s' % e)
-    ps = ("$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass "
+    ps = stop_old + ("$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass "
           "-WindowStyle Hidden -File \"%s\"'; "
           "$t = New-ScheduledTaskTrigger -AtLogOn; "
           "$p = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited; "
@@ -1192,7 +1197,8 @@ def ensure_tray():
 
 TRAY_PS1 = r'''# Icone Reencodearr (zone de notification). Lit status.json et history.json ecrits par l'agent ; les demandes
 # (pause, reglages) sont deposees dans control\ et l'agent les applique. Lancee a l'ouverture de session par la
-# tache planifiee « Reencodearr icone » ; elle-meme n'envoie rien sur le reseau.
+# tache planifiee « Reencodearr icone » ; elle-meme n'envoie rien sur le reseau. Quand ce script change (mise a
+# jour de l'agent), l'agent arrete l'icone deja ouverte puis relance la tache : la nouvelle version s'affiche aussitot.
 $ErrorActionPreference = 'SilentlyContinue'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $Dir = Split-Path -Parent $MyInvocation.MyCommand.Path

@@ -105,6 +105,9 @@ ps = runs[0][-1]
 assert runs[0][0] == 'powershell.exe' and "-TaskName 'Reencodearr icone'" in ps and '-AtLogOn' in ps, ps
 assert "S-1-5-32-545" in ps and '-RunLevel Limited' in ps and 'tray.ps1' in ps, ps
 assert len(runs) == 2, 'tache re-enregistree a chaque demarrage (Force), sans erreur'
+assert 'Terminate' in runs[0][-1] and "'*\\tray.ps1*'" in runs[0][-1], 'nouveau script : l ancienne icone est arretee'
+assert 'Terminate' not in runs[1][-1], 'script inchange : l icone ouverte n est pas touchee'
+assert runs[0][-1].index('Terminate') < runs[0][-1].index('Start-ScheduledTask')
 assert 'Start Menu\\Programs\\Reencodearr.lnk' in ps and '-Afficher' in ps, ps
 script = agent.TRAY_PS1
 for need in ('status.json', 'history.json', 'NotifyIcon', 'Reencodearr.Bar', 'DarkRenderer', 'Send-Request',

@@ -116,10 +116,14 @@ assert 'Terminate' in runs[0][-1] and "'*\\tray.ps1*'" in runs[0][-1], 'nouveau 
 assert 'Terminate' not in runs[1][-1], 'script inchange : l icone ouverte n est pas touchee'
 assert runs[0][-1].index('Terminate') < runs[0][-1].index('Start-ScheduledTask')
 assert 'Start Menu\\Programs\\Reencodearr.lnk' in ps and '-Afficher' in ps, ps
+with open(os.path.join(TMP, 'reencodearr.ico'), 'rb') as f:
+    assert f.read() == agent.LOGO_ICO and agent.LOGO_ICO[:4] == b'\x00\x00\x01\x00', 'logo .ico depose'
+assert "IconLocation = '%s,0'" % os.path.join(TMP, 'reencodearr.ico') in ps, 'raccourci avec le logo'
 script = agent.TRAY_PS1
 for need in ('status.json', 'history.json', 'NotifyIcon', 'Reencodearr.Bar', 'DarkRenderer', 'Send-Request',
              'control', 'DestroyIcon', 'Mettre en pause', 'Reprendre', 'Réglages', 'idle_minutes', 'Local\\ReencodearrIcone', 'GetHicon',
-             'Local\\ReencodearrIconeAfficher', "$args -contains '-Afficher'"):
+             'Local\\ReencodearrIconeAfficher', "SetCurrentProcessExplicitAppUserModelID('Reencodearr.Agent')",
+             'reencodearr.ico', "$args -contains '-Afficher'"):
     assert need in script, need
 assert script.count('{') == script.count('}') and script.count('(') == script.count(')'), 'accolades/parentheses'
 ok('Windows : tray.ps1 (avec BOM), dossier control ouvert aux utilisateurs, tache planifiee, raccourci ; Linux : rien')

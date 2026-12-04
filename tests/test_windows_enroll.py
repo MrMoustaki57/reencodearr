@@ -82,7 +82,7 @@ def main():
         assert r['command'].startswith('powershell ') and not r['reusable'] and r['expires_in'] == 3600, r
         code = re.search(r'/enroll/([^/]+)/windows', r['command']).group(1)
         s = script(code)
-        assert "$Reusable = $false" in s and "$Hub = '%s'" % URL in s and '__' not in s.replace('__DIR__', ''), s[:300]
+        assert "$Reusable = $false" in s and "$Hub = '%s'" % URL in s and '__' not in s.replace('__DIR__', '').replace(code, ''), s[:300]
         assert all(ord(c) < 128 for c in s), 'script en ASCII (PowerShell 5.1)'
         assert register(code, os.path.join(TMP, 'once'), name='SRV-WIN'), 'premier enregistrement'
         assert status(lambda: script(code)) == 404, 'code ordinaire consomme'

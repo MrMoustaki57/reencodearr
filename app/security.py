@@ -1,4 +1,5 @@
 """Authentification : mots de passe scrypt, sessions par cookie, jetons d'agents."""
+import json
 import hashlib
 import hmac
 import os
@@ -172,9 +173,20 @@ def code_valid(code):
 
 
 def code_remote(code):
-    """Le code installe-t-il un host a distance ?"""
-    row = db.one('SELECT remote FROM enroll_codes WHERE code_hash=?', (sha(code),))
-    return bool(row and row['remote'])
+    """Le code installe-t-il un host a distance ? Une cle reutilisable deja liee a un host suit le reglage
+    « Host a distance » de ce host : la machine non persistante relit le script a chaque demarrage, et il doit lui
+    donner l'adresse par laquelle elle joint le hub aujourd'hui, pas celle choisie a l'inscription (PC-JORDAN :
+    passe a distance apres coup, il relisait en boucle un script pointant sur l'adresse locale, injoignable)."""
+    row = db.one('SELECT remote, host_id FROM enroll_codes WHERE code_hash=?', (sha(code),))
+    if not row:
+        return False
+    host = row['host_id'] and db.one('SELECT policy FROM hosts WHERE id=?', (row['host_id'],))
+    if host:
+        try:
+            return bool(json.loads(host['policy'] or '{}').get('remote'))
+        except (ValueError, TypeError, AttributeError):
+            return bool(row['remote'])
+    return bool(row['remote'])
 
 
 def consume_code(code):

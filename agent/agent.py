@@ -46,7 +46,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.12.0'
+VERSION = '1.13.0'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -989,6 +989,268 @@ def upload(job, path, report):
                     _retry_wait(tries, 'reprise de l envoi du job %d' % job['id'], e)
 
 
+# ------------------------------------------------------------------ etat local (icone de la barre des taches)
+# L'agent ecrit dans son dossier status.json (ce qu'il fait maintenant) et history.json (ses derniers fichiers) ;
+# l'icone (tray.ps1, lancee dans la session de l'utilisateur) les lit. Rien n'est envoye nulle part.
+LOCAL = {'jobs': {}, 'lock': threading.Lock()}
+HISTORY_MAX = 200
+
+
+def _write_json(name, data):
+    path = os.path.join(CFG.get('dir') or '.', name)
+    tmp = path + '.tmp'
+    try:
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def status_job(gpu, new=None, **changes):
+    with LOCAL['lock']:
+        if new is not None:
+            LOCAL['jobs'][str(gpu)] = {'file': os.path.basename(new.get('path') or ''), 'series': new.get('series', ''),
+                                       'size': new.get('size') or 0, 'phase': 'download', 'pct': 0, 'speed': '',
+                                       'started': time.time()}
+        elif str(gpu) in LOCAL['jobs']:
+            LOCAL['jobs'][str(gpu)].update(changes)
+
+
+def read_history():
+    try:
+        with open(os.path.join(CFG.get('dir') or '.', 'history.json'), encoding='utf-8') as f:
+            h = json.load(f)
+        return h if isinstance(h, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def status_done(gpu, job, outcome):
+    with LOCAL['lock']:
+        cur = LOCAL['jobs'].pop(str(gpu), None) or {}
+        h = read_history()
+        h.insert(0, {'file': os.path.basename(job.get('path') or ''), 'gpu': str(gpu), 'start': cur.get('started'),
+                     'end': time.time(), 'src_size': job.get('size') or 0, 'out_size': outcome.get('out_size') or 0,
+                     'result': outcome.get('result'), 'reason': str(outcome.get('reason') or '')[:200]})
+        _write_json('history.json', h[:HISTORY_MAX])
+    write_status()
+
+
+def local_state():
+    if STATE.get('updating'):
+        return 'mise a jour', "mise à jour de l'agent"
+    if LOCAL['jobs']:
+        return 'travail', ''
+    if not STATE.get('enabled'):
+        return 'arret', 'host désactivé dans le hub'
+    if STATE.get('paused'):
+        return 'pause', 'file en pause sur le hub'
+    if STATE.get('waiting'):
+        return 'attente', STATE['waiting']
+    return 'libre', 'rien à encoder pour le moment'
+
+
+def write_status():
+    state, why = local_state()
+    with LOCAL['lock']:
+        jobs = [dict(v, gpu=k) for k, v in sorted(LOCAL['jobs'].items())]
+    _write_json('status.json', {'version': VERSION, 'hub': CFG.get('hub', ''), 'state': state, 'why': why,
+                                'jobs': jobs, 'updated': time.time()})
+
+
+def status_loop():
+    while not STOP.is_set():
+        write_status()
+        STOP.wait(3)
+
+
+TRAY_TASK = 'Reencodearr icone'
+
+
+def ensure_tray():
+    """Windows : installe l'icone (tray.ps1) et une tache planifiee qui la lance a l'ouverture de chaque session.
+    L'agent tourne en compte SYSTEM, sans bureau : l'icone vit dans la session de l'utilisateur et lit status.json."""
+    if os.name != 'nt' or CFG.get('tray') is False:
+        return
+    path = os.path.join(CFG['dir'], 'tray.ps1')
+    try:
+        with open(path, encoding='utf-8-sig') as f:
+            same = f.read() == TRAY_PS1
+    except OSError:
+        same = False
+    if not same:
+        with open(path, 'w', encoding='utf-8-sig') as f:      # BOM : PowerShell 5.1 lit alors les accents
+            f.write(TRAY_PS1)
+    ps = ("$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass "
+          "-WindowStyle Hidden -File \"%s\"'; "
+          "$t = New-ScheduledTaskTrigger -AtLogOn; "
+          "$p = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited; "
+          "$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries "
+          "-DontStopIfGoingOnBatteries -MultipleInstances Parallel; "
+          "Register-ScheduledTask -TaskName '%s' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null; "
+          "Start-ScheduledTask -TaskName '%s'; "
+          # raccourci « Reencodearr » dans le menu Demarrer (tous les utilisateurs) : ouvre la fenetre de l'icone
+          "$l = (New-Object -ComObject WScript.Shell).CreateShortcut("
+          "(Join-Path $env:ProgramData 'Microsoft\\Windows\\Start Menu\\Programs\\Reencodearr.lnk')); "
+          "$l.TargetPath = (Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'); "
+          "$l.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"%s\" -Afficher'; "
+          "$l.Description = 'Etat et historique de l agent Reencodearr'; $l.Save()"
+          ) % (path.replace("'", "''"), TRAY_TASK, TRAY_TASK, path.replace("'", "''"))
+    try:
+        p = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', ps], capture_output=True,
+                           text=True, encoding='utf-8', errors='replace', timeout=120)
+        if p.returncode != 0:
+            log('icone : tache planifiee non creee : %s' % (p.stderr.strip()[-200:] or p.returncode))
+    except (OSError, subprocess.SubprocessError) as e:
+        log('icone : %s' % e)
+
+
+TRAY_PS1 = r'''# Icone Reencodearr (zone de notification). Lit status.json et history.json ecrits par l'agent.
+# Lancee a l'ouverture de session par la tache planifiee « Reencodearr icone » ; rien n'est envoye sur le reseau.
+$ErrorActionPreference = 'SilentlyContinue'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$Dir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$created = $false
+$mutex = New-Object System.Threading.Mutex($true, 'Local\ReencodearrIcone', [ref]$created)
+$show = New-Object System.Threading.EventWaitHandle($false, 'AutoReset', 'Local\ReencodearrIconeAfficher')
+if (-not $created) { [void]$show.Set(); exit }      # deja lancee (raccourci du menu Demarrer) : on affiche sa fenetre
+$ShowAtStart = $args -contains '-Afficher'
+[System.Windows.Forms.Application]::EnableVisualStyles()
+
+$Colors = @{ travail = '#2e9e5b'; attente = '#e0a020'; pause = '#e0a020'; libre = '#7a8290'; arret = '#b04040';
+             'mise a jour' = '#3a7bd5'; absent = '#b04040' }
+$Labels = @{ travail = 'Au travail'; attente = 'En attente'; pause = 'En pause'; libre = 'Disponible';
+             arret = 'Désactivé'; 'mise a jour' = 'Mise à jour'; absent = 'Agent arrêté' }
+$Results = @{ envoye = 'Encodé'; echec = 'Échec'; rendu = 'Rendu (PC utilisé)'; ignore = 'Ignoré' }
+
+function Read-Json($name) {
+  $p = Join-Path $Dir $name
+  if (-not (Test-Path $p)) { return $null }
+  try { return (Get-Content -Raw -Encoding UTF8 $p | ConvertFrom-Json) } catch { return $null }
+}
+function Size($b) { if ($b -ge 1e9) { '{0:N1} Go' -f ($b / 1e9) } else { '{0:N0} Mo' -f ($b / 1e6) } }
+$IconCache = @{}
+function Icon($state, $pct) {
+  # une icone par etat et par tranche de 5 % : GetHicon cree un handle systeme qu'on ne recree pas toutes les 2 s
+  $pct = [Math]::Round($pct / 5) * 5
+  $key = "$state-$pct"
+  if ($IconCache.ContainsKey($key)) { return $IconCache[$key] }
+  $bmp = New-Object System.Drawing.Bitmap 16, 16
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.SmoothingMode = 'AntiAlias'
+  $col = [System.Drawing.ColorTranslator]::FromHtml($Colors[$state])
+  if ($state -eq 'travail' -and $pct -gt 0) {
+    $g.FillEllipse((New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(70, $col))), 1, 1, 14, 14)
+    $g.FillPie((New-Object System.Drawing.SolidBrush $col), 1, 1, 14, 14, -90, [float](3.6 * $pct))
+  } else {
+    $g.FillEllipse((New-Object System.Drawing.SolidBrush $col), 1, 1, 14, 14)
+  }
+  $g.DrawEllipse((New-Object System.Drawing.Pen ([System.Drawing.Color]::White), 1), 1, 1, 14, 14)
+  $g.Dispose()
+  $IconCache[$key] = [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
+  return $IconCache[$key]
+}
+
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'Reencodearr'
+$form.Size = New-Object System.Drawing.Size 560, 460
+$form.StartPosition = 'CenterScreen'
+$form.ShowInTaskbar = $true
+$form.Font = New-Object System.Drawing.Font 'Segoe UI', 9
+$state = New-Object System.Windows.Forms.Label
+$state.Location = '12,10'; $state.Size = '520,40'; $state.Font = New-Object System.Drawing.Font 'Segoe UI', 10, ([System.Drawing.FontStyle]::Bold)
+$form.Controls.Add($state)
+$bars = @()
+for ($i = 0; $i -lt 3; $i++) {
+  $l = New-Object System.Windows.Forms.Label; $l.Location = "12,$(55 + $i * 48)"; $l.Size = '520,18'
+  $b = New-Object System.Windows.Forms.ProgressBar; $b.Location = "12,$(74 + $i * 48)"; $b.Size = '520,18'; $b.Maximum = 1000
+  $form.Controls.Add($l); $form.Controls.Add($b); $bars += ,@($l, $b)
+}
+$hl = New-Object System.Windows.Forms.Label; $hl.Text = 'Ce que ce PC a fait'; $hl.Location = '12,200'; $hl.Size = '520,18'
+$form.Controls.Add($hl)
+$list = New-Object System.Windows.Forms.ListView
+$list.View = 'Details'; $list.FullRowSelect = $true; $list.Location = '12,220'; $list.Size = '520,190'; $list.Anchor = 'Top,Bottom,Left,Right'
+[void]$list.Columns.Add('Fin', 95); [void]$list.Columns.Add('Fichier', 230); [void]$list.Columns.Add('Résultat', 120); [void]$list.Columns.Add('Gain', 65)
+$form.Controls.Add($list)
+$form.Add_FormClosing({ if ($_.CloseReason -eq 'UserClosing') { $_.Cancel = $true; $form.Hide() } })
+
+$tray = New-Object System.Windows.Forms.NotifyIcon
+$menu = New-Object System.Windows.Forms.ContextMenuStrip
+$head = $menu.Items.Add('Reencodearr'); $head.Enabled = $false
+[void]$menu.Items.Add('-')
+$menu.Items.Add('Afficher').Add_Click({ $form.Show(); $form.Activate() }) | Out-Null
+$hubItem = $menu.Items.Add('Ouvrir le hub')
+$hubItem.Add_Click({ if ($script:hub) { Start-Process $script:hub } }) | Out-Null
+$menu.Items.Add('Ouvrir le journal').Add_Click({ Start-Process notepad.exe (Join-Path $Dir 'agent.log') }) | Out-Null
+[void]$menu.Items.Add('-')
+$menu.Items.Add("Masquer l'icône").Add_Click({ $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() }) | Out-Null
+$tray.ContextMenuStrip = $menu
+$tray.Add_DoubleClick({ $form.Show(); $form.Activate() })
+$tray.Visible = $true
+$script:hub = ''
+$script:histStamp = ''
+
+function Refresh {
+  $st = Read-Json 'status.json'
+  $s = 'absent'; $why = "l'agent ne donne plus de nouvelles"; $jobs = @()
+  if ($st -and ((Get-Date) - [DateTime]'1970-01-01Z').TotalSeconds - $st.updated -lt 60) {
+    $s = $st.state; $why = $st.why; $jobs = @($st.jobs); $script:hub = $st.hub
+  }
+  $pct = 0
+  if ($jobs.Count) { $pct = ($jobs | Measure-Object -Property pct -Average).Average }
+  $tray.Icon = Icon $s $pct
+  $tip = 'Reencodearr : ' + $Labels[$s]
+  if ($jobs.Count) { $tip += (' {0:N0} %' -f $pct) + ' - ' + $jobs[0].file }
+  elseif ($why) { $tip += ' - ' + $why }
+  $tray.Text = $tip.Substring(0, [Math]::Min(63, $tip.Length))
+  $head.Text = $Labels[$s]
+  $state.Text = $Labels[$s] + $(if ($why -and -not $jobs.Count) { ' : ' + $why } else { '' })
+  $phases = @{ download = 'téléchargement'; encode = 'encodage'; check = 'contrôle'; upload = 'envoi au hub' }
+  for ($i = 0; $i -lt 3; $i++) {
+    $l, $b = $bars[$i]
+    if ($i -lt $jobs.Count) {
+      $j = $jobs[$i]
+      $l.Text = '{0} ({1}, {2:N1} %{3}) GPU {4}' -f $j.file, $phases[$j.phase], $j.pct, $(if ($j.speed) { ', ' + $j.speed } else { '' }), $j.gpu
+      $b.Value = [Math]::Max(0, [Math]::Min(1000, [int]($j.pct * 10))); $l.Visible = $true; $b.Visible = $true
+    } else { $l.Visible = $false; $b.Visible = $false }
+  }
+  $hp = Join-Path $Dir 'history.json'
+  $stamp = if (Test-Path $hp) { (Get-Item $hp).LastWriteTimeUtc.Ticks } else { '' }
+  if ($stamp -ne $script:histStamp) {
+    $script:histStamp = $stamp
+    $h = Read-Json 'history.json'
+    $list.BeginUpdate(); $list.Items.Clear()
+    $done = 0; $saved = 0
+    foreach ($e in @($h)) {
+      if (-not $e) { continue }
+      $end = ([DateTime]'1970-01-01Z').AddSeconds($e.end).ToLocalTime().ToString('dd/MM HH:mm')
+      $gain = ''
+      if ($e.result -eq 'envoye' -and $e.src_size) {
+        $gain = '{0:N0} %' -f (100 * (1 - $e.out_size / $e.src_size)); $done++; $saved += $e.src_size - $e.out_size
+      }
+      $it = New-Object System.Windows.Forms.ListViewItem $end
+      [void]$it.SubItems.Add($e.file); [void]$it.SubItems.Add($Results[$e.result]); [void]$it.SubItems.Add($gain)
+      $it.ToolTipText = $e.reason
+      [void]$list.Items.Add($it)
+    }
+    $list.ShowItemToolTips = $true
+    $list.EndUpdate()
+    $hl.Text = 'Ce que ce PC a fait : {0} fichier(s) encodé(s), {1} gagnés (vérifiés ensuite par le hub)' -f $done, (Size $saved)
+  }
+}
+
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 2000
+$timer.Add_Tick({ if ($show.WaitOne(0)) { $form.Show(); $form.Activate() }; Refresh })
+$timer.Start()
+Refresh
+if ($ShowAtStart) { $form.Show() }
+[System.Windows.Forms.Application]::Run()
+$tray.Visible = $false
+'''
+
+
 def process(job, gpu):
     # un dossier par reservation : si le hub redonne le job a un autre GPU de la machine, les deux workers
     # ne partagent jamais le meme fichier source
@@ -998,6 +1260,7 @@ def process(job, gpu):
     out = os.path.join(work, 'out.mkv')
 
     def report(pct, phase, speed):
+        status_job(gpu, phase=phase, pct=round(pct, 1), speed=speed)
         if phase != 'upload' and must_yield():
             yielded['why'] = STATE.get('waiting')
             return True         # arrete ffmpeg (ou le telechargement) : le fichier est rendu au hub
@@ -1009,11 +1272,14 @@ def process(job, gpu):
             return False
 
     yielded = {}
+    outcome = {'result': 'echec', 'reason': 'arret de l agent'}
+    status_job(gpu, new=job)
 
     def fail(reason, final=False, skip=False):
         requeue = bool(yielded)
         if requeue:
             reason = yielded['why']
+        outcome.update(result='rendu' if requeue else 'ignore' if skip else 'echec', reason=reason)
         log('job %d : %s : %s' % (job['id'], 'rendu au hub' if requeue else 'ignore' if skip else 'echec', reason))
         try:
             body = {'reason': reason, 'final': final and not requeue, 'requeue': requeue}
@@ -1053,6 +1319,7 @@ def process(job, gpu):
         if bad:
             return fail('erreur au decodage du resultat : %s' % bad, final=True)
         upload(job, out, report)
+        outcome.update(result='envoye', reason='', out_size=os.path.getsize(out))
         log('job %d : envoye (%.2f -> %.2f Go)' % (job['id'], os.path.getsize(src) / 1e9, os.path.getsize(out) / 1e9))
     except Unsupported as e:
         fail(str(e), skip=True)
@@ -1060,6 +1327,7 @@ def process(job, gpu):
         fail(str(e)[:250])
     finally:
         shutil.rmtree(work, ignore_errors=True)
+        status_done(gpu, job, outcome)
 
 
 # ------------------------------------------------------------------ mise a jour
@@ -1231,6 +1499,8 @@ def cmd_run(a):
     log('agent %s demarre (hub %s)' % (VERSION, CFG['hub']))
     threading.Thread(target=heartbeat_loop, daemon=True).start()
     threading.Thread(target=conditions_loop, daemon=True).start()
+    threading.Thread(target=status_loop, daemon=True).start()
+    threading.Thread(target=ensure_tray, daemon=True).start()
     started = set()
     while not STOP.is_set():
         for g in gpu_info():

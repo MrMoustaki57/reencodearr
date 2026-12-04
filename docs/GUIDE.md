@@ -163,6 +163,21 @@ fichier au hub : il repart en file **sans tentative perdue**. Décochez « Rendr
 l'encodage finir. La température n'interrompt jamais un encodage. La carte du host affiche « En attente : … » et
 signale une condition que la machine ne sait pas détecter (elle est alors ignorée).
 
+## Icône de l'agent sous Windows
+
+L'agent 1.13.0 ou plus récent installe une petite icône dans la zone de notification (près de l'horloge), pour chaque
+utilisateur qui ouvre une session, et un raccourci **Reencodearr** dans le menu Démarrer qui ouvre sa fenêtre :
+- la couleur de l'icône donne l'état (vert : au travail, avec un camembert de progression ; orange : en attente ou en
+  pause, la raison s'affiche au survol ; gris : rien à faire ; rouge : désactivé ou agent arrêté) ;
+- la fenêtre montre chaque fichier en cours (téléchargement, encodage, contrôle, envoi) avec sa barre de progression,
+  puis l'historique de ce PC : 200 derniers fichiers, résultat (encodé, échec, rendu parce que le PC était utilisé,
+  ignoré) et gain ;
+- menu clic droit : ouvrir le hub, ouvrir le journal de l'agent, masquer l'icône jusqu'à la prochaine session.
+
+L'agent écrit `status.json` et `history.json` dans son dossier (`C:\ProgramData\Reencodearr-agent`) ; l'icône
+(`tray.ps1`, PowerShell) se contente de les lire, rien n'est envoyé sur le réseau. Elle apparaît à la mise à jour de
+l'agent, ou au plus tard à la prochaine ouverture de session.
+
 ## Lecture directe des médias
 
 Par défaut, l'agent télécharge chaque source depuis le hub, qui la lit sur le NAS : le fichier traverse le réseau

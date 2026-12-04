@@ -114,6 +114,11 @@ assert "S-1-5-32-545" in ps and '-RunLevel Limited' in ps and 'tray.ps1' in ps, 
 assert len(runs) == 2, 'tache re-enregistree a chaque demarrage (Force), sans erreur'
 assert 'Terminate' in runs[0][-1] and "'*\\tray.ps1*'" in runs[0][-1], 'nouveau script : l ancienne icone est arretee'
 assert 'Terminate' not in runs[1][-1], 'script inchange : l icone ouverte n est pas touchee'
+# l'icone s'ouvre tout de suite dans les sessions deja ouvertes (la tache de groupe n'attend que la connexion),
+# sauf pour un utilisateur chez qui elle tourne deja
+assert "Name='explorer.exe'" in ps and '-LogonType Interactive' in ps and "if ($tr -contains $u) { continue }" in ps, ps
+assert ps.index('Terminate') < ps.index('$tr = ') < ps.index("Start-ScheduledTask -TaskName $n")
+assert "Start-ScheduledTask -TaskName 'Reencodearr icone'" not in ps
 assert runs[0][-1].index('Terminate') < runs[0][-1].index('Start-ScheduledTask')
 assert 'Start Menu\\Programs\\Reencodearr.lnk' in ps and '-Afficher' in ps, ps
 with open(os.path.join(TMP, 'reencodearr.ico'), 'rb') as f:

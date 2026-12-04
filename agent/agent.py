@@ -47,7 +47,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.14.2'
+VERSION = '1.14.3'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -1473,7 +1473,20 @@ def ensure_tray():
           "$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries "
           "-DontStopIfGoingOnBatteries -MultipleInstances Parallel; "
           "Register-ScheduledTask -TaskName '%s' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null; "
-          "Start-ScheduledTask -TaskName '%s'; "
+          # la tache de groupe ne demarre qu'a l'ouverture de session (Start-ScheduledTask depuis SYSTEM ne l'ouvre
+          # dans aucune session) : pour chaque session deja ouverte (proprietaire d'explorer.exe), une tache sans
+          # declencheur au nom de l'utilisateur, lancee tout de suite, ouvre l'icone sans attendre la reconnexion
+          "$us = @(Get-CimInstance Win32_Process -Filter \"Name='explorer.exe'\" | ForEach-Object { "
+          "$o = Invoke-CimMethod -InputObject $_ -MethodName GetOwner; if ($o.User) { $o.Domain + '\\' + $o.User } } "
+          "| Sort-Object -Unique); "
+          # ... sauf la ou l'icone tourne deja (sinon chaque redemarrage de l'agent ouvrirait sa fenetre)
+          "$tr = @(Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | "
+          "Where-Object { $_.CommandLine -like '*\\tray.ps1*' } | ForEach-Object { "
+          "$o = Invoke-CimMethod -InputObject $_ -MethodName GetOwner; $o.Domain + '\\' + $o.User }); "
+          "foreach ($u in $us) { if ($tr -contains $u) { continue }; $n = '%s - ' + $u.Replace('\\', '_'); "
+          "Register-ScheduledTask -TaskName $n -Action $a -Settings $s -Force "
+          "-Principal (New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Limited) | Out-Null; "
+          "Start-ScheduledTask -TaskName $n }; "
           # raccourci « Reencodearr » dans le menu Demarrer (tous les utilisateurs) : ouvre la fenetre de l'icone
           "$l = (New-Object -ComObject WScript.Shell).CreateShortcut("
           "(Join-Path $env:ProgramData 'Microsoft\\Windows\\Start Menu\\Programs\\Reencodearr.lnk')); "

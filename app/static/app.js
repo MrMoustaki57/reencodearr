@@ -666,19 +666,21 @@ $('#addHost').onclick = async () => {
   const kind = await dialog(`<h3>Ajouter un host</h3>
     <p>Sur quelle machine installer l'agent ? Il faut un GPU NVIDIA, Intel (Quick Sync) ou AMD avec son pilote.</p>
     <p class="hint">« Windows non persistant » : VM ou serveur remis à zéro à chaque démarrage. La commande sert à chaque démarrage et retrouve le même host dans cet onglet.</p>
-    <label class="sort"><input type="checkbox" id="h_remote"> Machine à distance (ami, famille) : elle passera par l'adresse « hosts à distance » des Paramètres</label>`,
+    <label class="sort"><input type="checkbox" id="h_remote" ${S.hostRemote ? 'checked' : ''}> Machine à distance (ami, famille) : elle passera par l'adresse « hosts à distance » des Paramètres</label>`,
     [{ label: 'Linux', value: 'linux', cls: 'primary' }, { label: 'Windows', value: 'windows' },
      { label: 'Windows non persistant', value: 'windows-np' }, { label: 'Annuler', value: null }]);
+  const remote = $('#h_remote').checked;
+  S.hostRemote = remote;       // garde le choix pour la fenetre suivante (apres une erreur, la case reste cochee)
   if (!kind) return;
   try {
-    const r = await api('POST', '/api/hosts/enroll', { os: kind === 'linux' ? 'linux' : 'windows', reusable: kind === 'windows-np', remote: $('#h_remote').checked });
+    const r = await api('POST', '/api/hosts/enroll', { os: kind === 'linux' ? 'linux' : 'windows', reusable: kind === 'windows-np', remote });
     const where = r.os === 'windows'
       ? 'Sur la machine Windows, dans un PowerShell ouvert <b>en administrateur</b>, exécutez cette commande. Elle installe Python (version embarquée), ffmpeg et l\'agent dans <code>C:\\ProgramData\\Reencodearr-agent</code>, puis une tâche planifiée qui le lance au démarrage (compte SYSTEM).'
       : 'Sur la machine Linux, exécutez cette commande. Elle installe l\'agent et un service systemd.';
     const once = r.reusable
       ? `<p>Cette commande est <b>réutilisable</b> : la tâche planifiée la relit sur le hub à chaque démarrage (réinstallation, nouvel enregistrement, même host). Si l'image de la VM ne garde pas la tâche, mettez la commande dans son script de démarrage. Première utilisation sous ${Math.round(r.expires_in / 86400)} jours ; ensuite, seul « Retirer ce host » la révoque. Une commande = une machine : n'en partagez pas une entre plusieurs VM.</p>`
       : `<p>Elle ne marche qu'une seule fois pendant ${Math.round(r.expires_in / 60)} minutes.</p>`;
-    await dialog(`<h3>Ajouter un host ${r.os === 'windows' ? 'Windows' : 'Linux'}</h3>
+    await dialog(`<h3>Ajouter un host ${r.os === 'windows' ? 'Windows' : 'Linux'}${r.remote ? ' à distance' : ' du réseau local'}</h3>
       <p>${where}</p>${once}
       <code class="cmd">${esc(r.command)}</code>
       <p class="hint">L'agent se connecte à ${esc(r.url)} (il n'ouvre aucun port). ${r.remote ? 'Host à distance : pensez à lui fixer une taille maximale de fichier dans « Réglages du host » une fois installé.' : 'Si cette adresse n\'est pas joignable depuis la machine, renseignez « URL publique du hub » dans Paramètres puis regénérez la commande.'}</p>`,

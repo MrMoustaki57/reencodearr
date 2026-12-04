@@ -47,7 +47,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.14.4'
+VERSION = '1.14.5'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -82,6 +82,9 @@ VAAPI = 'vaapi'      # GPU AMD ou Intel sous Linux (VAAPI), quand Quick Sync n'e
 AMF = 'amf'          # GPU AMD sous Windows (AMF)
 RENDER = os.environ.get('VAAPI_DEVICE') or '/dev/dri/renderD128'
 _HAS_NVIDIA = {'v': None}
+_NV_SEEN = {'v': False}            # une carte NVIDIA a deja ete vue depuis le demarrage de l'agent
+_NV_LOST = {'t': 0, 'msg': '', 'restart': 0}   # diagnostic de la carte disparue (garde 2 min), derniere relance
+NV_RESTART_EVERY = 3600            # au plus une relance du pilote par heure
 
 
 def gpu_info():
@@ -94,6 +97,15 @@ def gpu_info():
             gpus.append({'id': i, 'name': name, 'mem_total': int(tot), 'mem_used': int(used)})
     except Exception:
         pass
+    if gpus and _HAS_NVIDIA['v'] is False:
+        # la carte revient (pilote relance, PC redemarre...) : on refait tout de suite le test NVENC
+        _TESTS.pop('hevc_nvenc', None)
+        _NV_LOST.update(msg='', t=0)
+        log('carte NVIDIA de nouveau visible : %s' % ', '.join(g['name'] for g in gpus))
+    elif not gpus and _HAS_NVIDIA['v']:
+        log('carte NVIDIA plus visible (nvidia-smi ne renvoie plus rien)')
+    if gpus:
+        _NV_SEEN['v'] = True
     _HAS_NVIDIA['v'] = bool(gpus)
     if qsv_status()[0]:
         gpus.append({'id': QSV, 'name': 'Intel Quick Sync', 'mem_total': 0, 'mem_used': 0})
@@ -121,7 +133,8 @@ def encoder_status(encoder, pre=(), vf=()):
     """(ok, message) : encode vraiment une image avec cet encodeur materiel. Resultat garde 10 minutes.
     pre : options avant l'entree (peripherique VAAPI) ; vf : filtre (envoi de l'image vers le GPU)."""
     st = _TESTS.get(encoder)
-    if st and time.time() - st['t'] < 600:
+    # un test reussi vaut 10 minutes ; un echec est refait chaque minute, pour reprendre vite quand ca remarche
+    if st and time.time() - st['t'] < (600 if st['ok'] else 60):
         return st['ok'], st['err']
     ok, err = False, ''
     if ffmpeg_has(encoder):
@@ -167,7 +180,77 @@ def driver_hint(err):
 
 
 def nvenc_status():
-    return encoder_status('hevc_nvenc')
+    ok, err = encoder_status('hevc_nvenc')
+    if not ok and not _HAS_NVIDIA['v']:
+        err = nvidia_lost() or err
+    return ok, err
+
+
+def nvidia_pnp():
+    """Windows : cartes NVIDIA du Gestionnaire de peripheriques, [{'id', 'name', 'status', 'code'}].
+    code : code d'erreur du peripherique (43 : Windows a arrete le peripherique, pilote plante), 0 si tout va bien."""
+    if os.name != 'nt':
+        return []
+    try:
+        out = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+                              "Get-CimInstance Win32_PnPEntity -Filter \"PNPClass='Display'\" | "
+                              "Where-Object { $_.Name -like '*NVIDIA*' } | ForEach-Object { "
+                              "$_.PNPDeviceID + '|' + $_.Name + '|' + $_.Status + '|' + $_.ConfigManagerErrorCode }"],
+                             capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60).stdout
+    except Exception:
+        return []
+    cards = []
+    for line in out.strip().splitlines():
+        parts = line.strip().split('|')
+        if len(parts) == 4 and parts[0]:
+            try:
+                code = int(parts[3] or 0)
+            except ValueError:
+                code = 0
+            cards.append({'id': parts[0], 'name': parts[1], 'status': parts[2], 'code': code})
+    return cards
+
+
+def nvidia_restart(card):
+    """Relance la carte NVIDIA plantee (comme Windows apres un blocage du pilote). L'agent tourne en SYSTEM."""
+    _NV_LOST['restart'] = time.time()
+    log('carte NVIDIA %s en erreur (code %s) : relance du pilote' % (card['name'], card['code']))
+    try:
+        p = subprocess.run(['pnputil', '/restart-device', card['id']], capture_output=True, text=True,
+                           encoding='utf-8', errors='replace', timeout=120)
+        log('relance du pilote NVIDIA : %s' % ((p.stdout + p.stderr).strip().splitlines() or ['terminee'])[-1][:200])
+        return p.returncode == 0
+    except Exception as e:
+        log('relance du pilote NVIDIA impossible : %s' % e)
+        return False
+
+
+def nvidia_lost():
+    """nvidia-smi ne voit plus de carte : explication pour l'onglet Hosts, et sous Windows relance d'un pilote plante
+    (au plus une fois par heure, jamais pendant un encodage NVIDIA). '' si aucune carte NVIDIA n'est attendue."""
+    now = time.time()
+    if _NV_LOST['t'] and now - _NV_LOST['t'] < 120:
+        return _NV_LOST['msg']
+    cards = nvidia_pnp()
+    msg = ''
+    broken = [c for c in cards if c['code'] or c['status'].lower() not in ('ok', '')]
+    if broken:
+        c = broken[0]
+        msg = ('carte %s en erreur dans le Gestionnaire de peripheriques (code %s) : pilote NVIDIA plante'
+               % (c['name'], c['code']))
+        with BUSY_LOCK:
+            nvidia_busy = any(g not in ('cpu', QSV, VAAPI, AMF) for g in BUSY)
+        if not nvidia_busy and now - _NV_LOST['restart'] >= NV_RESTART_EVERY:
+            msg += ', relance du pilote %s' % ('faite' if nvidia_restart(c) else 'echouee')
+        else:
+            msg += ', nouvel essai de relance a %s' % time.strftime('%H:%M', time.localtime(_NV_LOST['restart'] + NV_RESTART_EVERY))
+        msg += ' ; si ca persiste, redemarrer le PC'
+    elif cards:
+        msg = 'carte %s presente mais nvidia-smi ne repond pas : redemarrer le PC' % cards[0]['name']
+    elif _NV_SEEN['v']:
+        msg = 'carte NVIDIA plus visible (pilote desinstalle ou carte deconnectee) : redemarrer le PC'
+    _NV_LOST.update(t=now, msg=msg[:200])
+    return _NV_LOST['msg']
 
 
 _NVENC_CAPS = {}

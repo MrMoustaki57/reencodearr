@@ -189,6 +189,14 @@ elle dépose un petit fichier dans le sous-dossier `control`, le seul où les ut
 le lit dans les 2 secondes, l'efface et l'applique. L'icône elle-même n'envoie rien sur le réseau. Elle apparaît à la
 mise à jour de l'agent, ou au plus tard à la prochaine ouverture de session.
 
+### Carte NVIDIA qui disparaît
+
+Si le pilote NVIDIA plante, `nvidia-smi` ne voit plus la carte et l'agent ne propose plus que le processeur. L'onglet
+Hosts en donne la raison (carte en erreur dans le Gestionnaire de périphériques, carte absente...). Sous Windows,
+l'agent relance lui-même un pilote planté (comme `pnputil /restart-device`), au plus une fois par heure et jamais
+pendant un encodage NVIDIA. Dès que la carte répond de nouveau, NVENC est retesté et le travail reprend tout seul.
+Si rien n'y fait, redémarrez le PC.
+
 ## Lecture directe des médias
 
 Par défaut, l'agent télécharge chaque source depuis le hub, qui la lit sur le NAS : le fichier traverse le réseau

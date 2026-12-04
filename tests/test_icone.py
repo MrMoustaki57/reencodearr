@@ -1,4 +1,4 @@
-"""Icone de l'agent (agent 1.13.0) : etat local et historique lus par l'icone de la zone de notification.
+"""Icone de l'agent (agent 1.13.0, habillage 1.14.0) : etat local et historique lus par l'icone de la zone de notification.
   - status.json : etat (travail, attente, pause, libre, desactive), fichiers en cours avec phase et progression ;
   - history.json : derniers fichiers traites par ce PC (encode, echec, rendu, ignore), 200 au plus ;
   - Windows : tray.ps1 ecrit avec BOM et tache planifiee a l'ouverture de session ; rien sous Linux.
@@ -97,17 +97,22 @@ finally:
 with open(os.path.join(TMP, 'tray.ps1'), 'rb') as f:
     raw = f.read()
 assert raw.startswith(b'\xef\xbb\xbf') and raw[3:].decode('utf-8') == agent.TRAY_PS1, 'BOM pour PowerShell 5.1'
+icacls = [r for r in runs if r[0] == 'icacls']
+assert icacls and icacls[0][1] == os.path.join(TMP, 'control') and icacls[0][-1] == '*S-1-5-32-545:(OI)(CI)M', runs
+assert os.path.isdir(os.path.join(TMP, 'control'))
+runs = [r for r in runs if r[0] == 'powershell.exe']
 ps = runs[0][-1]
 assert runs[0][0] == 'powershell.exe' and "-TaskName 'Reencodearr icone'" in ps and '-AtLogOn' in ps, ps
 assert "S-1-5-32-545" in ps and '-RunLevel Limited' in ps and 'tray.ps1' in ps, ps
 assert len(runs) == 2, 'tache re-enregistree a chaque demarrage (Force), sans erreur'
 assert 'Start Menu\\Programs\\Reencodearr.lnk' in ps and '-Afficher' in ps, ps
 script = agent.TRAY_PS1
-for need in ('status.json', 'history.json', 'NotifyIcon', 'ProgressBar', 'Local\\ReencodearrIcone', 'GetHicon',
+for need in ('status.json', 'history.json', 'NotifyIcon', 'Reencodearr.Bar', 'DarkRenderer', 'Send-Request',
+             'control', 'DestroyIcon', 'Mettre en pause', 'Reprendre', 'Réglages', 'idle_minutes', 'Local\\ReencodearrIcone', 'GetHicon',
              'Local\\ReencodearrIconeAfficher', "$args -contains '-Afficher'"):
     assert need in script, need
 assert script.count('{') == script.count('}') and script.count('(') == script.count(')'), 'accolades/parentheses'
-ok('Windows : tray.ps1 (avec BOM), tache planifiee a l ouverture de session, raccourci du menu Demarrer ; Linux : rien')
+ok('Windows : tray.ps1 (avec BOM), dossier control ouvert aux utilisateurs, tache planifiee, raccourci ; Linux : rien')
 
 shutil.rmtree(TMP, ignore_errors=True)
 print('tests icone de l agent : OK')

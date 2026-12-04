@@ -46,7 +46,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.13.0'
+VERSION = '1.14.0'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -246,7 +246,7 @@ def host_info():
     info = {'gpus': gpus, 'platform': '%s %s' % (platform.system(), platform.release()),
             'version': VERSION, 'ffmpeg': CFG['ffmpeg'], 'self_update': True, 'qsv': qsv_status()[0],
             'vaapi': any(g['id'] == VAAPI for g in gpus), 'amf': amf_status()[0],
-            'waiting': STATE.get('waiting') or '', 'conditions': STATE.get('conditions') or {}, 'direct': DIRECT}
+            'waiting': waiting_reason() or '', 'conditions': STATE.get('conditions') or {}, 'direct': DIRECT}
     if _HAS_NVIDIA['v'] or not (info['qsv'] or info['vaapi'] or info['amf']):
         # pas de NVIDIA mais Quick Sync qui marche : rien a signaler cote NVENC
         ok, err = nvenc_status()
@@ -473,8 +473,19 @@ def conditions_loop():
         STOP.wait(15)
 
 
+LOCAL_PAUSE = 'en pause sur ce PC'
+
+
+def waiting_reason():
+    """Pourquoi ce PC ne prend pas de fichier : pause demandee depuis l'icone, ou condition de travail."""
+    return LOCAL_PAUSE if STATE.get('local_pause') else STATE.get('waiting')
+
+
 def must_yield():
-    """Un encodage en cours doit-il etre rendu au hub ? (pas pour la temperature : l'encodage chauffe forcement)"""
+    """Un encodage en cours doit-il etre rendu au hub ? (pas pour la temperature : l'encodage chauffe forcement)
+    Une pause demandee sur le PC rend toujours le fichier : la personne veut sa machine tout de suite."""
+    if STATE.get('local_pause'):
+        return True
     return bool(STATE.get('waiting')) and not STATE.get('only_hot') and (STATE.get('policy') or {}).get('interrupt', True)
 
 
@@ -1042,6 +1053,8 @@ def local_state():
         return 'mise a jour', "mise à jour de l'agent"
     if LOCAL['jobs']:
         return 'travail', ''
+    if STATE.get('local_pause'):
+        return 'pause', LOCAL_PAUSE
     if not STATE.get('enabled'):
         return 'arret', 'host désactivé dans le hub'
     if STATE.get('paused'):
@@ -1055,14 +1068,79 @@ def write_status():
     state, why = local_state()
     with LOCAL['lock']:
         jobs = [dict(v, gpu=k) for k, v in sorted(LOCAL['jobs'].items())]
+    pol = STATE.get('policy') or {}
     _write_json('status.json', {'version': VERSION, 'hub': CFG.get('hub', ''), 'state': state, 'why': why,
-                                'jobs': jobs, 'updated': time.time()})
+                                'jobs': jobs, 'updated': time.time(), 'local_pause': bool(STATE.get('local_pause')),
+                                'policy': {'idle_only': bool(pol.get('idle_only')),
+                                           'idle_minutes': pol.get('idle_minutes') or 10,
+                                           'low_priority': bool(pol.get('low_priority'))},
+                                'notice': LOCAL.get('notice', '')})
+
+
+# Demandes de l'icone : la personne assise devant le PC peut mettre en pause ou changer ses conditions de travail.
+# L'icone tourne avec les droits de l'utilisateur : elle depose un petit fichier JSON dans control\ (seul dossier
+# ou les utilisateurs du PC peuvent ecrire), l'agent le lit puis l'efface.
+POLICY_FROM_PC = ('idle_only', 'idle_minutes', 'low_priority')
+
+
+def apply_request(req):
+    if not isinstance(req, dict):
+        return
+    if isinstance(req.get('pause'), bool):
+        STATE['local_pause'] = req['pause']
+        try:
+            save_config(local_pause=req['pause'])
+        except (OSError, ValueError):
+            pass
+        LOCAL['notice'] = 'En pause : le fichier en cours est rendu au hub.' if req['pause'] else 'Reprise du travail.'
+        log('pause demandee sur ce PC' if req['pause'] else 'reprise demandee sur ce PC')
+    pol = req.get('policy')
+    if isinstance(pol, dict):
+        changes = {k: pol[k] for k in POLICY_FROM_PC if k in pol}
+        try:
+            r = call('POST', '/api/agent/policy', changes)
+            STATE['policy'] = r.get('policy') or STATE.get('policy')
+            update_conditions()
+            LOCAL['notice'] = 'Réglages enregistrés sur le hub.'
+            log('conditions changees depuis ce PC : %s' % json.dumps(changes))
+        except urllib.error.HTTPError as e:
+            try:
+                why = json.loads(e.read() or b'{}').get('detail') or e.reason
+            except ValueError:
+                why = e.reason
+            LOCAL['notice'] = 'Réglages refusés par le hub : %s' % why
+        except Exception as e:
+            LOCAL['notice'] = 'Hub injoignable, réglages non enregistrés : %s' % str(e)[:120]
+
+
+def read_requests():
+    folder = os.path.join(CFG.get('dir') or '.', 'control')
+    try:
+        names = sorted(n for n in os.listdir(folder) if n.endswith('.json'))
+    except OSError:
+        return
+    for n in names[:20]:
+        path = os.path.join(folder, n)
+        try:
+            if os.path.getsize(path) <= 4096:
+                with open(path, encoding='utf-8-sig') as f:
+                    req = json.load(f)
+            else:
+                req = None
+        except (OSError, ValueError):
+            req = None
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        apply_request(req)
 
 
 def status_loop():
     while not STOP.is_set():
+        read_requests()
         write_status()
-        STOP.wait(3)
+        STOP.wait(2)
 
 
 TRAY_TASK = 'Reencodearr icone'
@@ -1082,6 +1160,12 @@ def ensure_tray():
     if not same:
         with open(path, 'w', encoding='utf-8-sig') as f:      # BOM : PowerShell 5.1 lit alors les accents
             f.write(TRAY_PS1)
+    control = os.path.join(CFG['dir'], 'control')
+    os.makedirs(control, exist_ok=True)
+    try:    # les utilisateurs du PC (S-1-5-32-545) peuvent y deposer leurs demandes, et seulement la
+        subprocess.run(['icacls', control, '/grant', '*S-1-5-32-545:(OI)(CI)M'], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        log('icone : droits du dossier control : %s' % e)
     ps = ("$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass "
           "-WindowStyle Hidden -File \"%s\"'; "
           "$t = New-ScheduledTaskTrigger -AtLogOn; "
@@ -1106,8 +1190,9 @@ def ensure_tray():
         log('icone : %s' % e)
 
 
-TRAY_PS1 = r'''# Icone Reencodearr (zone de notification). Lit status.json et history.json ecrits par l'agent.
-# Lancee a l'ouverture de session par la tache planifiee « Reencodearr icone » ; rien n'est envoye sur le reseau.
+TRAY_PS1 = r'''# Icone Reencodearr (zone de notification). Lit status.json et history.json ecrits par l'agent ; les demandes
+# (pause, reglages) sont deposees dans control\ et l'agent les applique. Lancee a l'ouverture de session par la
+# tache planifiee « Reencodearr icone » ; elle-meme n'envoie rien sur le reseau.
 $ErrorActionPreference = 'SilentlyContinue'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $Dir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -1116,13 +1201,190 @@ $mutex = New-Object System.Threading.Mutex($true, 'Local\ReencodearrIcone', [ref
 $show = New-Object System.Threading.EventWaitHandle($false, 'AutoReset', 'Local\ReencodearrIconeAfficher')
 if (-not $created) { [void]$show.Set(); exit }      # deja lancee (raccourci du menu Demarrer) : on affiche sa fenetre
 $ShowAtStart = $args -contains '-Afficher'
+
+$cs = @'
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+namespace Reencodearr {
+  public static class Theme {
+    public static Color Bg = Color.FromArgb(15, 17, 21);
+    public static Color Panel = Color.FromArgb(24, 27, 34);
+    public static Color Panel2 = Color.FromArgb(32, 36, 45);
+    public static Color Line = Color.FromArgb(43, 48, 59);
+    public static Color Txt = Color.FromArgb(232, 234, 238);
+    public static Color Muted = Color.FromArgb(140, 147, 161);
+    public static Color Red = Color.FromArgb(229, 9, 20);
+    public static Color Red2 = Color.FromArgb(255, 84, 96);
+    public static Color Green = Color.FromArgb(47, 191, 113);
+    public static Color Amber = Color.FromArgb(240, 166, 58);
+    public static Color Blue = Color.FromArgb(76, 141, 255);
+
+    public static Color ForState(string s) {
+      switch (s) {
+        case "travail": return Green;
+        case "attente": case "pause": return Amber;
+        case "mise a jour": return Blue;
+        case "libre": return Muted;
+        default: return Red;
+      }
+    }
+    public static GraphicsPath Round(RectangleF r, float rad) {
+      GraphicsPath p = new GraphicsPath();
+      float d = Math.Min(rad * 2, Math.Min(r.Width, r.Height));
+      if (d < 1) { p.AddRectangle(r); return p; }
+      p.AddArc(r.X, r.Y, d, d, 180, 90);
+      p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+      p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+      p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+      p.CloseFigure();
+      return p;
+    }
+    public static void Logo(Graphics g, RectangleF r, float letter) {
+      g.SmoothingMode = SmoothingMode.AntiAlias;
+      g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+      using (LinearGradientBrush b = new LinearGradientBrush(r, Red2, Color.FromArgb(140, 0, 12), 45f)) g.FillEllipse(b, r);
+      using (Font f = new Font("Segoe UI", Math.Max(5f, r.Height * letter), FontStyle.Bold, GraphicsUnit.Pixel))
+      using (StringFormat sf = new StringFormat()) {
+        sf.Alignment = StringAlignment.Center; sf.LineAlignment = StringAlignment.Center;
+        g.DrawString("R", f, Brushes.White, new RectangleF(r.X, r.Y + r.Height * 0.03f, r.Width, r.Height), sf);
+      }
+    }
+  }
+
+  public class Header : Control {
+    public string Sub = "";
+    public Header() { DoubleBuffered = true; Height = 84; Dock = DockStyle.Top; }
+    protected override void OnPaint(PaintEventArgs e) {
+      Graphics g = e.Graphics;
+      using (LinearGradientBrush b = new LinearGradientBrush(ClientRectangle, Color.FromArgb(74, 10, 20), Theme.Bg, 0f))
+        g.FillRectangle(b, ClientRectangle);
+      Theme.Logo(g, new RectangleF(22, 18, 48, 48), 0.55f);
+      g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+      using (Font t = new Font("Segoe UI", 15f, FontStyle.Bold)) using (Brush w = new SolidBrush(Theme.Txt))
+        g.DrawString("Reencodearr", t, w, 84, 17);
+      using (Font s = new Font("Segoe UI", 9f)) using (Brush m = new SolidBrush(Theme.Muted))
+        g.DrawString(Sub, s, m, 86, 47);
+    }
+  }
+
+  public class Bar : Control {
+    double v;
+    public Color Fill = Theme.Red;
+    public Bar() { DoubleBuffered = true; Height = 8; BackColor = Theme.Bg; }
+    public double Value { get { return v; } set { v = Math.Max(0, Math.Min(100, value)); Invalidate(); } }
+    protected override void OnPaint(PaintEventArgs e) {
+      Graphics g = e.Graphics;
+      g.SmoothingMode = SmoothingMode.AntiAlias;
+      g.Clear(BackColor);
+      RectangleF r = new RectangleF(0, 0, Width - 1, Height - 1);
+      using (GraphicsPath p = Theme.Round(r, r.Height / 2)) using (Brush b = new SolidBrush(Theme.Panel2)) g.FillPath(b, p);
+      float w = (float)((Width - 1) * v / 100.0);
+      if (w < Height) { if (v <= 0) return; w = Height; }
+      RectangleF f = new RectangleF(0, 0, w, Height - 1);
+      using (GraphicsPath p = Theme.Round(f, f.Height / 2))
+      using (LinearGradientBrush b = new LinearGradientBrush(new RectangleF(0, 0, Math.Max(2, w), Height), Fill, ControlPaint.Light(Fill, 0.5f), 0f))
+        g.FillPath(b, p);
+    }
+  }
+
+  public class Pill : Control {
+    public Color Dot = Theme.Muted;
+    public Pill() { DoubleBuffered = true; Height = 28; BackColor = Theme.Bg; Font = new Font("Segoe UI", 9.5f, FontStyle.Bold); }
+    public void Set(string text, Color dot) {
+      Text = text; Dot = dot;
+      Width = TextRenderingWidth(text) + 40;
+      Invalidate();
+    }
+    int TextRenderingWidth(string t) { return TextRenderer.MeasureText(t, Font).Width; }
+    protected override void OnPaint(PaintEventArgs e) {
+      Graphics g = e.Graphics;
+      g.SmoothingMode = SmoothingMode.AntiAlias;
+      g.Clear(BackColor);
+      using (GraphicsPath p = Theme.Round(new RectangleF(0, 0, Width - 1, Height - 1), (Height - 1) / 2f))
+      using (Brush b = new SolidBrush(Theme.Panel2)) g.FillPath(b, p);
+      using (Brush d = new SolidBrush(Dot)) g.FillEllipse(d, 12, Height / 2 - 5, 10, 10);
+      TextRenderer.DrawText(g, Text, Font, new Point(28, (Height - Font.Height) / 2), Theme.Txt);
+    }
+  }
+
+  public class DarkColors : ProfessionalColorTable {
+    public override Color ToolStripDropDownBackground { get { return Theme.Panel; } }
+    public override Color ImageMarginGradientBegin { get { return Theme.Panel; } }
+    public override Color ImageMarginGradientMiddle { get { return Theme.Panel; } }
+    public override Color ImageMarginGradientEnd { get { return Theme.Panel; } }
+    public override Color MenuBorder { get { return Theme.Line; } }
+    public override Color MenuItemBorder { get { return Theme.Panel2; } }
+    public override Color MenuItemSelected { get { return Theme.Panel2; } }
+    public override Color MenuItemSelectedGradientBegin { get { return Theme.Panel2; } }
+    public override Color MenuItemSelectedGradientEnd { get { return Theme.Panel2; } }
+    public override Color MenuItemPressedGradientBegin { get { return Theme.Panel2; } }
+    public override Color MenuItemPressedGradientEnd { get { return Theme.Panel2; } }
+    public override Color SeparatorDark { get { return Theme.Line; } }
+    public override Color SeparatorLight { get { return Theme.Line; } }
+  }
+
+  public class DarkRenderer : ToolStripProfessionalRenderer {
+    public DarkRenderer() : base(new DarkColors()) { RoundedEdges = false; }
+    protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) {
+      e.TextColor = e.Item.Enabled ? Theme.Txt : Theme.Muted;
+      base.OnRenderItemText(e);
+    }
+  }
+
+  public static class Icons {
+    [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr handle);
+    static IntPtr current = IntPtr.Zero, previous = IntPtr.Zero;
+
+    // icone de la zone de notification : logo dans un anneau a la couleur de l'etat, rempli selon la progression
+    public static Icon Tray(string state, double pct) {
+      int s = Math.Max(16, SystemInformation.SmallIconSize.Width);
+      using (Bitmap bmp = new Bitmap(s, s)) {
+        using (Graphics g = Graphics.FromImage(bmp)) {
+          g.SmoothingMode = SmoothingMode.AntiAlias;
+          g.Clear(Color.Transparent);
+          float w = Math.Max(2f, s / 7f);
+          RectangleF r = new RectangleF(w / 2, w / 2, s - w - 0.5f, s - w - 0.5f);
+          Color c = Theme.ForState(state);
+          using (Pen back = new Pen(Color.FromArgb(80, c), w)) g.DrawEllipse(back, r);
+          float sweep = state == "travail" ? (float)(3.6 * Math.Max(4, pct)) : 360f;
+          using (Pen front = new Pen(c, w)) {
+            if (sweep >= 359.5f) g.DrawEllipse(front, r); else g.DrawArc(front, r, -90, sweep);
+          }
+          RectangleF inner = RectangleF.Inflate(r, -w * 0.85f, -w * 0.85f);
+          Theme.Logo(g, inner, 0.78f);
+        }
+        previous = current;
+        current = bmp.GetHicon();
+        return Icon.FromHandle(current);
+      }
+    }
+    // l'icone precedente n'est plus affichee : on libere son handle systeme
+    public static void Release() {
+      if (previous != IntPtr.Zero) { DestroyIcon(previous); previous = IntPtr.Zero; }
+    }
+    public static Icon App() {
+      using (Bitmap bmp = new Bitmap(32, 32)) {
+        using (Graphics g = Graphics.FromImage(bmp)) { g.Clear(Color.Transparent); Theme.Logo(g, new RectangleF(1, 1, 30, 30), 0.62f); }
+        return Icon.FromHandle(bmp.GetHicon());
+      }
+    }
+  }
+}
+'@
+Add-Type -TypeDefinition $cs -ReferencedAssemblies System.Windows.Forms, System.Drawing -ErrorAction Stop
+$T = [Reencodearr.Theme]
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
-$Colors = @{ travail = '#2e9e5b'; attente = '#e0a020'; pause = '#e0a020'; libre = '#7a8290'; arret = '#b04040';
-             'mise a jour' = '#3a7bd5'; absent = '#b04040' }
 $Labels = @{ travail = 'Au travail'; attente = 'En attente'; pause = 'En pause'; libre = 'Disponible';
              arret = 'Désactivé'; 'mise a jour' = 'Mise à jour'; absent = 'Agent arrêté' }
-$Results = @{ envoye = 'Encodé'; echec = 'Échec'; rendu = 'Rendu (PC utilisé)'; ignore = 'Ignoré' }
+$Results = @{ envoye = 'Encodé'; echec = 'Échec'; rendu = 'Rendu'; ignore = 'Ignoré' }
+$ResultColors = @{ envoye = $T::Green; echec = $T::Red2; rendu = $T::Amber; ignore = $T::Muted }
+$Phases = @{ download = 'Téléchargement'; encode = 'Encodage'; check = 'Contrôle'; upload = 'Envoi au hub' }
 
 function Read-Json($name) {
   $p = Join-Path $Dir $name
@@ -1130,121 +1392,234 @@ function Read-Json($name) {
   try { return (Get-Content -Raw -Encoding UTF8 $p | ConvertFrom-Json) } catch { return $null }
 }
 function Size($b) { if ($b -ge 1e9) { '{0:N1} Go' -f ($b / 1e9) } else { '{0:N0} Mo' -f ($b / 1e6) } }
-$IconCache = @{}
-function Icon($state, $pct) {
-  # une icone par etat et par tranche de 5 % : GetHicon cree un handle systeme qu'on ne recree pas toutes les 2 s
-  $pct = [Math]::Round($pct / 5) * 5
-  $key = "$state-$pct"
-  if ($IconCache.ContainsKey($key)) { return $IconCache[$key] }
-  $bmp = New-Object System.Drawing.Bitmap 16, 16
-  $g = [System.Drawing.Graphics]::FromImage($bmp)
-  $g.SmoothingMode = 'AntiAlias'
-  $col = [System.Drawing.ColorTranslator]::FromHtml($Colors[$state])
-  if ($state -eq 'travail' -and $pct -gt 0) {
-    $g.FillEllipse((New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(70, $col))), 1, 1, 14, 14)
-    $g.FillPie((New-Object System.Drawing.SolidBrush $col), 1, 1, 14, 14, -90, [float](3.6 * $pct))
-  } else {
-    $g.FillEllipse((New-Object System.Drawing.SolidBrush $col), 1, 1, 14, 14)
+function Send-Request($obj) {
+  # demande deposee dans control\ : l'agent (compte SYSTEM) la lit dans les 2 secondes, puis l'efface
+  try {
+    $p = Join-Path $Dir ('control\' + [DateTime]::UtcNow.Ticks + '.json')
+    [System.IO.File]::WriteAllText($p, ($obj | ConvertTo-Json -Compress -Depth 4))
+    return $true
+  } catch {
+    [void][System.Windows.Forms.MessageBox]::Show("Impossible de transmettre la demande à l'agent.`n$($_.Exception.Message)", 'Reencodearr')
+    return $false
   }
-  $g.DrawEllipse((New-Object System.Drawing.Pen ([System.Drawing.Color]::White), 1), 1, 1, 14, 14)
-  $g.Dispose()
-  $IconCache[$key] = [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
-  return $IconCache[$key]
+}
+function New-Button($text, $primary) {
+  $b = New-Object System.Windows.Forms.Button
+  $b.Text = $text; $b.FlatStyle = 'Flat'; $b.FlatAppearance.BorderSize = $(if ($primary) { 0 } else { 1 })
+  $b.FlatAppearance.BorderColor = $T::Line
+  $b.BackColor = $(if ($primary) { $T::Red } else { $T::Panel2 }); $b.ForeColor = [System.Drawing.Color]::White
+  $b.FlatAppearance.MouseOverBackColor = $(if ($primary) { $T::Red2 } else { $T::Line })
+  $b.Font = New-Object System.Drawing.Font 'Segoe UI', 9.5; $b.Size = New-Object System.Drawing.Size 150, 36
+  $b.Cursor = [System.Windows.Forms.Cursors]::Hand
+  return $b
+}
+function New-Label($text, $x, $y, $w, $h, $color, $size, $bold) {
+  $l = New-Object System.Windows.Forms.Label
+  $l.Text = $text; $l.Location = New-Object System.Drawing.Point $x, $y; $l.Size = New-Object System.Drawing.Size $w, $h
+  $l.ForeColor = $color; $l.BackColor = $T::Bg; $l.AutoEllipsis = $true
+  $l.Font = New-Object System.Drawing.Font 'Segoe UI', $size, $(if ($bold) { [System.Drawing.FontStyle]::Bold } else { [System.Drawing.FontStyle]::Regular })
+  return $l
 }
 
+# ------------------------------------------------------------------ fenetre principale
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'Reencodearr'
-$form.Size = New-Object System.Drawing.Size 560, 460
-$form.StartPosition = 'CenterScreen'
-$form.ShowInTaskbar = $true
+$form.ClientSize = New-Object System.Drawing.Size 600, 610
+$form.FormBorderStyle = 'FixedSingle'; $form.MaximizeBox = $false
+$form.StartPosition = 'CenterScreen'; $form.BackColor = $T::Bg; $form.ForeColor = $T::Txt
 $form.Font = New-Object System.Drawing.Font 'Segoe UI', 9
-$state = New-Object System.Windows.Forms.Label
-$state.Location = '12,10'; $state.Size = '520,40'; $state.Font = New-Object System.Drawing.Font 'Segoe UI', 10, ([System.Drawing.FontStyle]::Bold)
-$form.Controls.Add($state)
-$bars = @()
+$form.Icon = [Reencodearr.Icons]::App()
+$head = New-Object Reencodearr.Header
+$head.Sub = "Ce PC encode la bibliothèque quand tu ne t'en sers pas"
+$form.Controls.Add($head)
+$pill = New-Object Reencodearr.Pill
+$pill.Location = New-Object System.Drawing.Point 22, 100
+$form.Controls.Add($pill)
+$why = New-Label '' 22, 132, 556, 20 $T::Muted 9 $false
+$form.Controls.Add($why)
+$empty = New-Label 'Aucun fichier en cours.' 22, 168, 556, 20 $T::Muted 9.5 $false
+$form.Controls.Add($empty)
+$slots = @()
 for ($i = 0; $i -lt 3; $i++) {
-  $l = New-Object System.Windows.Forms.Label; $l.Location = "12,$(55 + $i * 48)"; $l.Size = '520,18'
-  $b = New-Object System.Windows.Forms.ProgressBar; $b.Location = "12,$(74 + $i * 48)"; $b.Size = '520,18'; $b.Maximum = 1000
-  $form.Controls.Add($l); $form.Controls.Add($b); $bars += ,@($l, $b)
+  $y = 162 + $i * 62
+  $n = New-Label '' 22, $y, 556, 20 $T::Txt 10 $true
+  $d = New-Label '' 22, ($y + 21), 556, 18 $T::Muted 9 $false
+  $b = New-Object Reencodearr.Bar
+  $b.Location = New-Object System.Drawing.Point 22, ($y + 42); $b.Size = New-Object System.Drawing.Size 556, 8
+  $form.Controls.AddRange(@($n, $d, $b)); $slots += ,@($n, $d, $b)
 }
-$hl = New-Object System.Windows.Forms.Label; $hl.Text = 'Ce que ce PC a fait'; $hl.Location = '12,200'; $hl.Size = '520,18'
-$form.Controls.Add($hl)
-$list = New-Object System.Windows.Forms.ListView
-$list.View = 'Details'; $list.FullRowSelect = $true; $list.Location = '12,220'; $list.Size = '520,190'; $list.Anchor = 'Top,Bottom,Left,Right'
-[void]$list.Columns.Add('Fin', 95); [void]$list.Columns.Add('Fichier', 230); [void]$list.Columns.Add('Résultat', 120); [void]$list.Columns.Add('Gain', 65)
-$form.Controls.Add($list)
+$histTitle = New-Label 'Ce que ce PC a fait' 22, 354, 556, 22 $T::Txt 10.5 $true
+$histSum = New-Label '' 22, 376, 556, 18 $T::Muted 9 $false
+$form.Controls.AddRange(@($histTitle, $histSum))
+
+$grid = New-Object System.Windows.Forms.DataGridView
+$grid.Location = New-Object System.Drawing.Point 22, 400; $grid.Size = New-Object System.Drawing.Size 556, 150
+$grid.BackgroundColor = $T::Bg; $grid.BorderStyle = 'None'; $grid.GridColor = $T::Line
+$grid.RowHeadersVisible = $false; $grid.AllowUserToAddRows = $false; $grid.AllowUserToResizeRows = $false
+$grid.AllowUserToResizeColumns = $false; $grid.ReadOnly = $true; $grid.SelectionMode = 'FullRowSelect'
+$grid.MultiSelect = $false; $grid.EnableHeadersVisualStyles = $false; $grid.ColumnHeadersBorderStyle = 'None'
+$grid.CellBorderStyle = 'SingleHorizontal'; $grid.ColumnHeadersHeightSizeMode = 'DisableResizing'
+$grid.ColumnHeadersHeight = 28; $grid.RowTemplate.Height = 26; $grid.ShowCellToolTips = $true
+$grid.ColumnHeadersDefaultCellStyle.BackColor = $T::Panel; $grid.ColumnHeadersDefaultCellStyle.ForeColor = $T::Muted
+$grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = $T::Panel
+$grid.DefaultCellStyle.BackColor = $T::Bg; $grid.DefaultCellStyle.ForeColor = $T::Txt
+$grid.DefaultCellStyle.SelectionBackColor = $T::Panel2; $grid.DefaultCellStyle.SelectionForeColor = $T::Txt
+foreach ($c in @(@('fin', 'Fin', 92), @('file', 'Fichier', 0), @('res', 'Résultat', 90), @('gain', 'Gain', 60))) {
+  $i = $grid.Columns.Add($c[0], $c[1])
+  if ($c[2]) { $grid.Columns[$i].Width = $c[2] } else { $grid.Columns[$i].AutoSizeMode = 'Fill' }
+  $grid.Columns[$i].SortMode = 'NotSortable'
+}
+$form.Controls.Add($grid)
+
+$btnPause = New-Button 'Mettre en pause' $true
+$btnPause.Location = New-Object System.Drawing.Point 22, 560
+$btnSet = New-Button 'Réglages…' $false
+$btnSet.Location = New-Object System.Drawing.Point 182, 560
+$btnHub = New-Button 'Ouvrir le hub' $false
+$btnHub.Location = New-Object System.Drawing.Point 342, 560; $btnHub.Width = 120
+$notice = New-Label '' 472, 560, 110, 36 $T::Muted 8 $false
+$form.Controls.AddRange(@($btnPause, $btnSet, $btnHub, $notice))
 $form.Add_FormClosing({ if ($_.CloseReason -eq 'UserClosing') { $_.Cancel = $true; $form.Hide() } })
 
+# ------------------------------------------------------------------ reglages
+function Show-Settings {
+  $st = Read-Json 'status.json'
+  $pol = if ($st -and $st.policy) { $st.policy } else { [pscustomobject]@{ idle_only = $false; idle_minutes = 10; low_priority = $false } }
+  $d = New-Object System.Windows.Forms.Form
+  $d.Text = 'Reencodearr : réglages'; $d.ClientSize = New-Object System.Drawing.Size 520, 330
+  $d.FormBorderStyle = 'FixedDialog'; $d.MaximizeBox = $false; $d.MinimizeBox = $false
+  $d.StartPosition = 'CenterScreen'; $d.BackColor = $T::Bg; $d.ForeColor = $T::Txt; $d.Icon = $form.Icon
+  $d.Font = New-Object System.Drawing.Font 'Segoe UI', 9.5
+  $h = New-Object Reencodearr.Header; $h.Sub = 'Réglages de ce PC'; $d.Controls.Add($h)
+  $idle = New-Object System.Windows.Forms.CheckBox
+  $idle.Text = "Travailler seulement quand personne n'a touché le PC depuis"
+  $idle.Location = New-Object System.Drawing.Point 24, 104; $idle.Size = New-Object System.Drawing.Size 380, 24
+  $idle.ForeColor = $T::Txt; $idle.Checked = [bool]$pol.idle_only
+  $num = New-Object System.Windows.Forms.NumericUpDown
+  $num.Minimum = 1; $num.Maximum = 240; $num.Value = [Math]::Max(1, [Math]::Min(240, [int]$pol.idle_minutes))
+  $num.Location = New-Object System.Drawing.Point 408, 104; $num.Width = 56
+  $num.BackColor = $T::Panel2; $num.ForeColor = $T::Txt; $num.BorderStyle = 'FixedSingle'
+  $min = New-Label 'min' 468, 107, 40, 20 $T::Muted 9.5 $false
+  $hint = New-Label "Le PC compte comme utilisé si une session est ouverte, déverrouillée, et que le clavier ou la souris ont servi pendant ce délai. Dès que tu reviens, le fichier en cours est rendu au hub." 44, 132, 450, 52 $T::Muted 8.5 $false
+  $low = New-Object System.Windows.Forms.CheckBox
+  $low.Text = "Priorité basse : le PC reste fluide pendant l'encodage"
+  $low.Location = New-Object System.Drawing.Point 24, 192; $low.Size = New-Object System.Drawing.Size 470, 24
+  $low.ForeColor = $T::Txt; $low.Checked = [bool]$pol.low_priority
+  $note = New-Label "Ces réglages sont enregistrés sur le hub (onglet Hosts, Réglages du host)." 24, 228, 470, 20 $T::Muted 8.5 $false
+  $ok = New-Button 'Enregistrer' $true; $ok.Location = New-Object System.Drawing.Point 352, 270
+  $cancel = New-Button 'Annuler' $false; $cancel.Location = New-Object System.Drawing.Point 192, 270
+  $ok.DialogResult = 'OK'; $cancel.DialogResult = 'Cancel'; $d.AcceptButton = $ok; $d.CancelButton = $cancel
+  $d.Controls.AddRange(@($idle, $num, $min, $hint, $low, $note, $ok, $cancel))
+  if ($d.ShowDialog() -eq 'OK') {
+    if (Send-Request @{ policy = @{ idle_only = $idle.Checked; idle_minutes = [int]$num.Value; low_priority = $low.Checked } }) {
+      $notice.Text = 'Réglages envoyés…'
+    }
+  }
+  $d.Dispose()
+}
+function Toggle-Pause {
+  $st = Read-Json 'status.json'
+  $paused = $st -and $st.local_pause
+  if (Send-Request @{ pause = (-not $paused) }) { $notice.Text = $(if ($paused) { 'Reprise demandée…' } else { 'Pause demandée…' }) }
+}
+
+# ------------------------------------------------------------------ icone et menu
 $tray = New-Object System.Windows.Forms.NotifyIcon
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
-$head = $menu.Items.Add('Reencodearr'); $head.Enabled = $false
+$menu.Renderer = New-Object Reencodearr.DarkRenderer
+$menu.BackColor = $T::Panel; $menu.ForeColor = $T::Txt; $menu.ShowImageMargin = $false
+$menu.Font = New-Object System.Drawing.Font 'Segoe UI', 9.5
+$mState = $menu.Items.Add('Reencodearr'); $mState.Enabled = $false
 [void]$menu.Items.Add('-')
-$menu.Items.Add('Afficher').Add_Click({ $form.Show(); $form.Activate() }) | Out-Null
-$hubItem = $menu.Items.Add('Ouvrir le hub')
-$hubItem.Add_Click({ if ($script:hub) { Start-Process $script:hub } }) | Out-Null
-$menu.Items.Add('Ouvrir le journal').Add_Click({ Start-Process notepad.exe (Join-Path $Dir 'agent.log') }) | Out-Null
+$mPause = $menu.Items.Add('Mettre en pause'); $mPause.Add_Click({ Toggle-Pause })
+$mShow = $menu.Items.Add('Afficher'); $mShow.Add_Click({ $form.Show(); $form.Activate() })
+$mSet = $menu.Items.Add('Réglages…'); $mSet.Add_Click({ Show-Settings })
+$mHub = $menu.Items.Add('Ouvrir le hub'); $mHub.Add_Click({ if ($script:hub) { Start-Process $script:hub } })
+$mLog = $menu.Items.Add('Ouvrir le journal'); $mLog.Add_Click({ Start-Process notepad.exe (Join-Path $Dir 'agent.log') })
 [void]$menu.Items.Add('-')
-$menu.Items.Add("Masquer l'icône").Add_Click({ $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() }) | Out-Null
+$mHide = $menu.Items.Add("Masquer l'icône"); $mHide.Add_Click({ $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() })
 $tray.ContextMenuStrip = $menu
-$tray.Add_DoubleClick({ $form.Show(); $form.Activate() })
-$tray.Visible = $true
+$tray.Add_MouseClick({ if ($_.Button -eq 'Left') { $form.Show(); $form.Activate() } })
+$btnPause.Add_Click({ Toggle-Pause })
+$btnSet.Add_Click({ Show-Settings })
+$btnHub.Add_Click({ if ($script:hub) { Start-Process $script:hub } })
 $script:hub = ''
 $script:histStamp = ''
+$script:iconKey = ''
 
 function Refresh {
   $st = Read-Json 'status.json'
-  $s = 'absent'; $why = "l'agent ne donne plus de nouvelles"; $jobs = @()
-  if ($st -and ((Get-Date) - [DateTime]'1970-01-01Z').TotalSeconds - $st.updated -lt 60) {
-    $s = $st.state; $why = $st.why; $jobs = @($st.jobs); $script:hub = $st.hub
+  $s = 'absent'; $w = "l'agent ne donne plus de nouvelles"; $jobs = @(); $paused = $false
+  $now = ((Get-Date).ToUniversalTime() - [DateTime]'1970-01-01').TotalSeconds
+  if ($st -and $now - $st.updated -lt 60) {
+    $s = $st.state; $w = $st.why; $jobs = @($st.jobs | Where-Object { $_ }); $script:hub = $st.hub; $paused = [bool]$st.local_pause
+    if ($st.notice) { $notice.Text = $st.notice }
   }
   $pct = 0
   if ($jobs.Count) { $pct = ($jobs | Measure-Object -Property pct -Average).Average }
-  $tray.Icon = Icon $s $pct
+  $key = '{0}-{1}' -f $s, [int]($pct / 2)
+  if ($key -ne $script:iconKey) {
+    $script:iconKey = $key
+    $tray.Icon = [Reencodearr.Icons]::Tray($s, $pct)
+    [Reencodearr.Icons]::Release()
+  }
   $tip = 'Reencodearr : ' + $Labels[$s]
-  if ($jobs.Count) { $tip += (' {0:N0} %' -f $pct) + ' - ' + $jobs[0].file }
-  elseif ($why) { $tip += ' - ' + $why }
+  if ($jobs.Count) { $tip += (' {0:N0} %' -f $pct) + ' - ' + $jobs[0].file } elseif ($w) { $tip += ' - ' + $w }
   $tray.Text = $tip.Substring(0, [Math]::Min(63, $tip.Length))
-  $head.Text = $Labels[$s]
-  $state.Text = $Labels[$s] + $(if ($why -and -not $jobs.Count) { ' : ' + $why } else { '' })
-  $phases = @{ download = 'téléchargement'; encode = 'encodage'; check = 'contrôle'; upload = 'envoi au hub' }
+  $mState.Text = $Labels[$s] + $(if ($w -and -not $jobs.Count) { ' : ' + $w } else { '' })
+  $mPause.Text = $(if ($paused) { 'Reprendre' } else { 'Mettre en pause' })
+  $btnPause.Text = $mPause.Text
+  $mPause.Enabled = $s -ne 'absent'; $btnPause.Enabled = $mPause.Enabled; $mSet.Enabled = $mPause.Enabled; $btnSet.Enabled = $mPause.Enabled
+  $pill.Set($Labels[$s], [Reencodearr.Theme]::ForState($s))
+  $why.Text = $(if ($w -and -not $jobs.Count) { $w.Substring(0, 1).ToUpper() + $w.Substring(1) } else { '' })
+  $empty.Visible = -not $jobs.Count
   for ($i = 0; $i -lt 3; $i++) {
-    $l, $b = $bars[$i]
+    $n, $d, $b = $slots[$i]
     if ($i -lt $jobs.Count) {
       $j = $jobs[$i]
-      $l.Text = '{0} ({1}, {2:N1} %{3}) GPU {4}' -f $j.file, $phases[$j.phase], $j.pct, $(if ($j.speed) { ', ' + $j.speed } else { '' }), $j.gpu
-      $b.Value = [Math]::Max(0, [Math]::Min(1000, [int]($j.pct * 10))); $l.Visible = $true; $b.Visible = $true
-    } else { $l.Visible = $false; $b.Visible = $false }
+      $n.Text = $j.file
+      $parts = @($Phases[$j.phase], ('{0:N1} %' -f $j.pct))
+      if ($j.speed) { $parts += $j.speed }
+      if ($j.size) { $parts += (Size $j.size) }
+      $parts += $(if ($j.gpu -eq 'cpu') { 'processeur' } elseif ($j.gpu -match '^\d+$') { 'GPU ' + $j.gpu } else { 'GPU ' + $j.gpu.ToUpper() })
+      $d.Text = $parts -join '  ·  '
+      $b.Fill = $(if ($j.phase -eq 'encode') { $T::Red } else { $T::Blue })
+      $b.Value = [double]$j.pct
+      $n.Visible = $true; $d.Visible = $true; $b.Visible = $true
+    } else { $n.Visible = $false; $d.Visible = $false; $b.Visible = $false }
   }
   $hp = Join-Path $Dir 'history.json'
   $stamp = if (Test-Path $hp) { (Get-Item $hp).LastWriteTimeUtc.Ticks } else { '' }
   if ($stamp -ne $script:histStamp) {
     $script:histStamp = $stamp
     $h = Read-Json 'history.json'
-    $list.BeginUpdate(); $list.Items.Clear()
-    $done = 0; $saved = 0
+    $grid.Rows.Clear()
+    $done = 0; $saved = 0; $since = $null
     foreach ($e in @($h)) {
       if (-not $e) { continue }
-      $end = ([DateTime]'1970-01-01Z').AddSeconds($e.end).ToLocalTime().ToString('dd/MM HH:mm')
+      $end = ([DateTime]'1970-01-01').AddSeconds($e.end).ToLocalTime()
+      $since = $end
       $gain = ''
       if ($e.result -eq 'envoye' -and $e.src_size) {
         $gain = '{0:N0} %' -f (100 * (1 - $e.out_size / $e.src_size)); $done++; $saved += $e.src_size - $e.out_size
       }
-      $it = New-Object System.Windows.Forms.ListViewItem $end
-      [void]$it.SubItems.Add($e.file); [void]$it.SubItems.Add($Results[$e.result]); [void]$it.SubItems.Add($gain)
-      $it.ToolTipText = $e.reason
-      [void]$list.Items.Add($it)
+      $r = $grid.Rows.Add($end.ToString('dd/MM HH:mm'), $e.file, $Results[$e.result], $gain)
+      $grid.Rows[$r].Cells[2].Style.ForeColor = $ResultColors[$e.result]
+      if ($e.reason) { $grid.Rows[$r].Cells[2].ToolTipText = $e.reason; $grid.Rows[$r].Cells[1].ToolTipText = $e.reason }
     }
-    $list.ShowItemToolTips = $true
-    $list.EndUpdate()
-    $hl.Text = 'Ce que ce PC a fait : {0} fichier(s) encodé(s), {1} gagnés (vérifiés ensuite par le hub)' -f $done, (Size $saved)
+    $grid.ClearSelection()
+    if ($done) {
+      $histSum.Text = '{0} fichier(s) encodé(s), {1} gagnés depuis le {2} (le hub vérifie chaque fichier avant de remplacer l''original)' -f $done, (Size $saved), $since.ToString('dd/MM')
+    } else { $histSum.Text = "Rien de terminé pour l'instant. Chaque fichier encodé par ce PC apparaîtra ici." }
   }
 }
 
 $timer = New-Object System.Windows.Forms.Timer
-$timer.Interval = 2000
+$timer.Interval = 1500
 $timer.Add_Tick({ if ($show.WaitOne(0)) { $form.Show(); $form.Activate() }; Refresh })
-$timer.Start()
+$tray.Visible = $true
 Refresh
+$timer.Start()
 if ($ShowAtStart) { $form.Show() }
 [System.Windows.Forms.Application]::Run()
 $tray.Visible = $false
@@ -1262,7 +1637,7 @@ def process(job, gpu):
     def report(pct, phase, speed):
         status_job(gpu, phase=phase, pct=round(pct, 1), speed=speed)
         if phase != 'upload' and must_yield():
-            yielded['why'] = STATE.get('waiting')
+            yielded['why'] = waiting_reason()
             return True         # arrete ffmpeg (ou le telechargement) : le fichier est rendu au hub
         try:
             return bool(call('POST', '/api/agent/jobs/%d/progress' % job['id'],
@@ -1475,7 +1850,7 @@ def heartbeat_loop():
 def worker_loop(gpu):
     while not STOP.is_set():
         if STATE['enabled'] and not STATE['paused'] and not STATE['updating'] and gpu in STATE['gpus'] \
-                and not STATE.get('waiting') and slot_ok(gpu):
+                and not waiting_reason() and slot_ok(gpu):
             with BUSY_LOCK:
                 BUSY.add(gpu)
             try:
@@ -1496,7 +1871,8 @@ def worker_loop(gpu):
 def cmd_run(a):
     CFG.update(json.load(open(os.path.join(a.dir, 'config.json'))))
     CFG['dir'] = a.dir
-    log('agent %s demarre (hub %s)' % (VERSION, CFG['hub']))
+    STATE['local_pause'] = bool(CFG.get('local_pause'))
+    log('agent %s demarre (hub %s)%s' % (VERSION, CFG['hub'], ', en pause sur ce PC' if STATE['local_pause'] else ''))
     threading.Thread(target=heartbeat_loop, daemon=True).start()
     threading.Thread(target=conditions_loop, daemon=True).start()
     threading.Thread(target=status_loop, daemon=True).start()

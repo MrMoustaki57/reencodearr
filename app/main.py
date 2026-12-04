@@ -1309,6 +1309,25 @@ async def agent_heartbeat(request: Request, host=Depends(agent)):
             **({'new_token': host['token_next']} if host['token_next'] else {})}
 
 
+@app.post('/api/agent/policy')
+async def agent_policy(request: Request, host=Depends(agent)):
+    """Reglages changes depuis l'icone du PC (agent >= 1.14.0) : seulement ce qui concerne la personne assise
+    devant (inactivite, priorite) ; le reste des conditions ne se regle que dans l'onglet Hosts."""
+    b = await _json(request)
+    changes = {k: b[k] for k in ('idle_only', 'idle_minutes', 'low_priority') if k in b}
+    if not changes:
+        raise HTTPException(400, 'rien a changer')
+    merged = dict(agents.policy(host), **changes)
+    try:
+        p = agents.check_policy(merged)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    db.run('UPDATE hosts SET policy=? WHERE id=?', (json.dumps(p), host['id']))
+    journal.info('agent', '%s : conditions changees depuis le PC (%s)' % (
+        host['name'], ', '.join('%s=%s' % kv for kv in sorted(changes.items()))))
+    return {'policy': p}
+
+
 @app.post('/api/agent/claim')
 async def agent_claim(request: Request, host=Depends(agent)):
     b = await _json(request)

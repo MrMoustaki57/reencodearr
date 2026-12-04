@@ -1,2 +1,5 @@
 fastapi>=0.115,<1
 uvicorn>=0.30,<1
+# opentelemetry-api 1.46.0 (4 dec. 2026) casse FastAPI 0.165 : get_logger() recoit des arguments qu'il ne prend plus,
+# chaque requete repond 500. A retirer quand FastAPI ou OpenTelemetry aura corrige.
+opentelemetry-api<1.46

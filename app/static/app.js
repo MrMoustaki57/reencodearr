@@ -581,7 +581,7 @@ function hostDirect(hs) {
 }
 function hostPolicy(hs) {
   const p = hs.policy || {}, t = policyText(p), c = hs.conditions || {};
-  if (!t.length) return limitsText(p) + hostDirect(hs);
+  if (!t.length) return (hs.waiting ? `<div class="warn-txt">⏸ ${esc(hs.waiting)}</div>` : '') + limitsText(p) + hostDirect(hs);
   const unknown = [p.ac_only && c.ac === null && 'secteur', p.idle_only && c.user === null && 'utilisation du PC', p.max_temp && c.temp === null && 'température'].filter(Boolean);
   return `<div class="muted">Travaille seulement ${esc(t.join(' · '))}${p.interrupt ? '' : ' (un encodage commencé va à son terme)'}${c.temp != null ? ` · ${esc(c.temp)} °C` : ''}</div>`
     + (!hs.policy_supported && hs.agent_version ? `<div class="ep-issue">⚠ Agent ${esc(hs.agent_version)} : ces conditions demandent l'agent 1.8.0 ou plus récent. Mettez-le à jour.</div>` : '')

@@ -166,17 +166,28 @@ signale une condition que la machine ne sait pas détecter (elle est alors ignor
 ## Icône de l'agent sous Windows
 
 L'agent 1.13.0 ou plus récent installe une petite icône dans la zone de notification (près de l'horloge), pour chaque
-utilisateur qui ouvre une session, et un raccourci **Reencodearr** dans le menu Démarrer qui ouvre sa fenêtre :
-- la couleur de l'icône donne l'état (vert : au travail, avec un camembert de progression ; orange : en attente ou en
-  pause, la raison s'affiche au survol ; gris : rien à faire ; rouge : désactivé ou agent arrêté) ;
+utilisateur qui ouvre une session, et un raccourci **Reencodearr** dans le menu Démarrer qui ouvre sa fenêtre. Depuis
+l'agent 1.14.0, elle reprend les couleurs du hub (thème sombre, accent rouge) :
+- l'icône est le logo Reencodearr entouré d'un anneau : l'anneau se remplit avec la progression du fichier en cours ;
+  sa couleur donne l'état (vert : au travail ; orange : en attente ou en pause, la raison s'affiche au survol ; gris :
+  rien à faire ; rouge : désactivé ou agent arrêté) ;
 - la fenêtre montre chaque fichier en cours (téléchargement, encodage, contrôle, envoi) avec sa barre de progression,
   puis l'historique de ce PC : 200 derniers fichiers, résultat (encodé, échec, rendu parce que le PC était utilisé,
   ignoré) et gain ;
-- menu clic droit : ouvrir le hub, ouvrir le journal de l'agent, masquer l'icône jusqu'à la prochaine session.
+- **Mettre en pause / Reprendre** (bouton de la fenêtre ou menu clic droit) : la pause ne concerne que ce PC. Le
+  fichier en cours est rendu au hub, qui le confie à un autre host, et aucun nouveau fichier n'est pris jusqu'à la
+  reprise. La pause survit au redémarrage du PC ; le hub affiche « en pause sur ce PC » sur la carte du host ;
+- **Réglages…** : travailler seulement quand le PC n'est pas utilisé (et après combien de minutes sans clavier ni
+  souris), et encoder en priorité basse. Ces réglages sont enregistrés dans le hub, comme s'ils avaient été changés
+  dans **Réglages du host** ; les autres conditions (plages horaires, secteur, température) restent gérées dans le hub ;
+- menu clic droit : état, pause, fenêtre, réglages, hub, journal de l'agent, masquer l'icône jusqu'à la prochaine
+  session.
 
-L'agent écrit `status.json` et `history.json` dans son dossier (`C:\ProgramData\Reencodearr-agent`) ; l'icône
-(`tray.ps1`, PowerShell) se contente de les lire, rien n'est envoyé sur le réseau. Elle apparaît à la mise à jour de
-l'agent, ou au plus tard à la prochaine ouverture de session.
+L'agent écrit `status.json` et `history.json` dans son dossier (`C:\ProgramData\Reencodearr-agent`) et l'icône
+(`tray.ps1`, PowerShell) les lit. L'icône tourne avec les droits de l'utilisateur : pour une pause ou un réglage,
+elle dépose un petit fichier dans le sous-dossier `control`, le seul où les utilisateurs du PC peuvent écrire ; l'agent
+le lit dans les 2 secondes, l'efface et l'applique. L'icône elle-même n'envoie rien sur le réseau. Elle apparaît à la
+mise à jour de l'agent, ou au plus tard à la prochaine ouverture de session.
 
 ## Lecture directe des médias
 

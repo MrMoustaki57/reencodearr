@@ -849,6 +849,11 @@ async function loadSettings() {
     <p class="hint">Adresse HTTPS d'un relais qui n'expose que <code>/api/agent/</code>, <code>/enroll/</code> et <code>/agent/agent.py</code> (voir le guide). Les hosts installés « à distance » l'utilisent ; ceux du réseau local gardent l'URL publique. Vide : pas d'installation à distance.</p>
     <label>Bail d'un agent sans nouvelles (secondes) <input id="lease" type="number" min="60" max="86400" value="${s.lease_s}"></label>
     <p class="hint">Si un agent ne donne plus de nouvelles pendant ce délai, son fichier repart en file pour un autre GPU. Les agents récents envoient un signe de vie toutes les 15 s, même pendant un long contrôle ; 300 s suffit en général.</p></div>
+  <div class="card"><h3>Alertes sur le téléphone</h3>
+    <label>Adresse du service d'alertes (WhatsApp de Niaflyx) <input id="nt_url" placeholder="http://192.168.1.121:18101" value="${esc((s.notify || {}).url || '')}"></label>
+    <label>Destinataire <input id="nt_to" placeholder="admin" value="${esc((s.notify || {}).recipient || 'admin')}"></label>
+    <div class="presets"><button class="btn small" id="nt_test">Envoyer un message de test</button></div>
+    <p class="hint">Le hub prévient quand un host est hors ligne depuis 30 min (et quand il revient), quand une carte NVIDIA tombe en panne, en cas de pic d'échecs (10 dans l'heure), si le dossier de transit devient indisponible, et quand la quarantaine dépasse son seuil. Vide : aucune alerte.</p></div>
   <div class="card"><h3>Mot de passe</h3>
     <label>Ancien <input id="pw_old" type="password" autocomplete="current-password"></label>
     <label>Nouveau (8 caractères minimum) <input id="pw_new" type="password" autocomplete="new-password"></label>
@@ -880,7 +885,7 @@ $('#settingsForm').onclick = async e => {
         rename: { enabled: $('#rn_en').checked, strip_tag: $('#rn_tag').checked, pad3: $('#rn_pad').checked },
         tolerance_s: +$('#tol').value, min_gain_pct: +$('#gain').value, max_attempts: +$('#att').value,
         av1: { reencode: $('#av1_en').checked, max_growth_pct: +$('#av1_grow').value },
-        scan: { level: $('#scan_level').value, concurrency: +$('#scan_conc').value }, lease_s: +$('#lease').value, sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked }, radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked }, posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value }, public_url: $('#pub').value.trim(), remote_url: $('#rem_url').value.trim(), quarantine_alert_gb: +$('#q_alert').value || 0
+        scan: { level: $('#scan_level').value, concurrency: +$('#scan_conc').value }, lease_s: +$('#lease').value, sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked }, radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked }, posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value }, public_url: $('#pub').value.trim(), remote_url: $('#rem_url').value.trim(), notify: { url: $('#nt_url').value.trim(), recipient: $('#nt_to').value.trim() || 'admin' }, quarantine_alert_gb: +$('#q_alert').value || 0
       });
       toast('Paramètres enregistrés.'); loadSettings();
     }
@@ -908,6 +913,10 @@ $('#settingsForm').onclick = async e => {
     if (id === 'po_test') {
       await api('PUT', '/api/settings', { posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value } });
       const r = await api('POST', '/api/settings/posters-test'); toast('Affiches : ' + Object.entries(r).map(([k, v]) => k.toUpperCase() + ' ' + v).join(' · '), 6000);
+    }
+    if (id === 'nt_test') {
+      await api('PUT', '/api/settings', { notify: { url: $('#nt_url').value.trim(), recipient: $('#nt_to').value.trim() || 'admin' } });
+      await api('POST', '/api/settings/notify-test'); toast('Message de test envoyé : vérifiez WhatsApp.', 6000);
     }
     if (id === 'po_clear') { const r = await api('DELETE', '/api/posters/cache'); toast(r.removed + ' fichier(s) du cache supprimé(s)'); S.hash.library = ''; }
     if (id === 'sess_close') {

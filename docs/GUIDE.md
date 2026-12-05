@@ -370,6 +370,15 @@ Chaque jour, le hub copie `hub.db` dans `/data/backups/hub-AAAAMMJJ.db` (copie �
 Avant une maintenance, mettez la file en pause : l'onglet File d'attente affiche les fichiers encore en cours, puis
 « maintenance possible » quand il n'y en a plus.
 
+### Alertes sur le téléphone
+
+Paramètres → « Alertes sur le téléphone » : adresse d'un service qui reçoit `POST /events` avec
+`{category, recipient, key, message}` (le notifier WhatsApp de Niaflyx, par exemple `http://192.168.1.121:18101`).
+Le hub prévient quand un host est hors ligne depuis 30 min (puis revenu), quand une carte NVIDIA tombe en panne, en
+cas de pic d'échecs (10 dans l'heure), si le dossier de transit devient indisponible, et quand la quarantaine dépasse
+son seuil. Chaque alerte porte une clé propre à l'événement : elle part une fois, pas toutes les minutes. Le bouton
+« Envoyer un message de test » vérifie la chaîne de bout en bout.
+
 ## Déménager le hub
 
 Le hub annonce son **URL publique** (onglet Réglages) aux agents à chaque heartbeat. Un agent 1.7.0 ou plus récent qui

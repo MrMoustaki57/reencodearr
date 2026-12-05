@@ -32,6 +32,8 @@ DEFAULTS = {
     'radarr': {'url': '', 'api_key': '', 'unmonitor_done': False},
     'posters': {'tmdb_key': '', 'omdb_key': '', 'language': 'fr-FR'},
     'public_url': '',
+    # alertes sur le telephone : notifier HTTP (WhatsApp de Niaflyx : POST /events), vide = aucune alerte
+    'notify': {'url': '', 'recipient': 'admin'},
     # adresse du hub pour les hosts « a distance » (amis, famille : relais HTTPS) ; les hosts du reseau local
     # gardent public_url. Vide : pas d'installation a distance.
     'remote_url': '',

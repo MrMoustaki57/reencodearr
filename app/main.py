@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import agents, backup, config, db, jobs, journal, library, posters, radarr, security, sonarr
+from . import agents, backup, config, db, jobs, journal, library, notify, posters, radarr, security, sonarr
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AGENT_FILE = os.path.join(os.path.dirname(HERE), 'agent', 'agent.py')
@@ -54,6 +54,7 @@ async def lifespan(app):
         journal.info('system', '%d fichier(s) deja compact(s) marque(s) a tort comme defectueux : corrige(s)' % fixed)
     jobs.start_background()
     library.start_background()
+    notify.start_background()
     yield
 
 
@@ -796,6 +797,12 @@ def _clean_settings(b):
         b['public_url'] = _check_url(b['public_url'], 'URL publique du hub')
     if 'remote_url' in b:
         b['remote_url'] = _check_url(b['remote_url'], 'Adresse du hub pour les hosts a distance')
+    nt = b.get('notify')
+    if isinstance(nt, dict):
+        if 'url' in nt:
+            nt['url'] = _check_url(nt['url'], 'Adresse du service d alertes')
+        if 'recipient' in nt:
+            nt['recipient'] = re.sub(r'[^\w.@+-]', '', str(nt['recipient'] or 'admin'))[:60] or 'admin'
     for k in ('sonarr', 'radarr'):
         u = (b.get(k) or {}).get('url')
         if u and not re.match(r'https?://[^/\s]+', u):
@@ -815,6 +822,17 @@ def _clean_settings(b):
         if 'max_growth_pct' in av:
             av['max_growth_pct'] = min(1000, max(0, int(av['max_growth_pct'] or 0)))
     return b
+
+
+@app.post('/api/settings/notify-test')
+def notify_test(user=Depends(ui)):
+    if not notify.configured():
+        raise HTTPException(400, 'adresse du service d alertes non reglee')
+    ok = notify.send('test-%d' % time.time(), notify.fmt('✅', 'Test', '🟢', 'Alertes Reencodearr actives',
+                     'Ce message confirme que le hub sait vous prévenir.'), wait=True)
+    if not ok:
+        raise HTTPException(502, 'envoi refuse ou service injoignable (voir le Journal, source notify)')
+    return {'ok': True}
 
 
 @app.put('/api/settings')

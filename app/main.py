@@ -1333,7 +1333,7 @@ async def agent_claim(request: Request, host=Depends(agent)):
     b = await _json(request)
     if agents.pending(host):    # mise a jour en cours : plus de nouveau job pour ce host
         return {'job': None}
-    job = jobs.claim(host, str(b.get('gpu')))
+    job = jobs.claim(host, str(b.get('gpu')), ahead=b.get('ahead') is True)
     return {'job': job}
 
 

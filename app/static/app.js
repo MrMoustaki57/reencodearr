@@ -6,7 +6,7 @@ const fmtSize = b => { b = b || 0; const u = ['o', 'Ko', 'Mo', 'Go', 'To']; let 
 const fmtDur = s => { if (!s) return ''; const m = Math.round(s / 60); return m < 1 ? '< 1 min' : m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0'); };
 // libelles des etats de job et des phases de l'agent
 const STATUS = { queued: 'en attente', claimed: 'réservé', encoding: 'encodage', uploading: 'envoi', verifying: 'vérification', done: 'terminé', failed: 'échec', canceled: 'annulé', skipped: 'ignoré' };
-const PHASE = { download: 'téléchargement', encode: 'encodage', check: 'contrôle', upload: 'envoi' };
+const PHASE = { download: 'téléchargement', ready: 'prêt, attend le GPU', encode: 'encodage', check: 'contrôle', upload: 'envoi' };
 const stLabel = st => STATUS[st] || st;
 // confirmation dans la boite de dialogue de l'application (au lieu de confirm() du navigateur)
 const ask = (title, text, ok = 'Confirmer', danger = false) => dialog(`<h3>${title}</h3><p>${text}</p>`,

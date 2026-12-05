@@ -259,6 +259,14 @@ file pour un autre host.
 vos fichiers passe sur le PC de l'ami, effacée après l'envoi. Un host se coupe ou se retire depuis l'onglet Hosts,
 et « Renouveler le jeton » invalide son ancien jeton.
 
+### Transferts pendant l'encodage (hosts à distance)
+
+Quand la source met plus d'une minute à arriver (host à distance, connexion lente), l'agent télécharge le fichier
+suivant et envoie le précédent pendant qu'il encode : le GPU n'attend plus le réseau. Il garde au plus trois fichiers
+par GPU (un à l'encodage, le suivant prêt, le précédent en cours d'envoi) et vérifie d'abord la place sur le disque.
+En pause, ou si le host est désactivé, le fichier téléchargé d'avance retourne au hub sans compter comme un échec.
+Sur le réseau local, rien ne change : un fichier à la fois.
+
 ## 4K HDR, Dolby Vision et AV1
 
 L'agent 1.12.0 garde le HDR des sources 10 bits, quel que soit le GPU :

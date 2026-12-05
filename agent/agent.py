@@ -47,7 +47,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.14.5'
+VERSION = '1.15.0'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -1102,14 +1102,23 @@ def _write_json(name, data):
         pass
 
 
-def status_job(gpu, new=None, **changes):
+def status_job(key, new=None, gpu=None, **changes):
+    """key : place du job dans la fenetre de l'icone (le GPU, ou « 0 suivant » / « 0 envoi » quand l'agent
+    telecharge le fichier suivant et envoie le precedent pendant l'encodage)."""
     with LOCAL['lock']:
         if new is not None:
-            LOCAL['jobs'][str(gpu)] = {'file': os.path.basename(new.get('path') or ''), 'series': new.get('series', ''),
+            LOCAL['jobs'][str(key)] = {'file': os.path.basename(new.get('path') or ''), 'series': new.get('series', ''),
                                        'size': new.get('size') or 0, 'phase': 'download', 'pct': 0, 'speed': '',
-                                       'started': time.time()}
-        elif str(gpu) in LOCAL['jobs']:
-            LOCAL['jobs'][str(gpu)].update(changes)
+                                       'started': time.time(), 'gpu': str(key if gpu is None else gpu)}
+        elif str(key) in LOCAL['jobs']:
+            LOCAL['jobs'][str(key)].update(changes)
+
+
+def status_move(old, new):
+    with LOCAL['lock']:
+        cur = LOCAL['jobs'].pop(str(old), None)
+        if cur is not None:
+            LOCAL['jobs'][str(new)] = cur
 
 
 def read_history():
@@ -1121,11 +1130,11 @@ def read_history():
         return []
 
 
-def status_done(gpu, job, outcome):
+def status_done(key, job, outcome):
     with LOCAL['lock']:
-        cur = LOCAL['jobs'].pop(str(gpu), None) or {}
+        cur = LOCAL['jobs'].pop(str(key), None) or {}
         h = read_history()
-        h.insert(0, {'file': os.path.basename(job.get('path') or ''), 'gpu': str(gpu), 'start': cur.get('started'),
+        h.insert(0, {'file': os.path.basename(job.get('path') or ''), 'gpu': cur.get('gpu') or str(key), 'start': cur.get('started'),
                      'end': time.time(), 'src_size': job.get('size') or 0, 'out_size': outcome.get('out_size') or 0,
                      'result': outcome.get('result'), 'reason': str(outcome.get('reason') or '')[:200]})
         _write_json('history.json', h[:HISTORY_MAX])
@@ -1151,7 +1160,7 @@ def local_state():
 def write_status():
     state, why = local_state()
     with LOCAL['lock']:
-        jobs = [dict(v, gpu=k) for k, v in sorted(LOCAL['jobs'].items())]
+        jobs = [dict(v, gpu=v.get('gpu') or k) for k, v in sorted(LOCAL['jobs'].items())]
     pol = STATE.get('policy') or {}
     _write_json('status.json', {'version': VERSION, 'hub': CFG.get('hub', ''), 'state': state, 'why': why,
                                 'jobs': jobs, 'updated': time.time(), 'local_pause': bool(STATE.get('local_pause')),
@@ -1789,7 +1798,7 @@ $Labels = @{ travail = 'Au travail'; attente = 'En attente'; pause = 'En pause';
              arret = 'Désactivé'; 'mise a jour' = 'Mise à jour'; absent = 'Agent arrêté' }
 $Results = @{ envoye = 'Encodé'; echec = 'Échec'; rendu = 'Rendu'; ignore = 'Ignoré'; annule = 'Annulé' }
 $ResultColors = @{ envoye = $T::Green; echec = $T::Red2; rendu = $T::Amber; ignore = $T::Muted; annule = $T::Muted }
-$Phases = @{ download = 'Téléchargement'; encode = 'Encodage'; check = 'Contrôle'; upload = 'Envoi au hub' }
+$Phases = @{ download = 'Téléchargement'; ready = 'Prêt, attend le GPU'; encode = 'Encodage'; check = 'Contrôle'; upload = 'Envoi au hub' }
 
 function Read-Json($name) {
   $p = Join-Path $Dir $name
@@ -2036,37 +2045,43 @@ $tray.Visible = $false
 '''
 
 
-def process(job, gpu):
-    # un dossier par reservation : si le hub redonne le job a un autre GPU de la machine, les deux workers
-    # ne partagent jamais le meme fichier source
-    work = os.path.join(CFG['dir'], 'work', '%d-%s' % (job['id'], job.get('token') or 'gpu' + str(gpu)))
-    os.makedirs(work, exist_ok=True)
-    src = os.path.join(work, 'source' + os.path.splitext(job['path'])[1])
-    out = os.path.join(work, 'out.mkv')
+class Task:
+    """Un job reserve par ce worker : dossier de travail, compte rendu au hub, issue pour l'historique."""
 
-    def report(pct, phase, speed):
-        status_job(gpu, phase=phase, pct=round(pct, 1), speed=speed)
+    def __init__(self, job, gpu, key):
+        self.job, self.gpu, self.key = job, gpu, str(key)
+        # un dossier par reservation : si le hub redonne le job a un autre GPU de la machine, les deux workers
+        # ne partagent jamais le meme fichier source
+        self.work = os.path.join(CFG['dir'], 'work', '%d-%s' % (job['id'], job.get('token') or 'gpu' + str(gpu)))
+        self.src = os.path.join(self.work, 'source' + os.path.splitext(job['path'])[1])
+        self.out = os.path.join(self.work, 'out.mkv')
+        self.yielded = {}
+        self.outcome = {'result': 'echec', 'reason': 'arret de l agent'}
+        self.downloaded = False     # source telechargee depuis le hub (et non lue sur le partage)
+        self.dl_seconds = 0.0
+        self.hold = None            # KeepAlive pendant que la source attend le GPU
+        self.closed = False
+
+    def report(self, pct, phase, speed):
+        status_job(self.key, phase=phase, pct=round(pct, 1), speed=speed)
         if phase != 'upload' and must_yield():
-            yielded['why'] = waiting_reason()
+            self.yielded['why'] = waiting_reason()
             return True         # arrete ffmpeg (ou le telechargement) : le fichier est rendu au hub
         try:
-            return bool(call('POST', '/api/agent/jobs/%d/progress' % job['id'],
+            return bool(call('POST', '/api/agent/jobs/%d/progress' % self.job['id'],
                              {'progress': round(pct, 1), 'phase': phase, 'speed': speed}, timeout=15,
-                             job=job).get('cancel'))
+                             job=self.job).get('cancel'))
         except Exception:
             return False
 
-    yielded = {}
-    outcome = {'result': 'echec', 'reason': 'arret de l agent'}
-    status_job(gpu, new=job)
-
-    def fail(reason, final=False, skip=False):
-        requeue = bool(yielded)
+    def fail(self, reason, final=False, skip=False):
+        job = self.job
+        requeue = bool(self.yielded)
         if requeue:
-            reason = yielded['why']
+            reason = self.yielded['why']
         # « annule » : le hub a repris le fichier (annulation, redemarrage du hub) ; ce n'est pas un echec du PC
         result = 'rendu' if requeue else 'ignore' if skip else 'annule' if reason == 'annule' else 'echec'
-        outcome.update(result=result, reason=reason)
+        self.outcome.update(result=result, reason=reason)
         log('job %d : %s : %s' % (job['id'], 'rendu au hub' if requeue else 'ignore' if skip else 'echec', reason))
         try:
             body = {'reason': reason, 'final': final and not requeue, 'requeue': requeue}
@@ -2075,57 +2090,123 @@ def process(job, gpu):
             call('POST', '/api/agent/jobs/%d/fail' % job['id'], body, job=job)
         except Exception as e:
             log('impossible de prevenir le hub : %s' % e)
+        return False
 
+    def release(self, why):
+        """Rend au hub un job telecharge d'avance qu'on n'encodera pas (pause, conditions, mise a jour, arret)."""
+        self.stop_hold()
+        self.yielded.setdefault('why', why)
+        self.fail(why)
+        self.close()
+
+    def stop_hold(self):
+        if self.hold:
+            self.hold.__exit__()
+            self.hold = None
+
+    def close(self):
+        if not self.closed:
+            self.closed = True
+            self.stop_hold()
+            shutil.rmtree(self.work, ignore_errors=True)
+            status_done(self.key, self.job, self.outcome)
+
+    # -- etapes
+    def prepare(self, reserve=0):
+        """Source prete (lue sur le partage ou telechargee). False si le job est abandonne (deja signale au hub)."""
+        job = self.job
+        os.makedirs(self.work, exist_ok=True)
+        status_job(self.key, new=job, gpu=self.gpu)
+        try:
+            direct = direct_source(job)
+            free = shutil.disk_usage(self.work).free
+            if free < (job.get('size') or 0) * (1 if direct else 2) + reserve + (2 << 30):
+                return self.fail('espace disque insuffisant sur %s' % CFG['dir'])
+            log('job %d : %s (GPU %s)' % (job['id'], job['path'], self.gpu))
+            if direct:
+                self.src = direct        # lu sur le partage des medias : pas de telechargement depuis le hub
+                self.report(0, 'encode', '')
+            else:
+                t0 = time.time()
+                download(job, self.src, self.report)
+                self.downloaded, self.dl_seconds = True, time.time() - t0
+            return True
+        except Exception as e:
+            return self.fail(str(e)[:250])
+
+    def wait_gpu(self):
+        """Source telechargee d'avance : garde le bail en attendant que le GPU se libere."""
+        self.report(100, 'ready', '')
+        self.hold = KeepAlive(self.report, 'ready', lambda: 100).__enter__()
+
+    def encode(self):
+        """Encode puis controle le resultat. True si le fichier est pret a partir."""
+        job, gpu, src, out = self.job, self.gpu, self.src, self.out
+        try:
+            if self.hold:
+                cancelled = self.hold.cancel.is_set()
+                self.stop_hold()
+                if cancelled:
+                    return self.fail('annule')
+            rc, err, cancel = run_ffmpeg(job, build_cmd(job, gpu, src, out, True), self.report)
+            if rc != 0 and not cancel and gpu != 'cpu':
+                log('job %d : decodage GPU en echec (%s), nouvel essai en decodage logiciel' % (job['id'], err[:120]))
+                self.report(0, 'encode', '')
+                rc, err, cancel = run_ffmpeg(job, build_cmd(job, gpu, src, out, False), self.report)
+            if cancel:
+                return self.fail('annule')
+            if rc != 0 or not os.path.exists(out):
+                return self.fail('ffmpeg a echoue : %s' % (err or 'code %d' % rc))
+            self.report(99, 'check', '')
+            # le controle decode tout le film (plus de 10 min pour un 4K) : sans signe de vie, le bail expire et
+            # le hub refuse ensuite l'envoi du resultat (job Resident Evil, 3125 a 3129)
+            with KeepAlive(self.report, 'check', lambda: 99) as ka:
+                bad = check_decode(out, gpu)
+            if ka.cancel.is_set():
+                return self.fail('annule')
+            if bad:
+                return self.fail('erreur au decodage du resultat : %s' % bad, final=True)
+            return True
+        except Unsupported as e:
+            return self.fail(str(e), skip=True)
+        except Exception as e:
+            return self.fail(str(e)[:250])
+
+    def send(self):
+        job = self.job
+        try:
+            upload(job, self.out, self.report)
+            self.outcome.update(result='envoye', reason='', out_size=os.path.getsize(self.out))
+            log('job %d : envoye (%.2f -> %.2f Go)' % (job['id'], os.path.getsize(self.src) / 1e9,
+                                                        os.path.getsize(self.out) / 1e9))
+        except Exception as e:
+            self.fail(str(e)[:250])
+
+
+def process(job, gpu):
+    """Un job de bout en bout : source, encodage, controle, envoi."""
+    t = Task(job, gpu, gpu)
     try:
-        direct = direct_source(job)
-        free = shutil.disk_usage(work).free
-        if free < (job.get('size') or 0) * (1 if direct else 2) + (2 << 30):
-            return fail('espace disque insuffisant sur %s' % CFG['dir'])
-        log('job %d : %s (GPU %s)' % (job['id'], job['path'], gpu))
-        if direct:
-            src = direct        # lu sur le partage des medias : pas de telechargement depuis le hub
-            report(0, 'encode', '')
-        else:
-            download(job, src, report)
-        rc, err, cancel = run_ffmpeg(job, build_cmd(job, gpu, src, out, True), report)
-        if rc != 0 and not cancel and gpu != 'cpu':
-            log('job %d : decodage GPU en echec (%s), nouvel essai en decodage logiciel' % (job['id'], err[:120]))
-            report(0, 'encode', '')
-            rc, err, cancel = run_ffmpeg(job, build_cmd(job, gpu, src, out, False), report)
-        if cancel:
-            return fail('annule')
-        if rc != 0 or not os.path.exists(out):
-            return fail('ffmpeg a echoue : %s' % (err or 'code %d' % rc))
-        report(99, 'check', '')
-        # le controle decode tout le film (plus de 10 min pour un 4K) : sans signe de vie, le bail expire et
-        # le hub refuse ensuite l'envoi du resultat (job Resident Evil, 3125 a 3129)
-        with KeepAlive(report, 'check', lambda: 99) as ka:
-            bad = check_decode(out, gpu)
-        if ka.cancel.is_set():
-            return fail('annule')
-        if bad:
-            return fail('erreur au decodage du resultat : %s' % bad, final=True)
-        upload(job, out, report)
-        outcome.update(result='envoye', reason='', out_size=os.path.getsize(out))
-        log('job %d : envoye (%.2f -> %.2f Go)' % (job['id'], os.path.getsize(src) / 1e9, os.path.getsize(out) / 1e9))
-    except Unsupported as e:
-        fail(str(e), skip=True)
-    except Exception as e:
-        fail(str(e)[:250])
+        if t.prepare() and t.encode():
+            t.send()
     finally:
-        shutil.rmtree(work, ignore_errors=True)
-        status_done(gpu, job, outcome)
+        t.close()
 
 
 # ------------------------------------------------------------------ mise a jour
 BUSY = set()            # GPU qui traitent un job
 BUSY_LOCK = threading.Lock()
+TRANSFERS = set()       # jobs telecharges d'avance ou en cours d'envoi en arriere-plan
+# Transferts en parallele de l'encodage (agent 1.15.0) : quand la source vient du hub et que son telechargement a pris
+# plus de PIPELINE_MIN_S secondes (host a distance), l'agent telecharge le fichier suivant et envoie le precedent
+# pendant qu'il encode. Le GPU n'attend plus le reseau.
+PIPELINE_MIN_S = 60
 
 
 def self_update():
     """Attend la fin des jobs en cours, remplace ce fichier par l'agent.py du hub, puis redemarre."""
     try:
-        while BUSY:
+        while BUSY or TRANSFERS:
             STOP.wait(2)
         with urllib.request.urlopen(CFG['hub'] + '/agent/agent.py', timeout=60) as r:
             code = r.read()
@@ -2259,25 +2340,122 @@ def heartbeat_loop():
         STOP.wait(15)
 
 
+def can_work(gpu):
+    return STATE['enabled'] and not STATE['paused'] and not STATE['updating'] and gpu in STATE['gpus'] \
+        and not waiting_reason() and slot_ok(gpu)
+
+
+def claim_job(gpu, ahead=False):
+    try:
+        return call('POST', '/api/agent/claim', dict({'gpu': gpu}, **({'ahead': True} if ahead else {}))).get('job')
+    except Exception:
+        return None
+
+
+def _track(task, on):
+    with BUSY_LOCK:
+        (TRANSFERS.add if on else TRANSFERS.discard)(task.job['id'])
+
+
+def prefetch(gpu, reserve, box):
+    """Thread : reserve le fichier suivant et le telecharge pendant que le GPU encode le precedent."""
+    job = claim_job(gpu, ahead=True)        # hub < 1.26.0 : un seul job par GPU, rien ici
+    if not job:
+        return
+    t = Task(job, gpu, '%s suivant' % gpu)
+    _track(t, True)
+    try:
+        if t.prepare(reserve=reserve):
+            t.wait_gpu()
+            box['task'] = t
+            return
+        t.close()
+    except Exception as e:
+        t.fail(str(e)[:250])
+        t.close()
+    _track(t, False)
+
+
+def send_bg(task):
+    """Thread : envoie le resultat pendant que le GPU encode deja le fichier suivant."""
+    try:
+        task.send()
+    finally:
+        task.close()
+        _track(task, False)
+
+
+def drop_prefetch(pre):
+    """Pause, conditions, mise a jour : le fichier telecharge d'avance retourne au hub."""
+    th, box = pre
+    th.join()
+    t = box.get('task')
+    if t:
+        t.release(waiting_reason() or 'agent en pause')
+        _track(t, False)
+
+
 def worker_loop(gpu):
+    pre = None          # (thread, box) : fichier suivant telecharge d'avance, box['task'] une fois pret
+    sending = None      # thread d'envoi du fichier precedent
     while not STOP.is_set():
-        if STATE['enabled'] and not STATE['paused'] and not STATE['updating'] and gpu in STATE['gpus'] \
-                and not waiting_reason() and slot_ok(gpu):
-            with BUSY_LOCK:
-                BUSY.add(gpu)
-            try:
-                try:
-                    job = call('POST', '/api/agent/claim', {'gpu': gpu}).get('job')
-                except Exception:
-                    job = None
+        if not can_work(gpu):
+            if pre:
+                drop_prefetch(pre)
+                pre = None
+            STOP.wait(10)
+            continue
+        with BUSY_LOCK:
+            BUSY.add(gpu)
+        task, worked = None, False
+        try:
+            if pre:
+                pre[0].join()
+                task = pre[1].get('task')
+                pre = None
+                if task:
+                    _track(task, False)
+                    status_move(task.key, gpu)
+                    task.key = str(gpu)
+            if task is None:
+                # un envoi en arriere-plan occupe deja une place de ce GPU sur le hub
+                job = claim_job(gpu, ahead=bool(sending and sending.is_alive()))
                 if job:
-                    process(job, gpu)
-            finally:
-                with BUSY_LOCK:
-                    BUSY.discard(gpu)
-            if job:
-                continue
-        STOP.wait(10)
+                    worked = True
+                    task = Task(job, gpu, gpu)
+                    if not task.prepare():
+                        task.close()
+                        task = None
+            if task:
+                worked = True
+                overlap = task.downloaded and task.dl_seconds >= PIPELINE_MIN_S
+                if overlap:
+                    box = {}
+                    th = threading.Thread(target=prefetch, args=(gpu, (task.job.get('size') or 0) * 2, box),
+                                          daemon=True)
+                    th.start()
+                    pre = (th, box)
+                if not task.encode():
+                    task.close()
+                elif overlap:
+                    if sending:         # au plus un envoi en arriere-plan par GPU
+                        sending.join()
+                    status_move(gpu, '%s envoi' % gpu)
+                    task.key = '%s envoi' % gpu
+                    _track(task, True)
+                    sending = threading.Thread(target=send_bg, args=(task,), daemon=True)
+                    sending.start()
+                else:
+                    task.send()
+                    task.close()
+                task = None
+        finally:
+            if task is not None:
+                task.close()
+            with BUSY_LOCK:
+                BUSY.discard(gpu)
+        if not worked:
+            STOP.wait(10)
 
 
 def cmd_run(a):

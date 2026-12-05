@@ -119,13 +119,16 @@ def prioritize_job(job_id, force=False):
         for h in c.execute('SELECT id,gpus_enabled,last_seen FROM hosts WHERE enabled=1').fetchall():
             if h['last_seen'] and now - h['last_seen'] < 45:
                 slots += len(json.loads(h['gpus_enabled'] or '[]'))
-        running = c.execute("SELECT COUNT(*) n FROM jobs WHERE status IN %s" % RUNNING_SQL).fetchone()['n']
+        # GPU occupes : un GPU qui envoie le fichier precedent ou garde le suivant pret (agent >= 1.15.0) compte une fois
+        running = c.execute("SELECT COUNT(DISTINCT host_id || '/' || gpu) n FROM jobs WHERE status IN %s"
+                            % RUNNING_SQL).fetchone()['n']
         if slots > running:
             return {'ok': True, 'preempted': None}       # un GPU est libre : il prendra ce fichier tout de suite
         # Interrompt l'encodage le moins avance (le moins de travail perdu). L'envoi du resultat n'est pas
         # interrompu. Son lot est fixe des maintenant pour qu'il repasse juste derriere le fichier force.
         # Le controle final ('check') n'est pas interruptible : on n'y touche pas.
-        v = c.execute("SELECT id FROM jobs WHERE status IN ('claimed','encoding') AND cancel=0 AND phase!='check' "
+        v = c.execute("SELECT id FROM jobs WHERE status IN ('claimed','encoding') AND cancel=0 "
+                      "AND phase NOT IN ('check','ready') "
                       "ORDER BY phase='encode',progress,started DESC LIMIT 1").fetchone()
         if not v:
             return {'ok': True, 'preempted': None}
@@ -171,16 +174,22 @@ def _too_big(probe, max_h):
     return h > max_h + 8 or w > max_h * 16 // 9 + 16
 
 
-def claim(host, gpu):
-    """Reserve atomiquement le plus ancien episode en attente pour (hote, gpu). Un seul agent peut gagner."""
+AHEAD_MAX = 3      # par GPU : un fichier encode, le suivant telecharge d'avance, le precedent en cours d'envoi
+
+
+def claim(host, gpu, ahead=False):
+    """Reserve atomiquement le plus ancien episode en attente pour (hote, gpu). Un seul agent peut gagner.
+    ahead (agent >= 1.15.0) : l'agent telecharge le fichier suivant et envoie le precedent pendant qu'il encode ;
+    jusqu'a AHEAD_MAX jobs par GPU au lieu d'un seul."""
     s = db.get_settings()
     if s['paused'] or not host['enabled']:
         return None
     if str(gpu) not in json.loads(host['gpus_enabled'] or '[]'):
         return None
     with db.tx() as c:
-        if c.execute("SELECT 1 FROM jobs WHERE host_id=? AND gpu=? AND status IN %s" % RUNNING_SQL,
-                     (host['id'], str(gpu))).fetchone():
+        busy = c.execute("SELECT COUNT(*) FROM jobs WHERE host_id=? AND gpu=? AND status IN %s" % RUNNING_SQL,
+                         (host['id'], str(gpu))).fetchone()[0]
+        if busy >= (AHEAD_MAX if ahead else 1):
             return None
         max_bytes, max_h = _limits(host)
         after = (-1, -1)        # (batch, id) du dernier job ecarte : on passe au suivant dans l'ordre de la file
@@ -236,7 +245,8 @@ def progress(job_id, host_id, pct, phase, speed, token=None):
         if not owns(j, host_id, token) or j['status'] not in RUNNING:
             return True
         status = 'uploading' if phase == 'upload' else 'encoding'
-        labels = {'download': 'telechargement de la source', 'encode': 'encodage en cours',
+        labels = {'download': 'telechargement de la source', 'ready': 'source prete, en attente du GPU',
+                  'encode': 'encodage en cours',
                   'check': 'controle du decodage', 'upload': 'envoi du resultat'}
         if j['phase'] != phase and phase in labels:
             journal.info('queue', 'job %d : %s (%s)' % (job_id, labels[phase], j['path'].rsplit('/', 1)[-1]))

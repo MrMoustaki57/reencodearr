@@ -489,6 +489,21 @@ def requeue_pending_verifications():
             _fail_final(j['id'], 'fichier encode perdu (redemarrage du serveur)')
 
 
+# Codes ISO 639-2 bibliographiques et terminologiques d'une meme langue
+_LANG_B = {'fre': 'fra', 'ger': 'deu', 'dut': 'nld', 'chi': 'zho', 'cze': 'ces', 'gre': 'ell', 'per': 'fas',
+           'rum': 'ron', 'slo': 'slk', 'alb': 'sqi', 'arm': 'hye', 'baq': 'eus', 'bur': 'mya', 'geo': 'kat',
+           'ice': 'isl', 'mac': 'mkd', 'mao': 'mri', 'may': 'msa', 'tib': 'bod', 'wel': 'cym'}
+
+
+def same_lang(code):
+    """Langue d'une piste, pour comparer la source et le resultat : sans langue, « und » (indeterminee) et « zxx »
+    se valent (un MP4 dit « und », le Matroska ecrit par ffmpeg n'ecrit alors aucune langue), et « fre » vaut « fra »."""
+    c = str(code or '').strip().lower()
+    if c in ('', 'und', 'zxx', 'mis'):
+        return 'und'
+    return _LANG_B.get(c, c)
+
+
 def finalize(job_id):
     j = db.one('SELECT * FROM jobs WHERE id=?', (job_id,))
     s = db.get_settings()
@@ -509,7 +524,7 @@ def finalize(job_id):
     for k, label in (('video', 'video'), ('audio', 'audio'), ('subs', 'sous-titres')):
         if sa[k] != sb[k]:
             return _fail_final(job_id, 'nombre de pistes %s different (%d -> %d)' % (label, sa[k], sb[k]))
-    if sa['alangs'] != sb['alangs']:
+    if [same_lang(x) for x in sa['alangs']] != [same_lang(x) for x in sb['alangs']]:
         return _fail_final(job_id, 'langues audio differentes')
     if sb['codec'] not in config.HEVC_CODECS:
         return _fail_final(job_id, 'la video n est pas en HEVC')

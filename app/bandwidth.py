@@ -102,9 +102,6 @@ async def stream_file(path, start, end, block=1 << 20):
             yield data
 
 
-_CGNAT = ipaddress.ip_network('100.64.0.0/10')
-
-
 def _outside(ip, relay):
     ip = (ip or '').strip().strip('[]')
     if not ip:
@@ -119,9 +116,7 @@ def _outside(ip, relay):
         a = a.ipv4_mapped
         if str(a) in relay:
             return True
-    # 100.64.0.0/10 : adresses Tailscale (et CGNAT) = machines de la maison ou invitees, pas le public
-    if a.version == 4 and a in _CGNAT:
-        return False
+    # Tailscale (100.64.0.0/10) compte comme exterieur : un ami qui regarde par Tailscale passe aussi par la box
     return not (a.is_private or a.is_loopback or a.is_link_local)
 
 

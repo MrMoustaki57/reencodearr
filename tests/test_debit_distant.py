@@ -1,7 +1,7 @@
 """Debit des hosts a distance (hub 1.31.0) :
   - plafond global des envois de sources vers les hosts a distance, avec requetes Range ; reseau local non limite ;
-  - debit reduit pendant une lecture Jellyfin depuis l'exterieur (adresse publique ou relais), pas pour la maison,
-    Tailscale ou une lecture en pause ; deux serveurs Jellyfin ; reglages et cle masquee ;
+  - debit reduit pendant une lecture Jellyfin depuis l'exterieur (adresse publique, Tailscale ou relais), pas pour
+    la maison ni une lecture en pause ; deux serveurs Jellyfin ; reglages et cle masquee ;
   - un host a distance recoit les fichiers qui font gagner le plus de place par Mo transfere.
 
 Lancer depuis le dossier du projet : python tests/test_debit_distant.py
@@ -49,14 +49,14 @@ for bad in ('bytes=100-', 'bytes=5-2', 'items=1-2', 'bytes=0-1,4-5'):
 playing = {'NowPlayingItem': {'Name': 'x'}, 'PlayState': {'IsPaused': False}}
 S = [dict(playing, RemoteEndPoint='81.2.69.142'),                     # exterieur
      dict(playing, RemoteEndPoint='192.168.1.52'),                    # maison
-     dict(playing, RemoteEndPoint='100.101.2.3'),                     # Tailscale
+     dict(playing, RemoteEndPoint='100.101.2.3'),                     # Tailscale : ami, exterieur
      dict(playing, RemoteEndPoint='::ffff:90.12.34.56'),             # exterieur en IPv6
      {'NowPlayingItem': {}, 'PlayState': {'IsPaused': True}, 'RemoteEndPoint': '81.2.69.143'},   # en pause
      {'RemoteEndPoint': '81.2.69.144'},                               # connecte, rien en lecture
      dict(playing, RemoteEndPoint='10.66.0.1')]                       # relais (adresse privee)
-assert bandwidth.count_watching(S) == 2
-assert bandwidth.count_watching(S, {'10.66.0.1'}) == 3
-ok('lectures exterieures : adresse publique ou relais ; maison, Tailscale, pause et inactifs ignores')
+assert bandwidth.count_watching(S) == 3
+assert bandwidth.count_watching(S, {'10.66.0.1'}) == 4
+ok('lectures exterieures : adresse publique, Tailscale ou relais ; maison, pause et inactifs ignores')
 
 bandwidth.STATE['watching'] = 0
 assert bandwidth.rate({'remote_max_mbs': 25, 'jellyfin_pct': 40}) == 25_000_000

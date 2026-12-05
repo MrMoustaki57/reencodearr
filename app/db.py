@@ -34,6 +34,11 @@ DEFAULTS = {
     'public_url': '',
     # alertes sur le telephone : notifier HTTP (WhatsApp de Niaflyx : POST /events), vide = aucune alerte
     'notify': {'url': '', 'recipient': 'admin'},
+    # hosts a distance (hub 1.31.0) : debit total des envois de sources (Mo/s, 0 = sans limite), reduit a jellyfin_pct %
+    # pendant une lecture Jellyfin depuis l'exterieur ; relay_ips : adresses du relais des spectateurs exterieurs
+    # (deux serveurs Jellyfin possibles : jellyfin_* et jellyfin2_*)
+    'transfer': {'remote_max_mbs': 25, 'jellyfin_url': '', 'jellyfin_key': '', 'jellyfin2_url': '', 'jellyfin2_key': '',
+                 'jellyfin_pct': 40, 'relay_ips': ''},
     # adresse du hub pour les hosts « a distance » (amis, famille : relais HTTPS) ; les hosts du reseau local
     # gardent public_url. Vide : pas d'installation a distance.
     'remote_url': '',

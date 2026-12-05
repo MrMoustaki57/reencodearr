@@ -789,6 +789,11 @@ async function loadSessions() {
   const brw = a => (/Firefox\//.test(a) ? 'Firefox' : /Edg\//.test(a) ? 'Edge' : /Chrome\//.test(a) ? 'Chrome' : /Safari\//.test(a) ? 'Safari' : 'Navigateur') + (/Windows/.test(a) ? ' · Windows' : /Android/.test(a) ? ' · Android' : /iPhone|iPad/.test(a) ? ' · iOS' : /Mac OS/.test(a) ? ' · macOS' : /Linux/.test(a) ? ' · Linux' : '');
   $('#sessList').innerHTML = d.sessions.map(x => `<div>${x.current ? '<b>cette session</b> · ' : ''}${esc(x.ip)} · ${esc(brw(x.agent))} · ouverte le ${fd(x.created)}, active le ${fd(x.last_seen)}</div>`).join('') || 'Aucune';
 }
+function transferForm() {
+  return { remote_max_mbs: +$('#tr_max').value || 0, jellyfin_pct: +$('#tr_pct').value || 40, jellyfin_url: $('#jf_url').value.trim(),
+           jellyfin_key: $('#jf_key').value, jellyfin2_url: $('#jf2_url').value.trim(), jellyfin2_key: $('#jf2_key').value, relay_ips: $('#tr_relay').value.trim() };
+}
+
 async function loadSettings() {
   const d = await api('GET', '/api/settings');
   if (!S.sections) S.sections = (await api('GET', '/api/settings/sections').catch(() => ({ sections: [] }))).sections;
@@ -856,6 +861,16 @@ async function loadSettings() {
     <label>Destinataire <input id="nt_to" placeholder="admin" value="${esc((s.notify || {}).recipient || 'admin')}"></label>
     <div class="presets"><button class="btn small" id="nt_test">Envoyer un message de test</button></div>
     <p class="hint">Le hub prévient quand un host est hors ligne depuis 30 min (et quand il revient), quand une carte NVIDIA tombe en panne, en cas de pic d'échecs (10 dans l'heure), si le dossier de transit devient indisponible, et quand la quarantaine dépasse son seuil. Vide : aucune alerte.</p></div>
+  <div class="card"><h3>Débit vers les hosts à distance</h3>
+    <label>Débit maximal, tous hosts à distance confondus (Mo/s, 0 = sans limite) <input id="tr_max" type="number" min="0" max="10000" step="1" value="${(s.transfer || {}).remote_max_mbs ?? 25}"></label>
+    <label>Pendant une lecture Jellyfin depuis l'extérieur, garder (% du débit maximal) <input id="tr_pct" type="number" min="5" max="100" value="${(s.transfer || {}).jellyfin_pct ?? 40}"></label>
+    <label>Adresse de Jellyfin <input id="jf_url" placeholder="http://192.168.1.121:8096" value="${esc((s.transfer || {}).jellyfin_url || '')}"></label>
+    <label>Clé API Jellyfin (lecture des sessions) <input id="jf_key" type="password" autocomplete="off" value="${esc((s.transfer || {}).jellyfin_key || '')}" placeholder="Jellyfin → Tableau de bord → Clés API"></label>
+    <label>Second serveur Jellyfin (optionnel) <input id="jf2_url" placeholder="http://192.168.1.121:18096" value="${esc((s.transfer || {}).jellyfin2_url || '')}"></label>
+    <label>Clé API du second serveur <input id="jf2_key" type="password" autocomplete="off" value="${esc((s.transfer || {}).jellyfin2_key || '')}"></label>
+    <label>Adresses du relais des spectateurs extérieurs (optionnel) <input id="tr_relay" placeholder="10.66.0.1" value="${esc((s.transfer || {}).relay_ips || '')}"></label>
+    <div class="presets"><button class="btn small" id="jf_test">Tester Jellyfin</button><button class="btn small" id="jf2_test">Tester le second serveur</button></div>
+    <p class="hint">Les sources partent vers les hosts à distance par la ligne montante de la maison, celle qui sert aussi Jellyfin. Le hub plafonne leur débit total et le réduit tant que quelqu'un regarde de l'extérieur (adresse publique, ou adresse du relais indiquée ci-dessus). Les hosts du réseau local et les résultats qui reviennent ne sont pas limités.</p></div>
   <div class="card"><h3>Mot de passe</h3>
     <label>Ancien <input id="pw_old" type="password" autocomplete="current-password"></label>
     <label>Nouveau (8 caractères minimum) <input id="pw_new" type="password" autocomplete="new-password"></label>
@@ -887,7 +902,7 @@ $('#settingsForm').onclick = async e => {
         rename: { enabled: $('#rn_en').checked, strip_tag: $('#rn_tag').checked, pad3: $('#rn_pad').checked },
         tolerance_s: +$('#tol').value, min_gain_pct: +$('#gain').value, max_attempts: +$('#att').value,
         av1: { reencode: $('#av1_en').checked, max_growth_pct: +$('#av1_grow').value },
-        scan: { level: $('#scan_level').value, concurrency: +$('#scan_conc').value }, lease_s: +$('#lease').value, sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked }, radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked }, posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value }, public_url: $('#pub').value.trim(), remote_url: $('#rem_url').value.trim(), notify: { url: $('#nt_url').value.trim(), recipient: $('#nt_to').value.trim() || 'admin' }, quarantine_alert_gb: +$('#q_alert').value || 0
+        scan: { level: $('#scan_level').value, concurrency: +$('#scan_conc').value }, lease_s: +$('#lease').value, sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked }, radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked }, posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value }, public_url: $('#pub').value.trim(), remote_url: $('#rem_url').value.trim(), notify: { url: $('#nt_url').value.trim(), recipient: $('#nt_to').value.trim() || 'admin' }, transfer: transferForm(), quarantine_alert_gb: +$('#q_alert').value || 0
       });
       toast('Paramètres enregistrés.'); loadSettings();
     }
@@ -915,6 +930,14 @@ $('#settingsForm').onclick = async e => {
     if (id === 'po_test') {
       await api('PUT', '/api/settings', { posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value } });
       const r = await api('POST', '/api/settings/posters-test'); toast('Affiches : ' + Object.entries(r).map(([k, v]) => k.toUpperCase() + ' ' + v).join(' · '), 6000);
+    }
+    if (id === 'jf_test') {
+      const r = await api('POST', '/api/settings/jellyfin-test', { url: $('#jf_url').value.trim(), key: $('#jf_key').value });
+      toast(`Jellyfin répond : ${r.sessions} session(s), ${r.watching} lecture(s) depuis l'extérieur`, 6000);
+    }
+    if (id === 'jf2_test') {
+      const r = await api('POST', '/api/settings/jellyfin-test', { slot: 2, url: $('#jf2_url').value.trim(), key: $('#jf2_key').value });
+      toast(`Second Jellyfin : ${r.sessions} session(s), ${r.watching} lecture(s) depuis l'extérieur`, 6000);
     }
     if (id === 'nt_test') {
       await api('PUT', '/api/settings', { notify: { url: $('#nt_url').value.trim(), recipient: $('#nt_to').value.trim() || 'admin' } });

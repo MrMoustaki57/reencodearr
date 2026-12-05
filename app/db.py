@@ -102,6 +102,12 @@ def init(path):
     if 'remote' not in {r[1] for r in _conn.execute('PRAGMA table_info(enroll_codes)')}:   # hub 1.23.0
         # code d'installation d'un host a distance : le script et le host utilisent l'adresse remote_url
         _conn.execute('ALTER TABLE enroll_codes ADD COLUMN remote INTEGER DEFAULT 0')
+    if 'urgent' not in {r[1] for r in _conn.execute('PRAGMA table_info(jobs)')}:   # hub 1.29.0 : repartition
+        # urgent : fichier passe en tete (priorite, relance « en tete ») ; avoid_* : machine a eviter apres une
+        # erreur passagere ; free_retries : reprises sans penalite deja accordees
+        for col in ('urgent INTEGER DEFAULT 0', 'avoid_host INTEGER', 'avoid_until REAL',
+                    'free_retries INTEGER DEFAULT 0'):
+            _conn.execute('ALTER TABLE jobs ADD COLUMN ' + col)
     if 'ip' not in {r[1] for r in _conn.execute('PRAGMA table_info(sessions)')}:   # hub 1.21.0 : sessions ouvertes
         for col in ('ip TEXT', 'agent TEXT', 'created REAL', 'last_seen REAL'):
             _conn.execute('ALTER TABLE sessions ADD COLUMN ' + col)

@@ -111,7 +111,7 @@ def prioritize_job(job_id, force=False):
         if not j:
             return {'ok': False, 'preempted': None}
         head = _head_batch(c)
-        c.execute('UPDATE jobs SET batch=? WHERE id=?', (head - 2, job_id))
+        c.execute('UPDATE jobs SET batch=?,urgent=1 WHERE id=?', (head - 2, job_id))
         if not force:
             return {'ok': True, 'preempted': None}
         now = time.time()
@@ -132,7 +132,7 @@ def prioritize_job(job_id, force=False):
                       "ORDER BY phase='encode',progress,started DESC LIMIT 1").fetchone()
         if not v:
             return {'ok': True, 'preempted': None}
-        c.execute('UPDATE jobs SET cancel=2,batch=? WHERE id=?', (head - 1, v['id']))
+        c.execute('UPDATE jobs SET cancel=2,batch=?,urgent=1 WHERE id=?', (head - 1, v['id']))
         return {'ok': True, 'preempted': v['id']}
 
 
@@ -151,15 +151,16 @@ def retry_job(job_id, front=False):
     with db.tx() as c:
         batch = _head_batch(c) - 1 if front else None
     try:
-        db.run('INSERT INTO jobs(path,series,batch,status,created,src_size,src_mtime) VALUES(?,?,?,?,?,?,?)',
+        db.run('INSERT INTO jobs(path,series,batch,status,created,src_size,src_mtime,urgent) VALUES(?,?,?,?,?,?,?,?)',
                (j['path'], j['series'], batch if front else _batch_for(j['series']), 'queued', time.time(),
-                e['size'], e['mtime']))
+                e['size'], e['mtime'], 1 if front else 0))
     except sqlite3.IntegrityError:
         if not front:
             return False
         # deja en file (relance precedente) : on l'avance seulement
         with db.tx() as c:
-            return c.execute("UPDATE jobs SET batch=? WHERE path=? AND status='queued'", (batch, j['path'])).rowcount > 0
+            return c.execute("UPDATE jobs SET batch=?,urgent=1 WHERE path=? AND status='queued'",
+                             (batch, j['path'])).rowcount > 0
     return True
 
 
@@ -282,6 +283,38 @@ def backup_loop():
         time.sleep(3600)
 
 
+WINDOW = 20         # repartition : choix parmi les 20 premiers fichiers de la file
+_SPEED = {'t': 0, 'cls': {}}
+
+
+def host_speed_class(host_id, c=None):
+    """'fast', 'slow' ou '' : debit d'un host (Go de source traites par heure, transferts compris) compare aux
+    autres, sur les 7 derniers jours. Un host a distance au reseau lent ressort lent, comme un vieux GPU."""
+    now = time.time()
+    if now - _SPEED['t'] > 600:
+        q = (c.execute if c else lambda sql, a: db.q(sql, a))
+        rows = q("SELECT host_id, SUM(src_size) s, SUM(finished-started) t, COUNT(*) n FROM jobs WHERE status='done' "
+                 "AND finished>? AND started IS NOT NULL GROUP BY host_id", (now - 7 * 86400,))
+        rates = {r['host_id']: r['s'] / r['t'] for r in rows if r['t'] and r['n'] >= 5}
+        cls = {}
+        if len(rates) >= 2:
+            vals = sorted(rates.values())
+            med = vals[len(vals) // 2] if len(vals) % 2 else (vals[len(vals) // 2 - 1] + vals[len(vals) // 2]) / 2
+            for h, r in rates.items():
+                cls[h] = 'fast' if r >= med * 1.4 else 'slow' if r <= med / 1.4 else ''
+        _SPEED.update(t=now, cls=cls)
+    return _SPEED['cls'].get(host_id, '')
+
+
+def _pick(cands, speed):
+    """Fichier a donner : le premier de la file, sauf qu'un host rapide prend le plus gros et un host lent le plus
+    petit des WINDOW premiers. Un fichier passe en tete (urgent) part toujours en premier."""
+    if cands[0][0]['urgent'] or not speed:
+        return cands[0]
+    key = lambda je: je[0]['src_size'] or 0  # noqa: E731
+    return max(cands, key=key) if speed == 'fast' else min(cands, key=key)
+
+
 def claim(host, gpu, ahead=False):
     """Reserve atomiquement le plus ancien episode en attente pour (hote, gpu). Un seul agent peut gagner.
     ahead (agent >= 1.15.0) : l'agent telecharge le fichier suivant et envoie le precedent pendant qu'il encode ;
@@ -297,41 +330,52 @@ def claim(host, gpu, ahead=False):
         if busy >= (AHEAD_MAX if ahead else 1):
             return None
         max_bytes, max_h = _limits(host)
-        after = (-1, -1)        # (batch, id) du dernier job ecarte : on passe au suivant dans l'ordre de la file
-        while True:
-            sql, args = "SELECT * FROM jobs WHERE status='queued' AND (batch,id) > (?,?)", list(after)
-            if max_bytes:       # host limite (PC a distance...) : les fichiers trop gros restent aux autres hosts
-                sql += ' AND src_size <= ?'
-                args.append(max_bytes)
-            j = c.execute(sql + ' ORDER BY batch,id LIMIT 1', args).fetchone()
-            if not j:
-                return None
+        now = time.time()
+        # fichier repris apres une erreur de ce host : il l'evite une heure, s'il y a une autre machine en ligne
+        others = c.execute('SELECT 1 FROM hosts WHERE enabled=1 AND id!=? AND last_seen>?',
+                           (host['id'], now - 45)).fetchone()
+        sql = "SELECT * FROM jobs WHERE status='queued'"
+        args = []
+        if others:
+            sql += ' AND NOT (avoid_host IS ? AND avoid_until > ?)'
+            args += [host['id'], now]
+        if max_bytes:       # host limite (PC a distance...) : les fichiers trop gros restent aux autres hosts
+            sql += ' AND src_size <= ?'
+            args.append(max_bytes)
+        # les WINDOW premiers fichiers de la file, dans l'ordre ; un fichier passe en tete (urgent) part en premier
+        rows = c.execute(sql + ' ORDER BY urgent DESC, batch, id LIMIT ?', args + [WINDOW * 3]).fetchall()
+        cands = []
+        for j in rows:
             e = c.execute('SELECT size,mtime,probe,codec FROM episodes WHERE path=?', (j['path'],)).fetchone()
             if not e or (e['size'], e['mtime']) != (j['src_size'], j['src_mtime']):
                 c.execute("UPDATE jobs SET status='canceled',error=?,finished=? WHERE id=?",
                           ('source modifiee ou absente, relancer', time.time(), j['id']))
                 continue
             if max_h and _too_big(json.loads(e['probe'] or '{}'), max_h):
-                after = (j['batch'], j['id'])
                 continue
-            now = time.time()
-            token = secrets.token_hex(8)
-            c.execute("UPDATE jobs SET status='claimed',host_id=?,gpu=?,started=?,lease_until=?,attempts=attempts+1,"
-                      "progress=0,phase='',speed='',error='',claim_token=? WHERE id=?",
-                      (host['id'], str(gpu), now, now + s['lease_s'], token, j['id']))
-            probe = json.loads(e['probe'] or '{}')
-            dur = probe.get('duration') or 0
-            kbps = int(j['src_size'] * 8 / dur / 1000 * 0.9) if dur else 0     # debit video approximatif de la source
-            if e['codec'] in config.AV1_CODECS:
-                kbps = 0    # AV1 -> HEVC : pas de plafond de debit, le fichier peut grossir (limite verifiee au retour)
-            journal.info('queue', 'job %d reserve par %s (GPU %s) : %s' % (j['id'], host['name'], gpu, j['path']))
-            movie = library.is_movie(j['path'])
-            return {'id': j['id'], 'path': j['path'], 'series': j['series'], 'size': j['src_size'],
-                    # chemin relatif a la racine des films ou des series : un agent qui voit le partage des medias
-                    # lit la source directement au lieu de la telecharger (agent >= 1.10.0)
-                    'kind': 'movie' if movie else 'series',
-                    'rel': j['path'][len(config.MOVIE_PREFIX):] if movie else j['path'],
-                    'duration': probe.get('duration', 0), 'quality': s['quality'], 'video_kbps': kbps, 'token': token}
+            cands.append((j, e))
+            if len(cands) >= WINDOW:
+                break
+        if not cands:
+            return None
+        j, e = _pick(cands, host_speed_class(host['id'], c))
+        token = secrets.token_hex(8)
+        c.execute("UPDATE jobs SET status='claimed',host_id=?,gpu=?,started=?,lease_until=?,attempts=attempts+1,"
+                  "progress=0,phase='',speed='',error='',claim_token=? WHERE id=?",
+                  (host['id'], str(gpu), now, now + s['lease_s'], token, j['id']))
+        probe = json.loads(e['probe'] or '{}')
+        dur = probe.get('duration') or 0
+        kbps = int(j['src_size'] * 8 / dur / 1000 * 0.9) if dur else 0     # debit video approximatif de la source
+        if e['codec'] in config.AV1_CODECS:
+            kbps = 0    # AV1 -> HEVC : pas de plafond de debit, le fichier peut grossir (limite verifiee au retour)
+        journal.info('queue', 'job %d reserve par %s (GPU %s) : %s' % (j['id'], host['name'], gpu, j['path']))
+        movie = library.is_movie(j['path'])
+        return {'id': j['id'], 'path': j['path'], 'series': j['series'], 'size': j['src_size'],
+                # chemin relatif a la racine des films ou des series : un agent qui voit le partage des medias
+                # lit la source directement au lieu de la telecharger (agent >= 1.10.0)
+                'kind': 'movie' if movie else 'series',
+                'rel': j['path'][len(config.MOVIE_PREFIX):] if movie else j['path'],
+                'duration': probe.get('duration', 0), 'quality': s['quality'], 'video_kbps': kbps, 'token': token}
 
 
 def owns(j, host_id, token):
@@ -374,6 +418,9 @@ def fail(job_id, host_id, reason, final=False, token=None, requeue=False, skip=F
         _fail(job_id, host_id, reason, final, token, requeue, skip)
 
 
+FREE_RETRIES = 3     # reprises sans penalite apres une erreur de machine (pilote, reseau), par fichier
+
+
 def _fail(job_id, host_id, reason, final, token, requeue=False, skip=False):
     j = db.one('SELECT * FROM jobs WHERE id=?', (job_id,))
     # Un job deja recu ('verifying') appartient au hub : un echec signale par l'agent (reponse a l'envoi perdue,
@@ -407,6 +454,14 @@ def _fail(job_id, host_id, reason, final, token, requeue=False, skip=False):
     elif j['cancel']:
         journal.info('queue', 'job %d annule (%s)' % (job_id, j['path'].rsplit('/', 1)[-1]))
         db.run("UPDATE jobs SET status='canceled',finished=?,error='annule' WHERE id=?", (time.time(), job_id))
+    elif not final and cause_of(reason) in ('gpu', 'network') and (j['free_retries'] or 0) < FREE_RETRIES:
+        # erreur de la machine (pilote plante, reseau coupe, PC eteint) et non du fichier : il repart sur une autre
+        # machine sans compter de tentative ; ce host l'evite pendant une heure
+        journal.warn('queue', 'job %d (%s) : %s -> repart sur une autre machine (erreur passagere, sans penalite)' % (
+            job_id, j['path'].rsplit('/', 1)[-1], reason))
+        db.run("UPDATE jobs SET status='queued',host_id=NULL,gpu=NULL,progress=0,phase='',speed='',cancel=0,"
+               "attempts=MAX(attempts-1,0),free_retries=free_retries+1,avoid_host=?,avoid_until=?,error=? WHERE id=?",
+               (j['host_id'], time.time() + 3600, 'repris ailleurs : ' + reason, job_id))
     elif not final and j['attempts'] < db.get_settings()['max_attempts']:
         journal.warn('queue', 'job %d (%s) : %s -> remis en file (tentative %d/%d)' % (
             job_id, j['path'].rsplit('/', 1)[-1], reason, j['attempts'], db.get_settings()['max_attempts']))
@@ -423,7 +478,7 @@ def _fail(job_id, host_id, reason, final, token, requeue=False, skip=False):
 CAUSES = [
     ('gpu', 'GPU ou pilote', "L'encodeur matériel a refusé de démarrer : vérifiez le pilote et l'état du GPU dans "
      "l'onglet Hosts. Relancez une fois le host réparé.",
-     ('nvenc', 'cuda', 'qsv', 'vaapi', 'amf', 'no capable devices', 'out of memory', 'openencodesession',
+     ('nvenc', 'cuda', 'cuinit', 'nvidia', 'qsv', 'vaapi', 'amf', 'no capable devices', 'out of memory', 'openencodesession',
       'device creation failed', 'driver')),
     ('disk', 'Espace disque', "Un agent manquait de place pour la source et le résultat. Libérez de l'espace "
      "puis relancez.", ('espace disque', 'no space left')),

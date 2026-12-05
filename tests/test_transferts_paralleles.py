@@ -217,4 +217,35 @@ assert t[('dl+', 10)] < t[('up-', 9)] and any(claims), (events, claims)
 agent.STATE['policy'] = {}
 ok('host a distance : le fichier suivant arrive pendant l encodage meme si le telechargement est rapide')
 
+# ------------------------------------------------------------------ controle du resultat en arriere-plan (1.15.2)
+def slow_check(out, gpu):
+    jid = [j for j, src in cmd_dest.items() if os.path.dirname(src) == os.path.dirname(out)][-1]
+    ev('chk+', jid)
+    time.sleep(0.3)
+    ev('chk-', jid)
+    return None
+
+
+agent.STOP.clear()
+agent.STATE['policy'] = {'remote': True}
+agent.check_decode = slow_check
+events.clear()
+held.clear()
+claims.clear()
+queue[:] = [{'id': i, 'path': 'S/%d.mkv' % i, 'series': 'S', 'size': 10, 'token': 't%d' % i} for i in (11, 12)]
+th = threading.Thread(target=agent.worker_loop, args=('0',), daemon=True)
+th.start()
+deadline = time.time() + 10
+while time.time() < deadline and len([e for e in events if e[1] == 'up-']) < 2:
+    time.sleep(0.05)
+agent.STOP.set()
+th.join(5)
+t = {(e[1], e[2]): e[0] for e in events}
+assert t[('enc+', 12)] < t[('chk-', 11)], 'le 12 s encode pendant le controle du 11'
+assert t[('chk-', 11)] <= t[('up+', 11)] and t[('chk-', 12)] <= t[('up+', 12)], 'controle avant envoi'
+assert sorted(e[2] for e in events if e[1] == 'up-') == [11, 12], events
+agent.STATE['policy'] = {}
+agent.check_decode = lambda out, gpu: None
+ok('host a distance : le controle du resultat se fait avec l envoi, le GPU enchaine sur le suivant')
+
 print('tests transferts en parallele : OK')

@@ -1007,6 +1007,79 @@ def download(job, dest, report):
         raise RuntimeError('telechargement incomplet (%d/%d)' % (st['done'], total))
 
 
+PARALLEL_PARTS = 4             # connexions simultanees pour une grosse source (long trajet : relais, autre pays)
+PARALLEL_MIN = 256 << 20       # en dessous, une seule connexion suffit
+
+
+class NoRange(Exception):
+    """Le serveur ignore les requetes Range : telechargement classique."""
+
+
+def download_parallel(job, dest, report, parts=PARALLEL_PARTS):
+    """Telecharge la source en plusieurs morceaux a la fois (requetes Range). Sur un long trajet, chaque connexion
+    plafonne (latence) : 4 connexions vont jusqu'a 2 fois plus vite. Chaque morceau reprend ou il en etait apres une
+    coupure. Repli sur download() si le hub ne sait pas servir de morceaux."""
+    total = job.get('size') or 0
+    if parts < 2 or total < PARALLEL_MIN:
+        return download(job, dest, report)
+    step = -(-total // parts)
+    ranges = [(i * step, min(total, (i + 1) * step) - 1) for i in range(parts)]
+    done = [0] * parts
+    errors = []
+    with open(dest, 'wb') as f:
+        f.truncate(total)
+    with KeepAlive(report, 'download', lambda: sum(done) / total * 100) as ka:
+        report(0, 'download', '')
+
+        def worker(i):
+            a, b = ranges[i]
+            tries = 0
+            while a + done[i] <= b and not errors and not ka.cancel.is_set():
+                h = headers(job)
+                h['Range'] = 'bytes=%d-%d' % (a + done[i], b)
+                req = urllib.request.Request('%s/api/agent/jobs/%d/source' % (CFG['hub'], job['id']), headers=h)
+                try:
+                    with urllib.request.urlopen(req, timeout=60) as r, open(dest, 'r+b') as f:
+                        if r.status != 206:
+                            raise NoRange()
+                        f.seek(a + done[i])
+                        while a + done[i] <= b:
+                            if ka.cancel.is_set() or errors:
+                                return
+                            chunk = r.read(min(1 << 20, b + 1 - a - done[i]))
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                            done[i] += len(chunk)
+                    tries = 0
+                except NoRange as e:
+                    errors.append(e)
+                    return
+                except Exception as e:
+                    tries += 1
+                    if ka.cancel.is_set():
+                        return
+                    if not _transient(e) or tries > TRANSFER_TRIES:
+                        errors.append(e)
+                        return
+                    _retry_wait(tries, 'telechargement du job %d (morceau %d)' % (job['id'], i + 1), e)
+
+        threads = [threading.Thread(target=worker, args=(i,), daemon=True) for i in range(parts)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    if ka.cancel.is_set():
+        raise RuntimeError('annule')
+    if errors and isinstance(errors[0], NoRange):
+        log('job %d : le hub ne sert pas de morceaux, telechargement en une connexion' % job['id'])
+        return download(job, dest, report)
+    if errors:
+        raise errors[0]
+    if sum(done) != total:
+        raise RuntimeError('telechargement incomplet (%d/%d)' % (sum(done), total))
+
+
 class BigBlocks:
     """Lecture par blocs de 1 Mo : http.client envoie sinon un fichier par blocs de 8 Ko (beaucoup d'appels
     systeme pour plusieurs Go). limit : nombre d'octets a lire au plus (un morceau de l'envoi)."""
@@ -2128,8 +2201,11 @@ class Task:
                 self.report(0, 'encode', '')
             else:
                 t0 = time.time()
-                download(job, self.src, self.report)
+                # host a distance (ou deja lent) : plusieurs connexions a la fois
+                slow = (STATE.get('policy') or {}).get('remote') or SPEED['slow']
+                (download_parallel if slow else download)(job, self.src, self.report)
                 self.downloaded, self.dl_seconds = True, time.time() - t0
+                SPEED['slow'] = self.dl_seconds >= PIPELINE_MIN_S
             return True
         except Exception as e:
             return self.fail(str(e)[:250])
@@ -2201,6 +2277,7 @@ TRANSFERS = set()       # jobs telecharges d'avance ou en cours d'envoi en arrie
 # plus de PIPELINE_MIN_S secondes (host a distance), l'agent telecharge le fichier suivant et envoie le precedent
 # pendant qu'il encode. Le GPU n'attend plus le reseau.
 PIPELINE_MIN_S = 60
+SPEED = {'slow': False}     # dernier telechargement lent : le suivant se fait en plusieurs connexions
 
 
 def self_update():

@@ -267,6 +267,9 @@ par GPU (un à l'encodage, le suivant prêt, le précédent en cours d'envoi) et
 En pause, ou si le host est désactivé, le fichier téléchargé d'avance retourne au hub sans compter comme un échec.
 Sur le réseau local, rien ne change : un fichier à la fois.
 
+Pour un host à distance (ou après un téléchargement lent), une source de plus de 256 Mo arrive en 4 morceaux
+simultanés : sur un long trajet, chaque connexion plafonne, et 4 connexions vont jusqu'à 2 fois plus vite.
+
 ## 4K HDR, Dolby Vision et AV1
 
 L'agent 1.12.0 garde le HDR des sources 10 bits, quel que soit le GPU :

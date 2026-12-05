@@ -1,0 +1,18 @@
+# Versions exactes installees dans l'image du hub (relevees sur la prod 1.25.8, Python 3.12).
+# requirements.txt donne les bornes ; ce fichier fige ce qui a ete teste. Une mise a jour se fait volontairement :
+#   pip install -r requirements.txt && pip freeze > requirements.lock   (puis CI : tests + bout en bout)
+# Pourquoi : le 4 dec. 2026, opentelemetry-api 1.46.0, sortie le jour meme, a fait repondre 500 a toute requete.
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+click==8.5.1
+fastapi==0.165.1
+h11==0.16.0
+idna==3.21
+opentelemetry-api==1.45.3
+pydantic==2.14.4
+pydantic_core==2.50.5
+starlette==1.10.0
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+uvicorn==0.55.0

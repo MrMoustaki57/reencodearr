@@ -136,7 +136,9 @@ def prioritize_job(job_id, force=False):
         return {'ok': True, 'preempted': v['id']}
 
 
-def retry_job(job_id):
+def retry_job(job_id, front=False):
+    """Remet le fichier en file. front : en tete de file (devant les milliers de jobs deja en attente) ; un fichier
+    deja en file y est alors deplace."""
     j = db.one('SELECT * FROM jobs WHERE id=?', (job_id,))
     if not j or j['status'] not in ('failed', 'canceled', 'skipped'):
         return False
@@ -146,11 +148,18 @@ def retry_job(job_id):
     keep = [i for i in json.loads(db.one('SELECT issues FROM episodes WHERE path=?', (j['path'],))['issues'])
             if i.get('src') not in ('encode', 'skip')]
     db.run("UPDATE episodes SET bad=?,issues=? WHERE path=?", (1 if library.is_bad(keep) else 0, json.dumps(keep), j['path']))
+    with db.tx() as c:
+        batch = _head_batch(c) - 1 if front else None
     try:
         db.run('INSERT INTO jobs(path,series,batch,status,created,src_size,src_mtime) VALUES(?,?,?,?,?,?,?)',
-               (j['path'], j['series'], _batch_for(j['series']), 'queued', time.time(), e['size'], e['mtime']))
+               (j['path'], j['series'], batch if front else _batch_for(j['series']), 'queued', time.time(),
+                e['size'], e['mtime']))
     except sqlite3.IntegrityError:
-        return False
+        if not front:
+            return False
+        # deja en file (relance precedente) : on l'avance seulement
+        with db.tx() as c:
+            return c.execute("UPDATE jobs SET batch=? WHERE path=? AND status='queued'", (batch, j['path'])).rowcount > 0
     return True
 
 
@@ -177,12 +186,108 @@ def _too_big(probe, max_h):
 AHEAD_MAX = 3      # par GPU : un fichier encode, le suivant telecharge d'avance, le precedent en cours d'envoi
 
 
+# ------------------------------------------------------------------ surveillance du dossier de transit
+# Le 04/12, le dossier de transit (partage NFS) a disparu : chaque envoi d'un agent restait bloque sur le disque et le
+# hub entier s'est fige sans un message. Il est verifie chaque minute : s'il manque ou ne repond plus, plus aucun
+# fichier n'est distribue et l'en-tete l'affiche ; tout reprend seul quand il revient.
+STAGING = {'ok': True, 'why': '', 'probe': None}
+STAGING_TIMEOUT = 15
+STAGING_EVERY = 60
+
+
+def _staging_probe(box):
+    try:
+        if not os.path.isdir(config.STAGING_DIR):
+            box['err'] = 'dossier absent'
+            return
+        p = os.path.join(config.STAGING_DIR, '.rh-check')
+        with open(p, 'w') as f:
+            f.write('ok')
+        os.remove(p)
+    except OSError as e:
+        box['err'] = e.strerror or str(e)
+    finally:
+        box['done'] = True
+
+
+def check_staging():
+    """Ecrit et efface un petit fichier dans le dossier de transit, sans jamais bloquer : un partage reseau fige
+    bloquerait ce thread pour toujours, on ne relance donc pas de test tant que le precedent n'est pas revenu."""
+    prev = STAGING['probe']
+    if prev is not None and not prev.get('done'):
+        box = prev
+    else:
+        box = {}
+        STAGING['probe'] = box
+        threading.Thread(target=_staging_probe, args=(box,), daemon=True, name='staging-check').start()
+    deadline = time.time() + STAGING_TIMEOUT
+    while not box.get('done') and time.time() < deadline:
+        time.sleep(0.2)
+    why = '' if box.get('done') and not box.get('err') else box.get('err') or 'ne repond plus (partage reseau fige ?)'
+    if why and STAGING['ok']:
+        journal.error('system', 'dossier de transit %s : %s ; plus aucun fichier distribue' % (config.STAGING_DIR, why))
+    elif not why and not STAGING['ok']:
+        journal.info('system', 'dossier de transit de nouveau disponible : la file reprend')
+    STAGING.update(ok=not why, why=why)
+    return STAGING['ok']
+
+
+def staging_loop():
+    while True:
+        try:
+            check_staging()
+        except Exception as e:
+            print('staging_loop :', e, flush=True)
+        time.sleep(STAGING_EVERY)
+
+
+def staging_alert():
+    if STAGING['ok']:
+        return None
+    return ('Dossier de transit %s indisponible (%s) : aucun fichier n\'est distribué. Vérifiez le partage ; '
+            'tout reprend seul quand il revient.' % (config.STAGING_DIR, STAGING['why']))
+
+
+# ------------------------------------------------------------------ sauvegarde quotidienne de la base
+BACKUP_KEEP = 7
+
+
+def backup_db():
+    """Copie coherente de hub.db (API de sauvegarde de SQLite, base en service) dans DATA_DIR/backups, 7 jours."""
+    d = os.path.join(config.DATA_DIR, 'backups')
+    os.makedirs(d, exist_ok=True)
+    dest = os.path.join(d, 'hub-%s.db' % time.strftime('%Y%m%d'))
+    if os.path.exists(dest):
+        return None
+    tmp = dest + '.tmp'
+    target = sqlite3.connect(tmp)
+    try:
+        db.backup_to(target)
+    finally:
+        target.close()
+    os.replace(tmp, dest)
+    old = sorted(f for f in os.listdir(d) if f.startswith('hub-') and f.endswith('.db'))
+    for f in old[:-BACKUP_KEEP]:
+        os.remove(os.path.join(d, f))
+    journal.info('system', 'sauvegarde de la base : %s' % dest)
+    return dest
+
+
+def backup_loop():
+    while True:
+        try:
+            backup_db()
+        except Exception as e:
+            journal.error('system', 'sauvegarde de la base impossible : %s' % e)
+        time.sleep(3600)
+
+
 def claim(host, gpu, ahead=False):
     """Reserve atomiquement le plus ancien episode en attente pour (hote, gpu). Un seul agent peut gagner.
     ahead (agent >= 1.15.0) : l'agent telecharge le fichier suivant et envoie le precedent pendant qu'il encode ;
     jusqu'a AHEAD_MAX jobs par GPU au lieu d'un seul."""
     s = db.get_settings()
-    if s['paused'] or not host['enabled']:
+    if s['paused'] or not host['enabled'] or not STAGING['ok']:
         return None
     if str(gpu) not in json.loads(host['gpus_enabled'] or '[]'):
         return None
@@ -365,9 +470,9 @@ def failures_count():
     return db.one('SELECT COUNT(*) AS n FROM (%s)' % _OPEN_FAILURES)['n']
 
 
-def retry_failures(ids):
+def retry_failures(ids, front=False):
     """Relance des echecs (ids de jobs) ; renvoie le nombre remis en file."""
-    return sum(1 for i in ids if retry_job(int(i)))
+    return sum(1 for i in ids if retry_job(int(i), front))
 
 
 def dismiss_failures(ids):
@@ -720,3 +825,5 @@ def start_background():
     threading.Thread(target=verify_loop, daemon=True, name='verify').start()
     threading.Thread(target=reaper_loop, daemon=True, name='reaper').start()
     threading.Thread(target=quarantine_loop, daemon=True, name='quarantine').start()
+    threading.Thread(target=staging_loop, daemon=True, name='staging').start()
+    threading.Thread(target=backup_loop, daemon=True, name='backup').start()

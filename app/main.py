@@ -356,9 +356,9 @@ def _queued():
 @app.get('/api/status')
 def status(user=Depends(ui)):
     """Etat leger pour l'en-tete (compteur de la file), interroge toutes les 3 s."""
-    alert = jobs.quarantine_alert()
+    alerts = [a for a in (jobs.staging_alert(), jobs.quarantine_alert()) if a]
     return {'queued': _queued(), 'paused': db.get_settings()['paused'], 'failures': jobs.failures_count(),
-            'alerts': [alert] if alert else []}
+            'alerts': alerts}
 
 
 @app.get('/api/series')
@@ -632,9 +632,11 @@ def _failure_ids(b):
 
 @app.post('/api/failures/retry')
 async def failures_retry(request: Request, user=Depends(ui)):
-    ids = _failure_ids(await _json(request))
-    n = jobs.retry_failures(ids)
-    journal.info('queue', '%s relance %d echec(s) sur %d' % (user, n, len(ids)))
+    b = await _json(request)
+    ids = _failure_ids(b)
+    front = b.get('front') is True
+    n = jobs.retry_failures(ids, front)
+    journal.info('queue', '%s relance %d echec(s) sur %d%s' % (user, n, len(ids), ' en tete de file' if front else ''))
     return {'retried': n, 'paused': db.get_settings()['paused']}
 
 

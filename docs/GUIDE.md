@@ -358,6 +358,18 @@ bibliothèque, comme `/series/.reencodearr-staging` (valeur de `docker-compose.y
 le fichier remplacé, le résultat y est simplement renommé au lieu d'être recopié. Les dossiers cachés sont ignorés par
 le scan de Reencodearr et par Jellyfin.
 
+Le hub vérifie ce dossier chaque minute (écriture d'un petit fichier). S'il disparaît ou ne répond plus (partage réseau
+figé), plus aucun fichier n'est distribué, l'en-tête de l'interface l'indique et le journal le note ; tout reprend seul
+quand il revient.
+
+### Sauvegarde de la base
+
+Chaque jour, le hub copie `hub.db` dans `/data/backups/hub-AAAAMMJJ.db` (copie à chaud, cohérente) et garde les
+7 dernières. Pour revenir à une sauvegarde : arrêter le hub, remplacer `/data/hub.db` par la copie, relancer.
+
+Avant une maintenance, mettez la file en pause : l'onglet File d'attente affiche les fichiers encore en cours, puis
+« maintenance possible » quand il n'y en a plus.
+
 ## Déménager le hub
 
 Le hub annonce son **URL publique** (onglet Réglages) aux agents à chaque heartbeat. Un agent 1.7.0 ou plus récent qui

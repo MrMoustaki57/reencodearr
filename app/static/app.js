@@ -546,9 +546,10 @@ async function loadHosts() {
   if (S.hash.hosts === h) return; S.hash.hosts = h;
   if (document.activeElement && document.activeElement.closest('#hostList') && document.activeElement.type === 'checkbox') return;
   $('#hostList').innerHTML = d.hosts.length ? d.hosts.map(hs => `<div class="host" data-id="${esc(hs.id)}">
-    <h3 class="host-head"><span class="dot ${hs.online ? 'on' : ''}" title="${hs.online ? 'en ligne' : 'hors ligne'}"></span>${esc(hs.name)}<span class="grow"></span>
+    <h3 class="host-head"><span class="dot ${hostState(hs).cls}" title="${esc(hostState(hs).title)}"></span>${esc(hs.name)}<span class="grow"></span>
+      <span class="hstate ${hostState(hs).cls}" title="${esc(hostState(hs).title)}">${esc(hostState(hs).label)}</span>
       <label class="sort small-row"><input type="checkbox" data-enabled ${hs.enabled ? 'checked' : ''}> actif</label></h3>
-    <div class="muted">${hs.online ? 'en ligne' : 'hors ligne'} · ${esc(hs.platform || '')} · agent ${esc(hs.agent_version || '?')} ${hs.reusable_key ? ' · machine non persistante' : ''} ${hs.nvenc !== null || !(hs.qsv || hs.vaapi || hs.amf) ? ` · NVENC ${hs.nvenc ? 'oui' : '<span class="warn-txt">ne fonctionne pas</span>'}` : ''}${hs.qsv ? ' · Quick Sync oui' : ''}${hs.vaapi ? ' · VAAPI oui' : ''}${hs.amf ? ' · AMD AMF oui' : ''}</div>${hs.nvenc === false && hs.nvenc_error ? `<div class="ep-issue">⚠ ${esc(hs.nvenc_error)} — les GPU NVIDIA de ce host ne reçoivent aucun épisode.</div>` : ''}
+    <div class="muted">${hs.online ? 'en ligne' : '<span class="warn-txt">hors ligne</span>' + (hs.last_seen ? ' (dernier contact ' + esc(agoText(hs.last_seen)) + ')' : '')} · ${esc(hs.platform || '')} · agent ${esc(hs.agent_version || '?')} ${hs.reusable_key ? ' · machine non persistante' : ''} ${hs.nvenc !== null || !(hs.qsv || hs.vaapi || hs.amf) ? ` · NVENC ${hs.nvenc ? 'oui' : '<span class="warn-txt">ne fonctionne pas</span>'}` : ''}${hs.qsv ? ' · Quick Sync oui' : ''}${hs.vaapi ? ' · VAAPI oui' : ''}${hs.amf ? ' · AMD AMF oui' : ''}</div>${hs.nvenc === false && hs.nvenc_error ? `<div class="ep-issue">⚠ ${esc(hs.nvenc_error)} — les GPU NVIDIA de ce host ne reçoivent aucun épisode.</div>` : ''}
     ${hs.gpus.map(g => `<label class="gpu"><input type="checkbox" data-gpu="${esc(g.id)}" ${hs.gpus_enabled.includes(String(g.id)) ? 'checked' : ''}>
       <span><b>${g.id === 'cpu' ? 'CPU' : g.id === 'qsv' ? 'GPU Intel' : g.id === 'vaapi' ? 'GPU VAAPI' : g.id === 'amf' ? 'GPU AMD' : 'GPU ' + esc(g.id)}</b> ${esc(g.name)}${g.mem_total ? `<small>${esc(g.mem_used)}/${esc(g.mem_total)} Mo de VRAM utilisés</small>` : g.id === 'qsv' ? '<small>encodage matériel Intel (HEVC hevc_qsv)</small>' : g.id === 'vaapi' ? '<small>encodage matériel (HEVC hevc_vaapi)</small>' : g.id === 'amf' ? '<small>encodage matériel AMD (HEVC hevc_amf)</small>' : '<small>encodage logiciel : lent, à éviter sauf besoin</small>'}
       ${hs.running.filter(r => String(r.gpu) === String(g.id)).map(r => `<small>▶ ${esc(r.series)} — ${esc(r.file)} (${Math.round(r.progress)} %, ${esc(PHASE[r.phase] || r.phase)})</small>`).join('')}</span></label>`).join('')}
@@ -556,6 +557,25 @@ async function loadHosts() {
     ${hostPolicy(hs)}
     ${hs.token_pending ? `<div class="muted">🔑 Nouveau jeton prêt : l'agent le prendra au prochain signe de vie${hs.agent_version && !/^(1\.(1[1-9]|[2-9]\d)|[2-9])/.test(hs.agent_version) ? ' (agent 1.11.0 ou plus récent nécessaire : mettez-le à jour)' : ''}.</div>` : hs.token_rotated ? `<div class="hint">Jeton renouvelé le ${new Date(hs.token_rotated * 1000).toLocaleDateString('fr-FR')}.</div>` : ''}
     <div class="host-acts"><button class="btn small danger" data-del>Retirer ce host</button><button class="btn small" data-pol>Réglages du host</button><button class="btn small" data-rot title="Donne un nouveau jeton à l'agent ; l'ancien est refusé 10 minutes après qu'il l'a pris">Renouveler le jeton</button>${hs.update.outdated && !hs.update.updating ? `<button class="btn small" data-upd ${hs.online ? '' : 'disabled title="host hors ligne"'}>Mettre à jour l'agent (${esc(hs.agent_version)} → ${esc(hs.update.latest)})</button>` : ''}</div></div>`).join('') : '<div class="empty">Aucun host. Cliquez sur « Ajouter un host ».</div>';
+}
+const HW = ['cpu', 'qsv', 'vaapi', 'amf'];
+function agoText(t) {
+  const s = Math.max(0, Date.now() / 1000 - t);
+  if (s < 90) return 'il y a ' + Math.round(s) + ' s';
+  if (s < 5400) return 'il y a ' + Math.round(s / 60) + ' min';
+  if (s < 172800) return 'il y a ' + Math.round(s / 3600) + ' h';
+  return 'le ' + new Date(t * 1000).toLocaleDateString('fr-FR');
+}
+// Etat du host en un mot, comme une pastille de couleur : hors ligne (gris), au travail (bleu), disponible (vert),
+// en pause ou sans GPU utilisable (orange)
+function hostState(hs) {
+  if (!hs.online) return { cls: 'off', label: 'Hors ligne', title: 'aucun signe de vie de l\'agent' + (hs.last_seen ? ' depuis ' + new Date(hs.last_seen * 1000).toLocaleString('fr-FR') : '') };
+  if (hs.running.length) return { cls: 'work', label: 'Au travail', title: hs.running.length + ' encodage(s) en cours' };
+  if (!hs.enabled) return { cls: 'warn', label: 'Désactivé', title: 'case « actif » décochée : aucun épisode envoyé' };
+  if (hs.waiting) return { cls: 'warn', label: 'En pause', title: hs.waiting };
+  const usable = hs.gpus_enabled.filter(g => !(hs.nvenc === false && !HW.includes(String(g))));
+  if (!usable.length) return { cls: 'warn', label: hs.nvenc === false ? 'GPU en panne' : 'Aucun GPU coché', title: hs.nvenc === false ? (hs.nvenc_error || 'NVENC ne fonctionne pas') : 'aucun GPU coché pour ce host' };
+  return { cls: 'on', label: 'Disponible', title: 'en ligne, prêt à encoder' };
 }
 function policyText(p) {
   const t = [];

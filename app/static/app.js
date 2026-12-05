@@ -462,7 +462,10 @@ async function loadQueue() {
   S.paused = d.paused; S.queued = d.queued;
   $('#pauseBtn').textContent = S.paused ? 'Reprendre la file' : 'Mettre en pause';
   const act = d.jobs.filter(j => ['queued', 'claimed', 'encoding', 'uploading', 'verifying'].includes(j.status)).length;
-  $('#queueInfo').textContent = S.paused ? 'File en pause : aucun nouveau fichier n\'est distribué.' : act + ' fichier(s) en cours ou en attente' + (act && d.eta_s ? ` · fin estimée dans ${fmtEta(d.eta_s)} au rythme des 6 dernières heures` : '');
+  const busy = d.jobs.filter(j => ['claimed', 'encoding', 'uploading', 'verifying'].includes(j.status)).length;
+  $('#queueInfo').classList.toggle('ok-txt', S.paused && !busy);
+  $('#queueInfo').textContent = S.paused ? (busy ? `File en pause : ${busy} fichier(s) encore en cours, attendez leur fin avant une maintenance.`
+    : 'File en pause et plus rien en cours : maintenance possible (sauvegarde, mise à jour, redémarrage).') : act + ' fichier(s) en cours ou en attente' + (act && d.eta_s ? ` · fin estimée dans ${fmtEta(d.eta_s)} au rythme des 6 dernières heures` : '');
   const h = JSON.stringify(d.jobs); if (S.hash.queue === h) return; S.hash.queue = h;
   $('#queueTbl').innerHTML = '<tr><th>Série / film</th><th>Fichier</th><th>État</th><th>Progression</th><th>Host / GPU</th><th>Taille</th><th></th></tr>' +
     (d.jobs.length ? '' : '<tr class="empty-row"><td colspan="7">La file est vide. Sélectionnez des séries ou des films, puis « Encoder en HEVC ».</td></tr>') +
@@ -515,7 +518,7 @@ async function failAct(kind, ids) {
   if (!ids.length) return;
   try {
     if (kind === 'retry') {
-      const r = await api('POST', '/api/failures/retry', { ids });
+      const r = await api('POST', '/api/failures/retry', { ids, front: $('#failFront').checked });
       toast(`${r.retried} fichier${r.retried > 1 ? 's' : ''} remis en file${r.retried < ids.length ? ` (${ids.length - r.retried} impossible${ids.length - r.retried > 1 ? 's' : ''} : fichier disparu ou déjà en file)` : ''}${r.paused ? '. La file est en pause : reprenez-la pour les lancer.' : '.'}`, 6000);
     } else {
       const r = await api('POST', '/api/failures/dismiss', { ids });

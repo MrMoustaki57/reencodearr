@@ -134,6 +134,12 @@ def run(sql, args=()):
         return cur.lastrowid
 
 
+def backup_to(target):
+    """Copie la base ouverte dans la connexion sqlite3 target (sauvegarde a chaud, coherente)."""
+    with _lock:
+        _conn.backup(target)
+
+
 def get_settings():
     """Reglages fusionnes avec les valeurs par defaut. Lus tres souvent (chaque signe de vie d'un agent, chaque
     rafraichissement de l'interface) : la base n'est relue qu'apres une modification. Chaque appel renvoie sa

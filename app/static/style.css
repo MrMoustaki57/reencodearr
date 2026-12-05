@@ -163,3 +163,5 @@ code.cmd{display:block;background:var(--bg);border:1px solid var(--line);padding
 .form input:not([type=checkbox]){max-width:12em}
 #alerts{background:var(--amber);color:#111;padding:8px 20px;font-size:13.5px;display:flex;flex-direction:column;gap:4px}
 #alerts[hidden]{display:none}
+
+.ok-txt{color:var(--green)}

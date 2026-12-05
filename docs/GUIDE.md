@@ -271,6 +271,23 @@ complet) se fait aussi pendant l'encodage suivant, juste avant l'envoi : le GPU 
 Pour un host à distance (ou après un téléchargement lent), une source de plus de 256 Mo arrive en 4 morceaux
 simultanés : sur un long trajet, chaque connexion plafonne, et 4 connexions vont jusqu'à 2 fois plus vite.
 
+### Débit vers les hosts à distance et priorité à Jellyfin
+
+Les sources partent vers les hosts à distance par la ligne montante de la maison, celle qui sert aussi Jellyfin aux
+spectateurs extérieurs. Dans Paramètres, carte « Débit vers les hosts à distance » :
+
+- **Débit maximal** (25 Mo/s par défaut, 0 = sans limite) : total partagé entre tous les hosts à distance. Les hosts
+  du réseau local et les résultats qui reviennent (ligne descendante) ne sont jamais limités.
+- **Pendant une lecture Jellyfin depuis l'extérieur** : le hub interroge Jellyfin toutes les 20 s (jusqu'à deux
+  serveurs, avec une clé API) et réduit le débit à ce pourcentage (40 % par défaut) tant que quelqu'un regarde depuis
+  une adresse publique. Les lectures à la maison, par Tailscale (100.64.0.0/10) ou en pause ne comptent pas.
+- **Adresses du relais** : si un serveur Jellyfin voit ses spectateurs extérieurs sous l'adresse privée d'un relais
+  (Caddy, socat, WireGuard...), indiquez-la ici pour qu'elle compte comme extérieure.
+
+Le Journal (source « transfer ») note quand le débit est réduit puis rétabli. Un host à distance reçoit en priorité,
+parmi les 20 premiers fichiers de la file, celui qui fait gagner le plus de place par Mo transféré (source au débit
+élevé pour sa définition, H.264 plutôt que HEVC) ; un fichier passé en tête part toujours en premier.
+
 ## 4K HDR, Dolby Vision et AV1
 
 L'agent 1.12.0 garde le HDR des sources 10 bits, quel que soit le GPU :

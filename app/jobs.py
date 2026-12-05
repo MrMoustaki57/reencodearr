@@ -315,6 +315,34 @@ def _pick(cands, speed):
     return max(cands, key=key) if speed == 'fast' else min(cands, key=key)
 
 
+def _is_remote(host):
+    try:
+        return bool(json.loads(host['policy'] or '{}').get('remote'))
+    except (ValueError, TypeError, IndexError, KeyError):
+        return False
+
+
+# debit video d'une source deja raisonnable, par hauteur d'image (kbit/s) : au-dela, le reencodage fait gagner gros
+_REF_KBPS = ((576, 1500), (720, 2500), (1080, 4500), (100000, 12000))
+
+
+def transfer_value(j, e):
+    """Place gagnee attendue par octet transfere, en indice relatif : debit de la source rapporte a un debit
+    raisonnable pour sa definition, divise par deux pour une source deja HEVC ou AV1. Sert a donner aux hosts a
+    distance (chaque Mo passe par la ligne de la maison) les fichiers qui rapportent le plus."""
+    p = json.loads(e['probe'] or '{}')
+    dur = p.get('duration') or 0
+    if not dur:
+        return 1.0
+    kbps = (j['src_size'] or 0) * 8 / dur / 1000
+    h = p.get('height') or 1080
+    ref = next(k for hh, k in _REF_KBPS if h <= hh + 8)
+    v = kbps / ref
+    if (e['codec'] or '') in ('hevc', 'h265') or e['codec'] in config.AV1_CODECS:
+        v /= 2
+    return v
+
+
 def claim(host, gpu, ahead=False):
     """Reserve atomiquement le plus ancien episode en attente pour (hote, gpu). Un seul agent peut gagner.
     ahead (agent >= 1.15.0) : l'agent telecharge le fichier suivant et envoie le precedent pendant qu'il encode ;
@@ -358,7 +386,11 @@ def claim(host, gpu, ahead=False):
                 break
         if not cands:
             return None
-        j, e = _pick(cands, host_speed_class(host['id'], c))
+        if _is_remote(host) and not cands[0][0]['urgent']:
+            # host a distance : le fichier qui rapporte le plus de place par Mo transfere parmi les WINDOW premiers
+            j, e = max(cands, key=lambda je: transfer_value(*je))
+        else:
+            j, e = _pick(cands, host_speed_class(host['id'], c))
         token = secrets.token_hex(8)
         c.execute("UPDATE jobs SET status='claimed',host_id=?,gpu=?,started=?,lease_until=?,attempts=attempts+1,"
                   "progress=0,phase='',speed='',error='',claim_token=? WHERE id=?",

@@ -1,4 +1,5 @@
 """Reencodearr : API, interface web et point d'entree des agents."""
+import asyncio
 import json
 import os
 import re
@@ -8,11 +9,11 @@ import time
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import agents, backup, config, db, jobs, journal, library, notify, posters, radarr, security, sonarr
+from . import agents, backup, bandwidth, config, db, jobs, journal, library, notify, posters, radarr, security, sonarr
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AGENT_FILE = os.path.join(os.path.dirname(HERE), 'agent', 'agent.py')
@@ -55,6 +56,7 @@ async def lifespan(app):
     jobs.start_background()
     library.start_background()
     notify.start_background()
+    bandwidth.start_background()
     yield
 
 
@@ -359,7 +361,7 @@ def status(user=Depends(ui)):
     """Etat leger pour l'en-tete (compteur de la file), interroge toutes les 3 s."""
     alerts = [a for a in (jobs.staging_alert(), jobs.quarantine_alert()) if a]
     return {'queued': _queued(), 'paused': db.get_settings()['paused'], 'failures': jobs.failures_count(),
-            'alerts': alerts}
+            'alerts': alerts, 'transfer': bandwidth.status()}
 
 
 @app.get('/api/series')
@@ -704,6 +706,9 @@ def _mask(s):
     for k in ('tmdb_key', 'omdb_key'):
         if s['posters'][k]:
             s['posters'][k] = '********'
+    for k in ('jellyfin_key', 'jellyfin2_key'):
+        if s['transfer'].get(k):
+            s['transfer'][k] = '********'
     return s
 
 
@@ -797,6 +802,22 @@ def _clean_settings(b):
         b['public_url'] = _check_url(b['public_url'], 'URL publique du hub')
     if 'remote_url' in b:
         b['remote_url'] = _check_url(b['remote_url'], 'Adresse du hub pour les hosts a distance')
+    tr = b.get('transfer')
+    if isinstance(tr, dict):
+        for p in ('jellyfin', 'jellyfin2'):
+            if tr.get(p + '_key') == '********':
+                tr[p + '_key'] = db.get_settings()['transfer'][p + '_key']
+            elif p + '_key' in tr:
+                tr[p + '_key'] = re.sub(r'[^0-9A-Za-z]', '', str(tr[p + '_key'] or ''))[:64]
+            if p + '_url' in tr:
+                tr[p + '_url'] = _check_url(tr[p + '_url'], 'Adresse de Jellyfin')
+        if 'remote_max_mbs' in tr:
+            tr['remote_max_mbs'] = max(0.0, min(10000.0, float(tr['remote_max_mbs'] or 0)))
+        if 'jellyfin_pct' in tr:
+            tr['jellyfin_pct'] = max(5, min(100, int(tr['jellyfin_pct'] or 0)))
+        if 'relay_ips' in tr:
+            tr['relay_ips'] = ','.join(x for x in re.split(r'[\s,;]+', str(tr['relay_ips'] or ''))
+                                       if re.fullmatch(r'[0-9a-fA-F:.]{2,45}', x))[:300]
     nt = b.get('notify')
     if isinstance(nt, dict):
         if 'url' in nt:
@@ -822,6 +843,23 @@ def _clean_settings(b):
         if 'max_growth_pct' in av:
             av['max_growth_pct'] = min(1000, max(0, int(av['max_growth_pct'] or 0)))
     return b
+
+
+@app.post('/api/settings/jellyfin-test')
+async def jellyfin_test(request: Request, user=Depends(ui)):
+    b = await _json(request)
+    cur = db.get_settings()['transfer']
+    p = 'jellyfin2' if b.get('slot') == 2 else 'jellyfin'
+    url = _check_url(str(b.get('url') or cur[p + '_url'] or ''), 'Adresse de Jellyfin')
+    key = str(b.get('key') or '')
+    key = cur[p + '_key'] if key in ('', '********') else re.sub(r'[^0-9A-Za-z]', '', key)
+    if not url or not key:
+        raise HTTPException(400, 'adresse ou cle API de Jellyfin manquante')
+    try:
+        n, outside = await asyncio.to_thread(bandwidth.test, url, key)
+    except Exception as e:
+        raise HTTPException(502, 'Jellyfin injoignable ou cle refusee : %s' % str(e)[:150])
+    return {'sessions': n, 'watching': outside}
 
 
 @app.post('/api/settings/notify-test')
@@ -1373,7 +1411,21 @@ def _own_job(job_id, host, request, statuses=('claimed', 'encoding', 'uploading'
 @app.get('/api/agent/jobs/{job_id}/source')
 async def agent_source(job_id: int, request: Request, host=Depends(agent)):
     j = _own_job(job_id, host, request)
-    return FileResponse(library.abs_path(j['path']), media_type='application/octet-stream')
+    path = library.abs_path(j['path'])
+    if not agents.policy(host).get('remote') or not bandwidth.rate():
+        return FileResponse(path, media_type='application/octet-stream')
+    # host a distance : envoi au debit permis (ligne montante de la maison partagee avec Jellyfin)
+    size = os.path.getsize(path)
+    try:
+        rng = bandwidth.parse_range(request.headers.get('range'), size)
+    except ValueError:
+        return Response(status_code=416, headers={'Content-Range': 'bytes */%d' % size})
+    start, end = rng or (0, size - 1)
+    headers = {'Accept-Ranges': 'bytes', 'Content-Length': str(end - start + 1)}
+    if rng:
+        headers['Content-Range'] = 'bytes %d-%d/%d' % (start, end, size)
+    return StreamingResponse(bandwidth.stream_file(path, start, end), status_code=206 if rng else 200,
+                             media_type='application/octet-stream', headers=headers)
 
 
 @app.post('/api/agent/jobs/{job_id}/progress')

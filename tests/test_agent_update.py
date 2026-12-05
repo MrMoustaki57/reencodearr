@@ -139,16 +139,16 @@ def main():
     paths = {'recent': enroll('recent', recent, 'self'), 'docker': enroll('docker', old, 'docker'),
              'systemd': enroll('systemd', old, 'systemd')}
     assert wait(lambda: all((host(n) or {}).get('online') for n in paths)), 'trois agents en ligne'
-    assert host('recent')['agent_version'] == '1.3.9' and host('recent')['update']['outdated']
     assert host('systemd')['agent_version'] == '1.3.1' and host('systemd')['update']['outdated']
-    print('  ok  : agents en ligne, bouton propose (1.3.9 et 1.3.1 -> %s)' % latest)
+    print('  ok  : agents en ligne, bouton propose (1.3.1 -> %s)' % latest)
 
-    for n in ('recent', 'systemd'):
-        api('POST', '/api/hosts/%d/update' % host(n)['id'])
+    # agent recent (sait se mettre a jour seul) : mise a jour automatique des qu'il n'a rien en cours (hub 1.30.0),
+    # sans clic
+    api('POST', '/api/hosts/%d/update' % host('systemd')['id'])
     assert wait(lambda: host('recent')['agent_version'] == latest and not host('recent')['update']['updating']), \
         'agent recent mis a jour'
     assert "VERSION = '%s'" % latest in open(paths['recent']).read(), 'fichier de l agent remplace'
-    print('  ok  : agent recent : fichier remplace, redemarre en', latest)
+    print('  ok  : agent recent : mis a jour tout seul (fichier remplace), redemarre en', latest)
 
     assert wait(lambda: host('systemd')['update']['error']), 'agent systemd : erreur affichee'
     h = host('systemd')

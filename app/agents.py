@@ -116,12 +116,35 @@ def on_heartbeat(host, info):
     return None
 
 
+def draining(host, info=None):
+    """Mise a jour automatique attendue (reglage du host, active par defaut) : agent en retard et capable de se
+    mettre a jour seul. Le host ne recoit plus de nouveau fichier, finit ceux en cours, puis se met a jour.
+    Une mise a jour en echec n'est pas retentee automatiquement : le bouton de l'onglet Hosts reste la."""
+    if info is None:
+        info = json.loads(host['info'] or '{}')
+    if state(host) or not policy(host).get('auto_update') or not info.get('self_update'):
+        return False
+    cur, to = info.get('version'), latest()
+    return bool(cur and to and vtuple(cur) < vtuple(to))
+
+
+def maybe_auto(host, info):
+    """Host en attente de mise a jour automatique et sans aucun fichier en cours (ni encodage, ni envoi, ni
+    fichier telecharge d'avance) : la mise a jour part."""
+    if not draining(host, info):
+        return False
+    if db.one('SELECT 1 FROM jobs WHERE host_id=? AND status IN %s' % jobs.RUNNING_SQL, (host['id'],)):
+        return False
+    request(host, 'mise a jour automatique')
+    return True
+
+
 def view(host, info, hub_url):
     """Etat affiche dans l'onglet Hosts."""
     st = state(host)
     cur, to = info.get('version'), latest()
     out = {'latest': to, 'outdated': bool(cur and to and vtuple(cur) < vtuple(to)),
-           'updating': bool(st) and not st.get('error'), 'error': None}
+           'updating': bool(st) and not st.get('error'), 'error': None, 'draining': draining(host, info)}
     if st and not st.get('error') and time.time() - st['ts'] > TIMEOUT:      # agent arrete et jamais revenu
         st = dict(st, error="l'agent ne s'est pas reconnecté depuis la demande ; vérifiez qu'il tourne sur la machine")
         out['updating'] = False
@@ -147,7 +170,9 @@ POLICY_DEFAULT = {'ac_only': False, 'idle_only': False, 'idle_minutes': 10, 'hou
                   # host a distance (ami, famille) : il joint le hub par remote_url, jamais par l'adresse locale
                   'remote': False,
                   # limites des fichiers pris : taille de la source en Go, hauteur d'image (1080 = pas de 4K) ; 0 = aucune
-                  'max_source_gb': 0, 'max_height': 0}
+                  'max_source_gb': 0, 'max_height': 0,
+                  # mise a jour automatique de l'agent quand il ne traite aucun fichier (hub 1.30.0)
+                  'auto_update': True}
 HOURS = re.compile(r'^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$')
 
 
@@ -164,7 +189,7 @@ def check_policy(b):
     if not isinstance(b, dict):
         raise ValueError('objet attendu')
     p = dict(POLICY_DEFAULT)
-    for k in ('ac_only', 'idle_only', 'weekend_all_day', 'interrupt', 'low_priority', 'remote'):
+    for k in ('ac_only', 'idle_only', 'weekend_all_day', 'interrupt', 'low_priority', 'remote', 'auto_update'):
         if k in b:
             p[k] = bool(b[k])
     if 'idle_minutes' in b:

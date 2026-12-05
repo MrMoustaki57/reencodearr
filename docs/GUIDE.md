@@ -289,6 +289,32 @@ Le Journal (source « transfer ») note quand le débit est réduit puis rétabl
 parmi les 20 premiers fichiers de la file, celui qui fait gagner le plus de place par Mo transféré (source au débit
 élevé pour sa définition, H.264 plutôt que HEVC) ; un fichier passé en tête part toujours en premier.
 
+- **Heures creuses** : de `night_from` à `night_to` h (heure de Paris, plage à cheval sur minuit acceptée), le
+  plafond devient `night_mbs` Mo/s (35 par défaut, de 1 h à 7 h). La réduction pendant une lecture Jellyfin
+  extérieure s'applique aussi la nuit. 0 = même plafond que le jour.
+
+### Fichier regardé dans Jellyfin
+
+Avant de remplacer un fichier, le hub demande aux serveurs Jellyfin réglés si quelqu'un le regarde (pause comprise),
+d'où qu'il le regarde. Le fichier est reconnu par son nom, ou par série + SxxEyy, ou par titre pour un film. Si oui,
+le fichier vérifié reste dans le dossier de transit, la file indique « regardé dans Jellyfin » et le hub réessaie
+toutes les 2 min ; il remplace à la fin de la lecture. Une session restée ouverte plus de 6 h n'empêche plus le
+remplacement, et un Jellyfin qui ne répond pas ne bloque rien.
+
+### Prévenir Jellyfin après un remplacement
+
+Après chaque remplacement, le hub appelle `POST /Library/Media/Updated` sur chaque serveur Jellyfin réglé : Jellyfin
+relit ce seul fichier, sans scan complet. Un fichier renommé est envoyé en « Deleted » (ancien chemin) et « Created »
+(nouveau chemin) dans le même appel ; sinon « Modified ». Il faut, par serveur :
+
+- une clé API dédiée nommée « Reencodearr » (Jellyfin → Tableau de bord → Clés API), distincte de la clé de lecture
+  des sessions, à coller dans « Clé « Reencodearr » » ; sans elle, ce serveur n'est pas prévenu ;
+- la correspondance des dossiers, « dossier du hub=dossier vu par Jellyfin », séparés par des virgules. Exemple :
+  `/movies=/movies, /series=/tvshows` pour l'un, `/movies=/media/films, /series=/media/series` pour l'autre.
+
+L'appel part en arrière-plan : un Jellyfin éteint ou lent ne retarde jamais le remplacement, l'échec est noté au
+Journal (source « jellyfin »). Les boutons « Tester la clé » envoient une liste vide, qui ne fait rien relire.
+
 ## 4K HDR, Dolby Vision et AV1
 
 L'agent 1.12.0 garde le HDR des sources 10 bits, quel que soit le GPU :
@@ -385,6 +411,15 @@ quand il revient.
 
 Chaque jour, le hub copie `hub.db` dans `/data/backups/hub-AAAAMMJJ.db` (copie à chaud, cohérente) et garde les
 7 dernières. Pour revenir à une sauvegarde : arrêter le hub, remplacer `/data/hub.db` par la copie, relancer.
+
+Chaque dimanche à partir de 5 h, un **test de restauration** ouvre une copie de la dernière sauvegarde (jamais la base
+en service) : intégrité SQLite, tables présentes, nombre de jobs et de fichiers cohérent avec la base en service. En
+cas d'échec, la sauvegarde fautive est renommée en `.db.bad`, une sauvegarde neuve est faite et testée aussitôt, une
+alerte WhatsApp part et la page d'accueil l'affiche jusqu'au prochain test réussi.
+
+Chaque dimanche à 20 h, un **bilan de la semaine** part sur WhatsApp : fichiers réencodés, place gagnée, machine la plus
+productive, fichiers écartés ou en échec, file restante et fin estimée. La file d'attente montre aussi, série par
+série, ce qui reste, la place qu'on peut encore gagner (au taux mesuré) et l'heure de fin estimée.
 
 Avant une maintenance, mettez la file en pause : l'onglet File d'attente affiche les fichiers encore en cours, puis
 « maintenance possible » quand il n'y en a plus.

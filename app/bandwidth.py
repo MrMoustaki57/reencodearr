@@ -13,6 +13,8 @@ arrivent les spectateurs exterieurs quand Jellyfin ne voit pas leur vraie adress
 import asyncio
 import ipaddress
 import json
+import os
+import re
 import threading
 import time
 import urllib.request
@@ -28,6 +30,19 @@ def conf():
     return db.get_settings().get('transfer') or {}
 
 
+def night(c=None, now=None):
+    """Heures creuses (heure locale du hub) : de night_from a night_to, le plafond devient night_mbs."""
+    c = c or conf()
+    try:
+        a, b, mbs = int(c.get('night_from') or 0), int(c.get('night_to') or 0), float(c.get('night_mbs') or 0)
+    except (TypeError, ValueError):
+        return False
+    if mbs <= 0 or a == b:
+        return False
+    h = time.localtime(now).tm_hour
+    return a <= h < b if a < b else (h >= a or h < b)
+
+
 def rate(c=None):
     """Debit permis pour l'ensemble des hosts a distance, en octets/s ; 0 = pas de limite."""
     c = c or conf()
@@ -35,6 +50,11 @@ def rate(c=None):
         mbs = float(c.get('remote_max_mbs') or 0)
     except (TypeError, ValueError):
         mbs = 0
+    if night(c):
+        try:
+            mbs = float(c.get('night_mbs') or 0) or mbs
+        except (TypeError, ValueError):
+            pass
     if mbs <= 0:
         return 0
     if STATE['watching']:
@@ -152,6 +172,115 @@ def sessions(url, key):
         return json.loads(r.read() or b'[]')
 
 
+def _norm(s):
+    return re.sub(r'[^a-z0-9]+', ' ', str(s or '').lower()).strip()
+
+
+def _matches(item, path):
+    """Le media lu par une session Jellyfin est-il ce fichier ? Par le nom du fichier si Jellyfin donne son chemin
+    (les chemins different d'une machine a l'autre), sinon par serie + SxxEyy, ou par titre pour un film. Dans le
+    doute on repond oui : le remplacement attend, rien n'est perdu."""
+    name = os.path.basename(path).lower()
+    p = item.get('Path')
+    if p:
+        return os.path.basename(str(p).replace('\\', '/')).lower() == name
+    low = _norm(path)
+    if item.get('Type') == 'Episode' or item.get('SeriesName'):
+        s, e = item.get('ParentIndexNumber'), item.get('IndexNumber')
+        if s is None or e is None:
+            return _norm(item.get('SeriesName')) in low
+        return (_norm(item.get('SeriesName')) in low and
+                re.search(r'(?i)s0*%d\s*e0*%d(?!\d)' % (int(s), int(e)), os.path.basename(path)) is not None)
+    title = _norm(item.get('Name'))
+    return bool(title) and title in _norm(name)
+
+
+def is_playing(path):
+    """True si quelqu'un lit ce fichier sur un des serveurs Jellyfin (en pause compris), False sinon, None si
+    aucun serveur n'est regle ou si aucun n'a repondu."""
+    answered = False
+    for url, key in servers():
+        try:
+            ss = sessions(url, key)
+        except Exception:
+            continue
+        answered = True
+        for s in ss:
+            item = s.get('NowPlayingItem')
+            if item and _matches(item, path):
+                return True
+    return False if answered else None
+
+
+# ------------------------------------------------------------------ rafraichissement cible (hub 1.32.0)
+# Apres un remplacement, chaque serveur Jellyfin regle est prevenu par POST /Library/Media/Updated (cle dediee
+# « Reencodearr », reglage jellyfin_refresh_key / jellyfin2_refresh_key) : il relit ce seul fichier, sans scan
+# complet. Les chemins different d'une machine a l'autre : jellyfin_paths donne la correspondance
+# « dossier du hub=dossier vu par Jellyfin », par exemple « /movies=/movies, /series=/tvshows ».
+
+def parse_paths(text):
+    """'/a=/b, /c=/d' -> [('/a', '/b'), ('/c', '/d')], les prefixes les plus longs d'abord."""
+    out = []
+    for part in re.split(r'[,;\n]+', str(text or '')):
+        a, sep, b = part.partition('=')
+        a, b = a.strip().rstrip('/'), b.strip().rstrip('/')
+        if sep and a.startswith('/') and b.startswith('/'):
+            out.append((a, b))
+    return sorted(out, key=lambda x: -len(x[0]))
+
+
+def map_path(path, pairs):
+    """Chemin du hub -> chemin vu par Jellyfin ; inchange sans correspondance."""
+    for a, b in pairs:
+        if path == a or path.startswith(a + '/'):
+            return b + path[len(a):]
+    return path
+
+
+def refresh_targets(c=None):
+    c = c or conf()
+    out = []
+    for p in ('jellyfin', 'jellyfin2'):
+        url, key = (c.get(p + '_url') or '').rstrip('/'), c.get(p + '_refresh_key') or ''
+        if url and key:
+            out.append((url, key, parse_paths(c.get(p + '_paths'))))
+    return out
+
+
+def media_updated(url, key, updates):
+    body = json.dumps({'Updates': updates}).encode()
+    req = urllib.request.Request(url.rstrip('/') + '/Library/Media/Updated', data=body, method='POST',
+                                 headers={'Authorization': 'MediaBrowser Token="%s"' % key,
+                                          'Content-Type': 'application/json'})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return r.status
+
+
+def refresh_now(old, new):
+    """Previent chaque serveur : 'Modified' si le nom n'a pas change, sinon 'Deleted' pour l'ancien chemin et
+    'Created' pour le nouveau, dans le meme appel. Renvoie le nombre de serveurs prevenus."""
+    done = 0
+    for url, key, pairs in refresh_targets():
+        if old == new:
+            ups = [{'Path': map_path(new, pairs), 'UpdateType': 'Modified'}]
+        else:
+            ups = [{'Path': map_path(old, pairs), 'UpdateType': 'Deleted'},
+                   {'Path': map_path(new, pairs), 'UpdateType': 'Created'}]
+        try:
+            media_updated(url, key, ups)
+            done += 1
+        except Exception as e:
+            journal.warn('jellyfin', 'rafraichissement de %s impossible sur %s : %s' % (
+                os.path.basename(new), url, str(e)[:150]))
+    return done
+
+
+def refresh(old, new):
+    """En arriere-plan : un Jellyfin lent ou eteint ne retarde jamais le remplacement."""
+    if refresh_targets():
+        threading.Thread(target=refresh_now, args=(old, new), daemon=True, name='jellyfin-refresh').start()
+
+
 def check():
     c = conf()
     relay = _relay(c)
@@ -182,7 +311,7 @@ def status():
     c = conf()
     now = time.time()
     span = max(1.0, now - STATE['since'])
-    out = {'limit_mbs': float(c.get('remote_max_mbs') or 0), 'rate_mbs': round(rate(c) / 1e6, 1),
+    out = {'limit_mbs': float(c.get('remote_max_mbs') or 0), 'rate_mbs': round(rate(c) / 1e6, 1), 'night': night(c),
            'watching': STATE['watching'], 'jellyfin': bool(c.get('jellyfin_url') and c.get('jellyfin_key')),
            'jellyfin_error': STATE['error'], 'avg_mbs': round(STATE['sent'] / span / 1e6, 1)}
     if span > 300:      # moyenne glissante sur environ 5 minutes

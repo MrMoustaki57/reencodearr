@@ -6,7 +6,7 @@ const fmtSize = b => { b = b || 0; const u = ['o', 'Ko', 'Mo', 'Go', 'To']; let 
 const fmtDur = s => { if (!s) return ''; const m = Math.round(s / 60); return m < 1 ? '< 1 min' : m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0'); };
 // libelles des etats de job et des phases de l'agent
 const STATUS = { queued: 'en attente', claimed: 'réservé', encoding: 'encodage', uploading: 'envoi', verifying: 'vérification', done: 'terminé', failed: 'échec', canceled: 'annulé', skipped: 'ignoré' };
-const PHASE = { download: 'téléchargement', ready: 'prêt, attend le GPU', encode: 'encodage', check: 'contrôle', upload: 'envoi' };
+const PHASE = { download: 'téléchargement', ready: 'prêt, attend le GPU', encode: 'encodage', check: 'contrôle', upload: 'envoi', 'en lecture': 'regardé dans Jellyfin, remplacé à la fin de la lecture' };
 const stLabel = st => STATUS[st] || st;
 // confirmation dans la boite de dialogue de l'application (au lieu de confirm() du navigateur)
 const ask = (title, text, ok = 'Confirmer', danger = false) => dialog(`<h3>${title}</h3><p>${text}</p>`,
@@ -466,11 +466,13 @@ async function loadQueue() {
   $('#queueInfo').classList.toggle('ok-txt', S.paused && !busy);
   $('#queueInfo').textContent = S.paused ? (busy ? `File en pause : ${busy} fichier(s) encore en cours, attendez leur fin avant une maintenance.`
     : 'File en pause et plus rien en cours : maintenance possible (sauvegarde, mise à jour, redémarrage).') : act + ' fichier(s) en cours ou en attente' + (act && d.eta_s ? ` · fin estimée dans ${fmtEta(d.eta_s)} au rythme des 6 dernières heures` : '');
+  const bs = d.by_series || [];
+  $('#queueSeries').innerHTML = bs.length > 1 || (bs.length && bs[0].n > 1) ? `<details><summary>Par série et film : ${fmtSize(d.gain_est)} à gagner environ (−${Math.round(100 * (1 - d.ratio))} % mesuré)</summary><table class="tbl"><tr><th>Série / film</th><th>Fichiers</th><th>Reste</th><th>À gagner (estimé)</th><th>Terminé dans</th></tr>${bs.map(x => `<tr><td>${x.movie ? '🎬 ' : ''}${esc(x.series)}</td><td>${x.n}</td><td>${fmtSize(x.remaining)}</td><td>${fmtSize(x.gain_est)}</td><td>${x.eta_s ? fmtEta(x.eta_s) : '—'}</td></tr>`).join('')}</table></details>` : '';
   const h = JSON.stringify(d.jobs); if (S.hash.queue === h) return; S.hash.queue = h;
   $('#queueTbl').innerHTML = '<tr><th>Série / film</th><th>Fichier</th><th>État</th><th>Progression</th><th>Host / GPU</th><th>Taille</th><th></th></tr>' +
     (d.jobs.length ? '' : '<tr class="empty-row"><td colspan="7">La file est vide. Sélectionnez des séries ou des films, puis « Encoder en HEVC ».</td></tr>') +
     d.jobs.map(j => `<tr><td>${j.kind === 'movie' ? '<span class="kind" title="Film">🎬</span> ' : ''}${esc(j.series)}</td><td>${esc(j.file)}</td>
-      <td><span class="st ${esc(j.status)}">${esc(stLabel(j.status))}</span>${j.phase && ['claimed', 'encoding', 'uploading'].includes(j.status) ? ` <small class="muted">${PHASE[j.phase] !== stLabel(j.status) ? esc(PHASE[j.phase] || j.phase) + ' ' : ''}${esc(j.speed)}</small>` : ''}${j.error ? `<div class="ep-issue">${esc(j.error)}</div>` : ''}</td>
+      <td><span class="st ${esc(j.status)}">${esc(stLabel(j.status))}</span>${j.phase && (['claimed', 'encoding', 'uploading'].includes(j.status) || j.phase === 'en lecture') ? ` <small class="muted">${PHASE[j.phase] !== stLabel(j.status) ? esc(PHASE[j.phase] || j.phase) + ' ' : ''}${esc(j.speed)}</small>` : ''}${j.error ? `<div class="ep-issue">${esc(j.error)}</div>` : ''}</td>
       <td>${['encoding', 'uploading', 'claimed', 'verifying'].includes(j.status) ? `<div class="bar run" title="${Math.round(j.progress)} %"><i style="width:${j.progress}%"></i></div>${j.status === 'encoding' && j.started && j.progress > 3 ? `<small class="muted">reste ~${fmtEta((Date.now() / 1000 - j.started) * (100 - j.progress) / j.progress)}</small>` : ''}` : ''}</td>
       <td>${j.host ? esc(j.host) + ' · ' + (j.gpu === 'cpu' ? 'CPU' : 'GPU ' + esc(j.gpu)) : ''}</td>
       <td>${fmtSize(j.in_size)}${j.out_size ? ' → ' + fmtSize(j.out_size) : ''}</td>
@@ -791,7 +793,7 @@ async function loadSessions() {
 }
 function transferForm() {
   return { remote_max_mbs: +$('#tr_max').value || 0, jellyfin_pct: +$('#tr_pct').value || 40, jellyfin_url: $('#jf_url').value.trim(),
-           jellyfin_key: $('#jf_key').value, jellyfin2_url: $('#jf2_url').value.trim(), jellyfin2_key: $('#jf2_key').value, relay_ips: $('#tr_relay').value.trim() };
+           jellyfin_key: $('#jf_key').value, jellyfin2_url: $('#jf2_url').value.trim(), jellyfin2_key: $('#jf2_key').value, jellyfin_refresh_key: $('#jf_rkey').value, jellyfin_paths: $('#jf_paths').value.trim(), jellyfin2_refresh_key: $('#jf2_rkey').value, jellyfin2_paths: $('#jf2_paths').value.trim(), night_mbs: +$('#tr_night').value || 0, night_from: +$('#tr_nfrom').value || 0, night_to: +$('#tr_nto').value || 0, relay_ips: $('#tr_relay').value.trim() };
 }
 
 async function loadSettings() {
@@ -868,8 +870,16 @@ async function loadSettings() {
     <label>Clé API Jellyfin (lecture des sessions) <input id="jf_key" type="password" autocomplete="off" value="${esc((s.transfer || {}).jellyfin_key || '')}" placeholder="Jellyfin → Tableau de bord → Clés API"></label>
     <label>Second serveur Jellyfin (optionnel) <input id="jf2_url" placeholder="http://192.168.1.121:18096" value="${esc((s.transfer || {}).jellyfin2_url || '')}"></label>
     <label>Clé API du second serveur <input id="jf2_key" type="password" autocomplete="off" value="${esc((s.transfer || {}).jellyfin2_key || '')}"></label>
+    <label>Heures creuses : de <input id="tr_nfrom" type="number" min="0" max="23" style="width:4em" value="${(s.transfer || {}).night_from ?? 1}"> h à <input id="tr_nto" type="number" min="0" max="23" style="width:4em" value="${(s.transfer || {}).night_to ?? 7}"> h, débit maximal (Mo/s, 0 = comme le jour) <input id="tr_night" type="number" min="0" max="10000" value="${(s.transfer || {}).night_mbs ?? 35}"></label>
     <label>Adresses du relais des spectateurs extérieurs (optionnel) <input id="tr_relay" placeholder="10.66.0.1" value="${esc((s.transfer || {}).relay_ips || '')}"></label>
     <div class="presets"><button class="btn small" id="jf_test">Tester Jellyfin</button><button class="btn small" id="jf2_test">Tester le second serveur</button></div>
+    <h4>Prévenir Jellyfin après un remplacement</h4>
+    <label>Clé « Reencodearr » du premier serveur <input id="jf_rkey" type="password" autocomplete="off" value="${esc((s.transfer || {}).jellyfin_refresh_key || '')}" placeholder="clé dédiée, Tableau de bord → Clés API"></label>
+    <label>Dossiers vus par le premier serveur (dossier du hub=dossier Jellyfin) <input id="jf_paths" placeholder="/movies=/movies, /series=/tvshows" value="${esc((s.transfer || {}).jellyfin_paths || '')}"></label>
+    <label>Clé « Reencodearr » du second serveur <input id="jf2_rkey" type="password" autocomplete="off" value="${esc((s.transfer || {}).jellyfin2_refresh_key || '')}"></label>
+    <label>Dossiers vus par le second serveur <input id="jf2_paths" placeholder="/movies=/media/films, /series=/media/series" value="${esc((s.transfer || {}).jellyfin2_paths || '')}"></label>
+    <div class="presets"><button class="btn small" id="jfr_test">Tester la clé du premier</button><button class="btn small" id="jf2r_test">Tester la clé du second</button></div>
+    <p class="hint">Après chaque remplacement, le hub demande à Jellyfin de relire ce seul fichier (pas de scan complet) ; un fichier renommé est signalé comme supprimé à l'ancien nom et créé au nouveau. Sans clé « Reencodearr », Jellyfin n'est pas prévenu.</p>
     <p class="hint">Les sources partent vers les hosts à distance par la ligne montante de la maison, celle qui sert aussi Jellyfin. Le hub plafonne leur débit total et le réduit tant que quelqu'un regarde de l'extérieur (adresse publique, ou adresse du relais indiquée ci-dessus). Les hosts du réseau local et les résultats qui reviennent ne sont pas limités.</p></div>
   <div class="card"><h3>Mot de passe</h3>
     <label>Ancien <input id="pw_old" type="password" autocomplete="current-password"></label>
@@ -938,6 +948,11 @@ $('#settingsForm').onclick = async e => {
     if (id === 'jf2_test') {
       const r = await api('POST', '/api/settings/jellyfin-test', { slot: 2, url: $('#jf2_url').value.trim(), key: $('#jf2_key').value });
       toast(`Second Jellyfin : ${r.sessions} session(s), ${r.watching} lecture(s) depuis l'extérieur`, 6000);
+    }
+    if (id === 'jfr_test' || id === 'jf2r_test') {
+      const two = id === 'jf2r_test';
+      await api('POST', '/api/settings/jellyfin-refresh-test', { slot: two ? 2 : 1, url: $(two ? '#jf2_url' : '#jf_url').value.trim(), key: $(two ? '#jf2_rkey' : '#jf_rkey').value });
+      toast((two ? 'Second Jellyfin' : 'Jellyfin') + ' : clé « Reencodearr » acceptée', 6000);
     }
     if (id === 'nt_test') {
       await api('PUT', '/api/settings', { notify: { url: $('#nt_url').value.trim(), recipient: $('#nt_to').value.trim() || 'admin' } });

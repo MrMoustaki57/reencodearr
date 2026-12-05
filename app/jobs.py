@@ -9,7 +9,7 @@ import sqlite3
 import threading
 import time
 
-from . import config, db, journal, library, naming
+from . import bandwidth, config, db, journal, library, naming
 
 _verify_q = queue.Queue()
 ACTIVE_SQL = "('" + "','".join(config.ACTIVE) + "')"
@@ -267,11 +267,93 @@ def backup_db():
     finally:
         target.close()
     os.replace(tmp, dest)
-    old = sorted(f for f in os.listdir(d) if f.startswith('hub-') and f.endswith('.db'))
-    for f in old[:-BACKUP_KEEP]:
+    for f in _backups(d)[:-BACKUP_KEEP]:
         os.remove(os.path.join(d, f))
     journal.info('system', 'sauvegarde de la base : %s' % dest)
     return dest
+
+
+def _backups(d):
+    """Sauvegardes de la plus ancienne a la plus recente (date du fichier : les noms hub-AAAAMMJJ et
+    hub-AAAAMMJJ-HHMM ne se trient pas dans l'ordre)."""
+    if not os.path.isdir(d):
+        return []
+    fs = [f for f in os.listdir(d) if f.startswith('hub-') and f.endswith('.db')]
+    return sorted(fs, key=lambda f: (os.path.getmtime(os.path.join(d, f)), f))
+
+
+RESTORE = {'ok': None, 't': 0.0, 'msg': '', 'week': None}
+_TABLES = ('jobs', 'episodes', 'hosts', 'settings', 'users')
+
+
+def _check_backup(path):
+    """Ouvre une COPIE de la sauvegarde (jamais la base en service) et la controle : integrite SQLite, tables
+    presentes, contenu coherent avec la base en service. Renvoie (True, resume) ou (False, raison)."""
+    tmp = os.path.join(os.path.dirname(path), '.restore-test.db')
+    _rm(tmp)
+    try:
+        shutil.copyfile(path, tmp)
+        conn = sqlite3.connect('file:%s?mode=ro' % tmp, uri=True)
+        try:
+            res = conn.execute('PRAGMA integrity_check').fetchone()[0]
+            if res != 'ok':
+                return False, 'base abimee (%s)' % res[:120]
+            names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            missing = [t for t in _TABLES if t not in names]
+            if missing:
+                return False, 'tables absentes : %s' % ', '.join(missing)
+            counts = {t: conn.execute('SELECT COUNT(*) FROM %s' % t).fetchone()[0] for t in _TABLES}
+        finally:
+            conn.close()
+        live = {t: db.one('SELECT COUNT(*) n FROM %s' % t)['n'] for t in ('jobs', 'episodes')}
+        for t in ('jobs', 'episodes'):
+            # sauvegarde d'au plus un jour : elle ne peut pas etre quasi vide si la base en service est remplie
+            if live[t] >= 50 and counts[t] < live[t] * 0.5:
+                return False, '%s : %d lignes dans la sauvegarde contre %d en service' % (t, counts[t], live[t])
+        return True, '%d jobs, %d fichiers, %d hosts' % (counts['jobs'], counts['episodes'], counts['hosts'])
+    except Exception as e:
+        return False, str(e)[:200]
+    finally:
+        _rm(tmp)
+
+
+def restore_test():
+    """Test de restauration (chaque semaine) : la derniere sauvegarde s'ouvre-t-elle et est-elle complete ? En cas
+    d'echec, une sauvegarde neuve est faite tout de suite et testee a son tour. La base en service n'est jamais
+    touchee."""
+    d = os.path.join(config.DATA_DIR, 'backups')
+    files = _backups(d)
+    if not files:
+        backup_db()
+        files = _backups(d)
+    ok, msg = _check_backup(os.path.join(d, files[-1]))
+    if not ok:
+        journal.error('system', 'test de restauration : %s inutilisable (%s), nouvelle sauvegarde' % (files[-1], msg))
+        try:        # mise de cote : jamais reprise comme « derniere sauvegarde » ni copiee ailleurs
+            os.replace(os.path.join(d, files[-1]), os.path.join(d, files[-1] + '.bad'))
+        except OSError:
+            pass
+        fresh = os.path.join(d, 'hub-%s.db' % time.strftime('%Y%m%d-%H%M'))
+        target = sqlite3.connect(fresh + '.tmp')
+        try:
+            db.backup_to(target)
+        finally:
+            target.close()
+        os.replace(fresh + '.tmp', fresh)
+        ok2, msg2 = _check_backup(fresh)
+        msg = '%s ; nouvelle sauvegarde %s : %s' % (msg, os.path.basename(fresh), 'bonne (%s)' % msg2 if ok2 else msg2)
+        if ok2:
+            journal.warn('system', 'test de restauration : ' + msg)
+    else:
+        journal.info('system', 'test de restauration : %s OK (%s)' % (files[-1], msg))
+    RESTORE.update(ok=ok, t=time.time(), msg=msg)
+    return ok, msg
+
+
+def restore_alert():
+    if RESTORE['ok'] is False:
+        return 'Le dernier test de restauration de la sauvegarde a échoué : %s.' % RESTORE['msg']
+    return None
 
 
 def backup_loop():
@@ -280,6 +362,18 @@ def backup_loop():
             backup_db()
         except Exception as e:
             journal.error('system', 'sauvegarde de la base impossible : %s' % e)
+        try:
+            lt = time.localtime()
+            week = time.strftime('%G-%V', lt)
+            if lt.tm_wday == 6 and lt.tm_hour >= 5 and RESTORE['week'] != week:     # dimanche matin
+                RESTORE['week'] = week
+                ok, msg = restore_test()
+                if not ok:
+                    from . import notify
+                    notify.send('restore-%s' % week, notify.fmt('💾', 'Sauvegarde', '🔴',
+                                'Test de restauration en échec', msg[:300]))
+        except Exception as e:
+            journal.error('system', 'test de restauration impossible : %s' % e)
         time.sleep(3600)
 
 
@@ -640,16 +734,49 @@ def accept_upload(job_id, host_id, token, part):
     return True
 
 
+PLAY_RETRY_S = 120          # fichier en cours de lecture dans Jellyfin : nouvel essai toutes les 2 min
+PLAY_MAX_WAIT_S = 6 * 3600  # au-dela, la session Jellyfin est sans doute restee ouverte : on remplace
+_PLAY_WAIT = {}             # job -> debut de l'attente
+
+
 def verify_loop():
     while True:
         job_id = _verify_q.get()
+        later = False
         try:
-            finalize(job_id)
+            later = finalize(job_id) == 'later'
         except Exception as e:
             _fail_final(job_id, 'erreur interne a la verification : %s' % e)
         finally:
-            _rm(staging_path(job_id))
-            _rm(staging_path(job_id, True))
+            if later:       # le fichier verifie attend la fin de la lecture : on le garde
+                t = threading.Timer(PLAY_RETRY_S, _verify_q.put, args=(job_id,))
+                t.daemon = True
+                t.start()
+            else:
+                _PLAY_WAIT.pop(job_id, None)
+                _rm(staging_path(job_id))
+                _rm(staging_path(job_id, True))
+
+
+def _wait_playback(job_id, j):
+    """Quelqu'un regarde ce fichier dans Jellyfin : on ne le remplace pas sous ses yeux."""
+    start = _PLAY_WAIT.get(job_id)
+    if start and time.time() - start > PLAY_MAX_WAIT_S:
+        journal.warn('replace', 'job %d : lecture Jellyfin ouverte depuis plus de %d h, remplacement quand meme' % (
+            job_id, PLAY_MAX_WAIT_S // 3600))
+        return False
+    try:
+        playing = bandwidth.is_playing(j['path'])
+    except Exception:
+        playing = None
+    if not playing:
+        return False
+    if not start:
+        _PLAY_WAIT[job_id] = time.time()
+        journal.info('replace', 'job %d (%s) : en cours de lecture dans Jellyfin, remplacement a la fin de la '
+                     'lecture' % (job_id, j['path'].rsplit('/', 1)[-1]))
+        db.run("UPDATE jobs SET phase='en lecture' WHERE id=?", (job_id,))
+    return True
 
 
 def _fail_final(job_id, reason):
@@ -748,11 +875,14 @@ def finalize(job_id):
         return _skip(job_id, j, 'deja compact : l encodage %s, l original est conserve' % (
             'grossirait le fichier de %.0f %%' % -gain if gain < 0 else 'ne ferait gagner que %.0f %%' % gain))
 
+    if _wait_playback(job_id, j):
+        return 'later'
     target_name = naming.new_name(os.path.basename(src), s['rename'])
     target = os.path.join(os.path.dirname(src), target_name)
     if os.path.exists(target) and os.path.normpath(target) != os.path.normpath(src):
         return _fail_final(job_id, 'un fichier du meme nom existe deja : ' + target_name)
     replace_file(src, staged, target, s['replace_mode'], library.quarantine_dest(j['path'], 'originaux'))
+    bandwidth.refresh(src, target)
 
     new_rel = library.rel_of(target, library.is_movie(j['path']))
     group = library.group_of(new_rel)    # identique pour une serie ; suit le nouveau nom d'un film pose a la racine
@@ -894,6 +1024,24 @@ def throughput(window=6 * 3600):
     if not r or (r['n'] or 0) < 2 or not r['t0'] or now - r['t0'] < 600:
         return None
     return r['s'] / (now - r['t0'])
+
+
+def queue_by_series(rate=None):
+    """File par serie ou film, dans l'ordre de passage : fichiers, octets restants, place a gagner estimee (ratio
+    mesure sur les fichiers termines, -50 % sinon) et fin estimee au rythme recent."""
+    t = db.one("SELECT COALESCE(SUM(src_size),0) a, COALESCE(SUM(out_size),0) b FROM jobs "
+               "WHERE status='done' AND src_size>0 AND out_size>0")
+    ratio = (t['b'] / t['a']) if t and t['a'] else 0.5
+    rows = db.q("SELECT series, COUNT(*) n, "
+                "SUM(CASE WHEN status='queued' THEN src_size ELSE src_size*(100-progress)/100 END) s "
+                "FROM jobs WHERE status IN ('queued','claimed','encoding','uploading') GROUP BY series "
+                "ORDER BY MAX(urgent) DESC, MIN(batch), MIN(id)")
+    out, acc = [], 0
+    for r in rows:
+        acc += r['s'] or 0
+        out.append({'series': r['series'], 'n': r['n'], 'remaining': int(r['s'] or 0),
+                    'gain_est': int((r['s'] or 0) * (1 - ratio)), 'eta_s': int(acc / rate) if rate else None})
+    return out, ratio
 
 
 def queue_remaining():

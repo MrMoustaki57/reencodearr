@@ -359,7 +359,7 @@ def _queued():
 @app.get('/api/status')
 def status(user=Depends(ui)):
     """Etat leger pour l'en-tete (compteur de la file), interroge toutes les 3 s."""
-    alerts = [a for a in (jobs.staging_alert(), jobs.quarantine_alert()) if a]
+    alerts = [a for a in (jobs.staging_alert(), jobs.quarantine_alert(), jobs.restore_alert()) if a]
     return {'queued': _queued(), 'paused': db.get_settings()['paused'], 'failures': jobs.failures_count(),
             'alerts': alerts, 'transfer': bandwidth.status()}
 
@@ -552,8 +552,12 @@ def queue(user=Depends(ui)):
                 "ORDER BY batch,id LIMIT 500")
     rows += db.q("SELECT * FROM jobs WHERE status IN ('done','failed','canceled','skipped') ORDER BY finished DESC LIMIT 80")
     rate = jobs.throughput()
+    by_series, ratio = jobs.queue_by_series(rate)
     return {'paused': db.get_settings()['paused'], 'queued': _queued(),
             'eta_s': int(jobs.queue_remaining() / rate) if rate else None,
+            'gain_est': sum(x['gain_est'] for x in by_series), 'ratio': round(ratio, 3),
+            'by_series': [dict(x, series=library.display(x['series']), movie=library.is_movie(x['series']))
+                          for x in by_series[:60]],
             'jobs': [{'id': r['id'], 'series': library.display(r['series']), 'kind': 'movie' if library.is_movie(r['series']) else 'series',
                       'file': r['path'].rsplit('/', 1)[-1],
                       'status': r['status'], 'progress': r['progress'], 'phase': r['phase'], 'speed': r['speed'],
@@ -706,7 +710,7 @@ def _mask(s):
     for k in ('tmdb_key', 'omdb_key'):
         if s['posters'][k]:
             s['posters'][k] = '********'
-    for k in ('jellyfin_key', 'jellyfin2_key'):
+    for k in ('jellyfin_key', 'jellyfin2_key', 'jellyfin_refresh_key', 'jellyfin2_refresh_key'):
         if s['transfer'].get(k):
             s['transfer'][k] = '********'
     return s
@@ -805,16 +809,25 @@ def _clean_settings(b):
     tr = b.get('transfer')
     if isinstance(tr, dict):
         for p in ('jellyfin', 'jellyfin2'):
-            if tr.get(p + '_key') == '********':
-                tr[p + '_key'] = db.get_settings()['transfer'][p + '_key']
-            elif p + '_key' in tr:
-                tr[p + '_key'] = re.sub(r'[^0-9A-Za-z]', '', str(tr[p + '_key'] or ''))[:64]
+            for k in (p + '_key', p + '_refresh_key'):
+                if tr.get(k) == '********':
+                    tr[k] = db.get_settings()['transfer'].get(k, '')
+                elif k in tr:
+                    tr[k] = re.sub(r'[^0-9A-Za-z]', '', str(tr[k] or ''))[:64]
+            if p + '_paths' in tr:
+                tr[p + '_paths'] = ', '.join('%s=%s' % ab for ab in bandwidth.parse_paths(tr[p + '_paths'])
+                                             if all(re.fullmatch(r'/[\w ./+-]{0,200}', x) for x in ab))[:600]
             if p + '_url' in tr:
                 tr[p + '_url'] = _check_url(tr[p + '_url'], 'Adresse de Jellyfin')
         if 'remote_max_mbs' in tr:
             tr['remote_max_mbs'] = max(0.0, min(10000.0, float(tr['remote_max_mbs'] or 0)))
         if 'jellyfin_pct' in tr:
             tr['jellyfin_pct'] = max(5, min(100, int(tr['jellyfin_pct'] or 0)))
+        if 'night_mbs' in tr:
+            tr['night_mbs'] = max(0.0, min(10000.0, float(tr['night_mbs'] or 0)))
+        for k in ('night_from', 'night_to'):
+            if k in tr:
+                tr[k] = max(0, min(23, int(tr[k] or 0)))
         if 'relay_ips' in tr:
             tr['relay_ips'] = ','.join(x for x in re.split(r'[\s,;]+', str(tr['relay_ips'] or ''))
                                        if re.fullmatch(r'[0-9a-fA-F:.]{2,45}', x))[:300]
@@ -860,6 +873,24 @@ async def jellyfin_test(request: Request, user=Depends(ui)):
     except Exception as e:
         raise HTTPException(502, 'Jellyfin injoignable ou cle refusee : %s' % str(e)[:150])
     return {'sessions': n, 'watching': outside}
+
+
+@app.post('/api/settings/jellyfin-refresh-test')
+async def jellyfin_refresh_test(request: Request, user=Depends(ui)):
+    """Verifie la cle « Reencodearr » sans rien faire relire : Media/Updated avec une liste vide."""
+    b = await _json(request)
+    cur = db.get_settings()['transfer']
+    p = 'jellyfin2' if b.get('slot') == 2 else 'jellyfin'
+    url = _check_url(str(b.get('url') or cur[p + '_url'] or ''), 'Adresse de Jellyfin')
+    key = str(b.get('key') or '')
+    key = cur.get(p + '_refresh_key', '') if key in ('', '********') else re.sub(r'[^0-9A-Za-z]', '', key)
+    if not url or not key:
+        raise HTTPException(400, 'adresse ou cle « Reencodearr » de Jellyfin manquante')
+    try:
+        await asyncio.to_thread(bandwidth.media_updated, url, key, [])
+    except Exception as e:
+        raise HTTPException(502, 'Jellyfin injoignable ou cle refusee : %s' % str(e)[:150])
+    return {'ok': True}
 
 
 @app.post('/api/settings/notify-test')

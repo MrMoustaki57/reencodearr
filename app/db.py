@@ -38,7 +38,12 @@ DEFAULTS = {
     # pendant une lecture Jellyfin depuis l'exterieur ; relay_ips : adresses du relais des spectateurs exterieurs
     # (deux serveurs Jellyfin possibles : jellyfin_* et jellyfin2_*)
     'transfer': {'remote_max_mbs': 25, 'jellyfin_url': '', 'jellyfin_key': '', 'jellyfin2_url': '', 'jellyfin2_key': '',
-                 'jellyfin_pct': 40, 'relay_ips': ''},
+                 'jellyfin_pct': 40, 'relay_ips': '',
+                 # heures creuses (hub 1.32.0) : de night_from a night_to h, plafond night_mbs (0 = pas de changement)
+                 'night_mbs': 35, 'night_from': 1, 'night_to': 7,
+                 # rafraichissement cible de Jellyfin apres remplacement (hub 1.32.0) : cle dediee + correspondance
+                 # des dossiers « hub=Jellyfin » par serveur
+                 'jellyfin_refresh_key': '', 'jellyfin_paths': '', 'jellyfin2_refresh_key': '', 'jellyfin2_paths': ''},
     # adresse du hub pour les hosts « a distance » (amis, famille : relais HTTPS) ; les hosts du reseau local
     # gardent public_url. Vide : pas d'installation a distance.
     'remote_url': '',

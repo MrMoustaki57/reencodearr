@@ -9,6 +9,7 @@ import re
 import sys
 import tempfile
 import threading
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'agent'))
@@ -31,6 +32,7 @@ class H(http.server.BaseHTTPRequestHandler):
             state['live'] += 1
             state['max'] = max(state['max'], state['live'])
         try:
+            time.sleep(0.1)     # laisse aux autres morceaux le temps de demarrer : on verifie qu'ils se chevauchent
             m = re.match(r'bytes=(\d+)-(\d*)', self.headers.get('Range') or '')
             if m and state['range']:
                 a = int(m.group(1))

@@ -9,7 +9,7 @@ ADMIN_USER = os.environ.get('ADMIN_USER', 'admin')
 ADMIN_PASSWORD = os.environ.get('ADMIN_PASSWORD', '')
 FFMPEG = os.environ.get('FFMPEG', 'ffmpeg')
 FFPROBE = os.environ.get('FFPROBE', 'ffprobe')
-VERSION = '1.31.0'
+VERSION = '1.31.1'
 
 # Fichiers encodes recus des agents, en attente de verification. Chaque encodage y est ecrit en entier : a placer sur
 # les disques des medias plutot que sur le SSD de la base. Dans un dossier cache de la bibliotheque (meme systeme de

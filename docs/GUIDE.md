@@ -280,7 +280,8 @@ spectateurs extérieurs. Dans Paramètres, carte « Débit vers les hosts à dis
   du réseau local et les résultats qui reviennent (ligne descendante) ne sont jamais limités.
 - **Pendant une lecture Jellyfin depuis l'extérieur** : le hub interroge Jellyfin toutes les 20 s (jusqu'à deux
   serveurs, avec une clé API) et réduit le débit à ce pourcentage (40 % par défaut) tant que quelqu'un regarde depuis
-  une adresse publique. Les lectures à la maison, par Tailscale (100.64.0.0/10) ou en pause ne comptent pas.
+  une adresse publique ou Tailscale (100.64.0.0/10 : un ami par Tailscale passe aussi par la box). Les lectures depuis
+  une adresse privée (maison, réseaux Docker) ou en pause ne comptent pas.
 - **Adresses du relais** : si un serveur Jellyfin voit ses spectateurs extérieurs sous l'adresse privée d'un relais
   (Caddy, socat, WireGuard...), indiquez-la ici pour qu'elle compte comme extérieure.
 

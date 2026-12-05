@@ -1,4 +1,4 @@
-"""Transferts en parallele de l'encodage (agent 1.15.0 / hub 1.26.0) :
+"""Transferts en parallele de l'encodage (agent 1.15.0 / hub 1.26.0, host a distance : agent 1.15.1) :
   - hub : avec « ahead », jusqu'a 3 jobs par GPU (encodage, fichier suivant, envoi du precedent) ; sans, un seul ;
   - agent : quand la source a mis du temps a arriver (host a distance), le fichier suivant se telecharge pendant
     l'encodage et le resultat part en arriere-plan ; le GPU enchaine sans attendre le reseau ;
@@ -192,5 +192,25 @@ th.join(5)
 t = {(e[1], e[2]): e[0] for e in events}
 assert t[('up-', 7)] < t[('dl+', 8)] and not any(claims), (events, claims)
 ok('source rapide (reseau local) : un job a la fois, comme avant')
+
+# ------------------------------------------------------------------ host a distance : toujours en parallele (1.15.1)
+agent.STOP.clear()
+agent.STATE['policy'] = {'remote': True}
+agent.SPEED['slow'] = False
+events.clear()
+held.clear()
+claims.clear()
+queue[:] = [{'id': i, 'path': 'S/%d.mkv' % i, 'series': 'S', 'size': 10, 'token': 't%d' % i} for i in (9, 10)]
+th = threading.Thread(target=agent.worker_loop, args=('0',), daemon=True)
+th.start()
+deadline = time.time() + 10
+while time.time() < deadline and len([e for e in events if e[1] == 'up-']) < 2:
+    time.sleep(0.05)
+agent.STOP.set()
+th.join(5)
+t = {(e[1], e[2]): e[0] for e in events}
+assert t[('dl+', 10)] < t[('up-', 9)] and any(claims), (events, claims)
+agent.STATE['policy'] = {}
+ok('host a distance : le fichier suivant arrive pendant l encodage meme si le telechargement est rapide')
 
 print('tests transferts en parallele : OK')

@@ -47,7 +47,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.15.0'
+VERSION = '1.15.1'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -2132,6 +2132,7 @@ class Task:
         self.outcome = {'result': 'echec', 'reason': 'arret de l agent'}
         self.downloaded = False     # source telechargee depuis le hub (et non lue sur le partage)
         self.dl_seconds = 0.0
+        self.pipeline = False       # transferts en parallele de l'encodage (voir PIPELINE_MIN_S)
         self.hold = None            # KeepAlive pendant que la source attend le GPU
         self.closed = False
 
@@ -2202,10 +2203,15 @@ class Task:
             else:
                 t0 = time.time()
                 # host a distance (ou deja lent) : plusieurs connexions a la fois
-                slow = (STATE.get('policy') or {}).get('remote') or SPEED['slow']
+                remote = bool((STATE.get('policy') or {}).get('remote'))
+                slow = remote or SPEED['slow']
                 (download_parallel if slow else download)(job, self.src, self.report)
                 self.downloaded, self.dl_seconds = True, time.time() - t0
-                SPEED['slow'] = self.dl_seconds >= PIPELINE_MIN_S
+                # en plusieurs connexions, un lien lent peut passer sous le seuil : on ne repasse en une seule
+                # connexion que si le telechargement a ete franchement rapide
+                SPEED['slow'] = self.dl_seconds >= (PIPELINE_MIN_S / 3 if slow else PIPELINE_MIN_S)
+                # host a distance ou lien lent : le fichier suivant arrive et le precedent repart pendant l'encodage
+                self.pipeline = remote or SPEED['slow'] or self.dl_seconds >= PIPELINE_MIN_S
             return True
         except Exception as e:
             return self.fail(str(e)[:250])
@@ -2275,7 +2281,8 @@ BUSY_LOCK = threading.Lock()
 TRANSFERS = set()       # jobs telecharges d'avance ou en cours d'envoi en arriere-plan
 # Transferts en parallele de l'encodage (agent 1.15.0) : quand la source vient du hub et que son telechargement a pris
 # plus de PIPELINE_MIN_S secondes (host a distance), l'agent telecharge le fichier suivant et envoie le precedent
-# pendant qu'il encode. Le GPU n'attend plus le reseau.
+# pendant qu'il encode. Le GPU n'attend plus le reseau. Depuis 1.15.1 : toujours pour un host a distance (le
+# telechargement en 4 connexions passait sous le seuil et le pipeline ne se declenchait plus).
 PIPELINE_MIN_S = 60
 SPEED = {'slow': False}     # dernier telechargement lent : le suivant se fait en plusieurs connexions
 
@@ -2505,7 +2512,7 @@ def worker_loop(gpu):
                         task = None
             if task:
                 worked = True
-                overlap = task.downloaded and task.dl_seconds >= PIPELINE_MIN_S
+                overlap = task.downloaded and task.pipeline
                 if overlap:
                     box = {}
                     th = threading.Thread(target=prefetch, args=(gpu, (task.job.get('size') or 0) * 2, box),

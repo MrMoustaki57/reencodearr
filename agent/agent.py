@@ -47,7 +47,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.15.1'
+VERSION = '1.15.2'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -2221,8 +2221,9 @@ class Task:
         self.report(100, 'ready', '')
         self.hold = KeepAlive(self.report, 'ready', lambda: 100).__enter__()
 
-    def encode(self):
-        """Encode puis controle le resultat. True si le fichier est pret a partir."""
+    def encode(self, check=True):
+        """Encode puis controle le resultat (check=False : controle laisse a verify(), en arriere-plan). True si
+        le fichier est pret a partir."""
         job, gpu, src, out = self.job, self.gpu, self.src, self.out
         try:
             if self.hold:
@@ -2239,6 +2240,16 @@ class Task:
                 return self.fail('annule')
             if rc != 0 or not os.path.exists(out):
                 return self.fail('ffmpeg a echoue : %s' % (err or 'code %d' % rc))
+            return self.verify() if check else True
+        except Unsupported as e:
+            return self.fail(str(e), skip=True)
+        except Exception as e:
+            return self.fail(str(e)[:250])
+
+    def verify(self):
+        """Decode tout le resultat avant l'envoi. True si le fichier est bon."""
+        job, gpu, out = self.job, self.gpu, self.out
+        try:
             self.report(99, 'check', '')
             # le controle decode tout le film (plus de 10 min pour un 4K) : sans signe de vie, le bail expire et
             # le hub refuse ensuite l'envoi du resultat (job Resident Evil, 3125 a 3129)
@@ -2249,8 +2260,6 @@ class Task:
             if bad:
                 return self.fail('erreur au decodage du resultat : %s' % bad, final=True)
             return True
-        except Unsupported as e:
-            return self.fail(str(e), skip=True)
         except Exception as e:
             return self.fail(str(e)[:250])
 
@@ -2282,7 +2291,8 @@ TRANSFERS = set()       # jobs telecharges d'avance ou en cours d'envoi en arrie
 # Transferts en parallele de l'encodage (agent 1.15.0) : quand la source vient du hub et que son telechargement a pris
 # plus de PIPELINE_MIN_S secondes (host a distance), l'agent telecharge le fichier suivant et envoie le precedent
 # pendant qu'il encode. Le GPU n'attend plus le reseau. Depuis 1.15.1 : toujours pour un host a distance (le
-# telechargement en 4 connexions passait sous le seuil et le pipeline ne se declenchait plus).
+# telechargement en 4 connexions passait sous le seuil et le pipeline ne se declenchait plus). Depuis 1.15.2 : le
+# controle du resultat (decodage complet) se fait aussi en arriere-plan, avant l'envoi.
 PIPELINE_MIN_S = 60
 SPEED = {'slow': False}     # dernier telechargement lent : le suivant se fait en plusieurs connexions
 
@@ -2461,9 +2471,10 @@ def prefetch(gpu, reserve, box):
 
 
 def send_bg(task):
-    """Thread : envoie le resultat pendant que le GPU encode deja le fichier suivant."""
+    """Thread : controle puis envoie le resultat pendant que le GPU encode deja le fichier suivant."""
     try:
-        task.send()
+        if task.verify():
+            task.send()
     finally:
         task.close()
         _track(task, False)
@@ -2519,7 +2530,8 @@ def worker_loop(gpu):
                                           daemon=True)
                     th.start()
                     pre = (th, box)
-                if not task.encode():
+                # en parallele, le controle se fait avec l'envoi : le GPU passe tout de suite au fichier suivant
+                if not task.encode(check=not overlap):
                     task.close()
                 elif overlap:
                     if sending:         # au plus un envoi en arriere-plan par GPU

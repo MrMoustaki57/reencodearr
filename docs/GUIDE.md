@@ -265,7 +265,8 @@ Sur un host à distance (case « Machine à distance »), ou quand la source met
 télécharge le fichier suivant et envoie le précédent pendant qu'il encode : le GPU n'attend plus le réseau. Il garde au plus trois fichiers
 par GPU (un à l'encodage, le suivant prêt, le précédent en cours d'envoi) et vérifie d'abord la place sur le disque.
 En pause, ou si le host est désactivé, le fichier téléchargé d'avance retourne au hub sans compter comme un échec.
-Sur le réseau local, rien ne change : un fichier à la fois.
+Sur le réseau local, rien ne change : un fichier à la fois. Dans ce mode, le contrôle du résultat (décodage
+complet) se fait aussi pendant l'encodage suivant, juste avant l'envoi : le GPU enchaîne sans temps mort.
 
 Pour un host à distance (ou après un téléchargement lent), une source de plus de 256 Mo arrive en 4 morceaux
 simultanés : sur un long trajet, chaque connexion plafonne, et 4 connexions vont jusqu'à 2 fois plus vite.

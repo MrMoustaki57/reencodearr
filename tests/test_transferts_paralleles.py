@@ -139,6 +139,10 @@ t = {(e[1], e[2]): e[0] for e in events}
 assert t[('dl+', 2)] < t[('enc-', 1)], 'le fichier 2 se telecharge pendant l encodage du 1'
 assert t[('enc+', 2)] < t[('up-', 1)], 'le 2 s encode pendant l envoi du 1'
 assert not [e for e in events if e[1] == 'fail'], events
+# « up- » est note a la fin de l'envoi, juste avant que le thread d'envoi ne range le job : on lui laisse le temps
+deadline = time.time() + 3
+while time.time() < deadline and (agent.TRANSFERS or agent.LOCAL['jobs']):
+    time.sleep(0.02)
 assert not agent.TRANSFERS and not agent.LOCAL['jobs'], (agent.TRANSFERS, agent.LOCAL['jobs'])
 hist = agent.read_history()
 assert [h['result'] for h in hist[:4]] == ['envoye'] * 4 and all(h['gpu'] == '0' for h in hist[:4]), hist[:4]

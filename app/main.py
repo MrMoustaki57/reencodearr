@@ -1313,6 +1313,8 @@ async def agent_heartbeat(request: Request, host=Depends(agent)):
         journal.info('agent', '%s : GPU detectes : %s' % (host['name'], ', '.join('%s (%s)' % (g['name'], g['id']) for g in info['gpus'])))
     db.run('UPDATE hosts SET info=?,gpus_enabled=? WHERE id=?', (json.dumps(info), gpus_enabled, host['id']))
     todo = agents.on_heartbeat(host, info)
+    if todo is None and agents.maybe_auto(host, info):     # agent en retard et sans fichier en cours
+        todo = 'update'
     if todo == 'kick':      # agent < 1.4.0 : il s'arrete sur un 401 et Docker le relance avec le nouvel agent.py
         raise HTTPException(401, 'mise a jour : redemarrage demande')
     # adresse publique configuree : un agent qui joint le hub par une autre adresse (hub demenage) bascule dessus
@@ -1351,7 +1353,7 @@ async def agent_policy(request: Request, host=Depends(agent)):
 @app.post('/api/agent/claim')
 async def agent_claim(request: Request, host=Depends(agent)):
     b = await _json(request)
-    if agents.pending(host):    # mise a jour en cours : plus de nouveau job pour ce host
+    if agents.pending(host) or agents.draining(host):    # mise a jour en cours ou attendue : plus de nouveau job
         return {'job': None}
     job = jobs.claim(host, str(b.get('gpu')), ahead=b.get('ahead') is True)
     return {'job': job}

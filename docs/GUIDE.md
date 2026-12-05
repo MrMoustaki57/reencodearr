@@ -390,6 +390,12 @@ Quand un fichier échoue à cause de la machine et non du fichier (pilote plant�
 sur une autre machine sans compter de tentative, et ce host l'évite pendant une heure (s'il est seul en ligne, il peut
 le reprendre). Au plus 3 reprises de ce genre par fichier, ensuite les tentatives normales s'appliquent.
 
+### Mise à jour automatique des agents
+
+Réglage de chaque host (« Réglages du host », activé par défaut) : quand le hub sert une version plus récente de
+l'agent, le host ne reçoit plus de nouveau fichier, termine ceux en cours, puis se met à jour tout seul. Une mise à
+jour en échec n'est pas retentée automatiquement ; le bouton « Mettre à jour l'agent » reste là.
+
 ## Déménager le hub
 
 Le hub annonce son **URL publique** (onglet Réglages) aux agents à chaque heartbeat. Un agent 1.7.0 ou plus récent qui

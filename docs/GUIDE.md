@@ -379,6 +379,17 @@ cas de pic d'échecs (10 dans l'heure), si le dossier de transit devient indispo
 son seuil. Chaque alerte porte une clé propre à l'événement : elle part une fois, pas toutes les minutes. Le bouton
 « Envoyer un message de test » vérifie la chaîne de bout en bout.
 
+### Répartition entre les machines
+
+Le hub mesure le débit de chaque host sur 7 jours (Go de source traités par heure, transferts compris). Parmi les
+20 premiers fichiers de la file, un host nettement plus rapide que les autres prend le plus gros, un host nettement plus
+lent (vieux GPU, ou host à distance au réseau lent) le plus petit ; les autres suivent l'ordre de la file. Un fichier
+passé en tête (priorité, relance « en tête de file ») part toujours en premier.
+
+Quand un fichier échoue à cause de la machine et non du fichier (pilote planté, réseau coupé, PC éteint), il repart
+sur une autre machine sans compter de tentative, et ce host l'évite pendant une heure (s'il est seul en ligne, il peut
+le reprendre). Au plus 3 reprises de ce genre par fichier, ensuite les tentatives normales s'appliquent.
+
 ## Déménager le hub
 
 Le hub annonce son **URL publique** (onglet Réglages) aux agents à chaque heartbeat. Un agent 1.7.0 ou plus récent qui

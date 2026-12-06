@@ -115,7 +115,8 @@ for name in ('a', 'b'):
     urls[name] = 'http://127.0.0.1:%d' % srv.server_address[1]
 client.put('/api/settings', json={'transfer': {'jellyfin_url': urls['a'], 'jellyfin_key': 'good',
                                                'jellyfin2_url': urls['b'], 'jellyfin2_key': 'good',
-                                               'relay_ips': '', 'jellyfin_pct': 40, 'remote_max_mbs': 25}}, headers=XH)
+                                               'relay_ips': '', 'jellyfin_pct': 40, 'remote_max_mbs': 25,
+                                               'night_mbs': 0}}, headers=XH)   # heures creuses coupees : test valable a toute heure
 bandwidth.check()
 assert bandwidth.STATE['watching'] == 0 and not bandwidth.STATE['error']
 SESS['b'] = [dict(playing, RemoteEndPoint='81.2.69.142')]

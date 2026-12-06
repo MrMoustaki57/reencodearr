@@ -247,6 +247,21 @@ def refresh_targets(c=None):
     return out
 
 
+def paths_alert(c=None):
+    """Un serveur a sa cle « Reencodearr » mais aucune correspondance de dossiers : ses chemins ne collent
+    probablement pas a ceux du hub, et Jellyfin accepte l'avis sans rien relire (il ne signale pas d'erreur)."""
+    c = c or conf()
+    names = []
+    for p, label in (('jellyfin', 'premier'), ('jellyfin2', 'second')):
+        if c.get(p + '_url') and c.get(p + '_refresh_key') and not parse_paths(c.get(p + '_paths')):
+            names.append(label)
+    if not names:
+        return None
+    return ('Jellyfin (%s serveur) : clé « Reencodearr » sans dossiers. Indiquez dans Paramètres les dossiers vus '
+            'par Jellyfin (dossier du hub=dossier Jellyfin), sinon il ne relit peut-être pas les fichiers remplacés.'
+            % ' et '.join(names))
+
+
 def media_updated(url, key, updates):
     body = json.dumps({'Updates': updates}).encode()
     req = urllib.request.Request(url.rstrip('/') + '/Library/Media/Updated', data=body, method='POST',

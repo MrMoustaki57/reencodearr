@@ -183,7 +183,26 @@ def summarize(d):
             'width': video[0].get('width') if video else None,
             'height': video[0].get('height') if video else None,
             'duration': dur, 'video': len(video), 'audio': len(audio), 'subs': len(subs),
-            'alangs': [(s.get('tags') or {}).get('language') for s in audio]}
+            'alangs': [(s.get('tags') or {}).get('language') for s in audio],
+            'acodecs': [s.get('codec_name') for s in audio], 'compat': compat_plan(audio)}
+
+
+# piste audio compatible (hub 1.34.0, agent 1.16.0) : meme regle que agent/agent.py compat_plan. Pour chaque langue
+# qui n'a que des pistes DTS / TrueHD, l'agent ajoute une piste E-AC3 tiree de la premiere ; rien n'est retire.
+HEAVY_AUDIO = ('dts', 'truehd', 'mlp')
+LIGHT_AUDIO = ('aac', 'ac3', 'eac3', 'mp3', 'mp2', 'opus', 'vorbis')
+
+
+def compat_plan(audio):
+    langs, plan = {}, []
+    for i, s in enumerate(audio):
+        lang = str((s.get('tags') or {}).get('language') or 'und').lower()
+        langs.setdefault(lang, []).append((i, s.get('codec_name')))
+    for lang, tracks in langs.items():
+        heavy = [i for i, c in tracks if c in HEAVY_AUDIO]
+        if heavy and not any(c in LIGHT_AUDIO for _, c in tracks):
+            plan.append(heavy[0])
+    return sorted(plan)
 
 
 def probe_pending(limit=40):

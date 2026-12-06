@@ -407,6 +407,16 @@ Le hub vérifie ce dossier chaque minute (écriture d'un petit fichier). S'il di
 figé), plus aucun fichier n'est distribué, l'en-tête de l'interface l'indique et le journal le note ; tout reprend seul
 quand il revient.
 
+### Piste audio compatible (DTS, TrueHD)
+
+Beaucoup de TV et d'applications Jellyfin ne lisent ni le DTS (DTS-HD MA, DTS:X compris) ni le TrueHD (Atmos
+compris) : Jellyfin doit alors transcoder tout le fichier. Pour chaque langue qui n'a QUE des pistes de ce type,
+l'agent (1.16.0 ou plus récent) ajoute une piste E-AC3 tirée de la première d'entre elles : 5.1 au plus, 384 kbit/s
+par défaut (256 en stéréo), avec la même langue et le titre « E-AC3 5.1 (compatible) ». Elle n'est jamais la piste
+par défaut, et toutes les pistes d'origine restent, dans le même ordre. Une langue qui a déjà une piste AAC, AC3 ou
+E-AC3 ne reçoit rien. Le hub vérifie le résultat : pistes d'origine intactes, puis exactement les pistes prévues, en
+E-AC3. Réglage : Paramètres → Remplacement, « Ajouter une piste audio compatible ».
+
 ### Contrôle de qualité VMAF
 
 Paramètres → Remplacement : un fichier sur N (20 par défaut, 0 = jamais) est comparé à son original avant le

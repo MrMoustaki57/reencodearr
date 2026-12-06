@@ -47,7 +47,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.15.2'
+VERSION = '1.16.0'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -597,6 +597,45 @@ def ffprobe_path():
     return path if os.path.isfile(path) else name
 
 
+# piste audio compatible (agent 1.16.0) : DTS et TrueHD ne sont pas lus par beaucoup de TV et de clients Jellyfin,
+# qui transcodent alors tout le fichier. Pour chaque langue qui n'a QUE des pistes de ce type, on AJOUTE une piste
+# E-AC3 (5.1 au plus) tiree de la premiere ; les pistes d'origine sont toutes gardees. Meme regle cote hub
+# (app/library.py compat_plan), qui verifie le resultat.
+HEAVY_AUDIO = ('dts', 'truehd', 'mlp')
+LIGHT_AUDIO = ('aac', 'ac3', 'eac3', 'mp3', 'mp2', 'opus', 'vorbis')
+
+
+def compat_plan(audio):
+    """audio : pistes audio ffprobe dans l'ordre. Renvoie les positions (dans cette liste) des pistes a doubler."""
+    langs, plan = {}, []
+    for i, s in enumerate(audio):
+        lang = str((s.get('tags') or {}).get('language') or 'und').lower()
+        langs.setdefault(lang, []).append((i, s.get('codec_name')))
+    for lang, tracks in langs.items():
+        heavy = [i for i, c in tracks if c in HEAVY_AUDIO]
+        if heavy and not any(c in LIGHT_AUDIO for _, c in tracks):
+            plan.append(heavy[0])
+    return sorted(plan)
+
+
+def compat_args(audio, plan, conf):
+    """Options ffmpeg des pistes ajoutees, numerotees apres les pistes audio d'origine."""
+    kbps = int(conf.get('bitrate_kbps') or 384)
+    args, n = [], len(audio)
+    for k, i in enumerate(plan):
+        s, o = audio[i], n + k
+        ch = int(s.get('channels') or 6)
+        lang = (s.get('tags') or {}).get('language')
+        args += ['-c:a:%d' % o, 'eac3', '-b:a:%d' % o, '%dk' % (kbps if ch > 2 else min(kbps, 256)),
+                 '-ar:a:%d' % o, '48000', '-disposition:a:%d' % o, '0',
+                 '-metadata:s:a:%d' % o, 'title=%s (compatible)' % ('E-AC3 5.1' if ch > 2 else 'E-AC3 stereo')]
+        if ch > 6:
+            args += ['-ac:a:%d' % o, '6']
+        if lang:
+            args += ['-metadata:s:a:%d' % o, 'language=%s' % lang]
+    return args
+
+
 def stream_maps(src, info=None):
     """Pistes a garder, choisies d'apres ffprobe :
       - les videos du film, sans les jaquettes (attached_pic) : une fois remuxees, celles-ci deviennent des pistes
@@ -638,6 +677,7 @@ def stream_maps(src, info=None):
     if info is not None:
         info['fps'] = frame_rate(video[0])
         info['video'] = video[0]
+        info['audio'] = [x for x in other if x['codec_type'] == 'audio']
     if skipped:
         log('pistes ignorees : %s' % ', '.join('%s %s (%s)' % (s['index'], s.get('codec_type'), 'jaquette'
             if s.get('codec_type') == 'video' else s.get('codec_name') or 'codec inconnu') for s in skipped))
@@ -645,8 +685,16 @@ def stream_maps(src, info=None):
     order = {'audio': 0, 'subtitle': 1, 'attachment': 2}
     other.sort(key=lambda s: (order[s['codec_type']], s['index']))
     maps, codecs, nsub = [], [], 0
+    audio = [x for x in other if x['codec_type'] == 'audio']
+    plan = compat_plan(audio) if info is not None and info.get('compat') else []
+    if plan:
+        info['compat_plan'] = plan
+    extra = [audio[i] for i in plan]
     for s in video + other:
         maps += ['-map', '0:%d' % s['index']]
+        if audio and s is audio[-1]:        # pistes compatibles : juste apres les pistes audio d'origine
+            for x in extra:
+                maps += ['-map', '0:%d' % x['index']]
         if s['codec_type'] == 'subtitle':
             conv = MKV_SUB_CONVERT.get(s.get('codec_name'))
             if conv:
@@ -735,8 +783,15 @@ def build_cmd(job, gpu, src, out, hwdecode):
     q = job['quality']
     cmd = [CFG['ffmpeg'], '-y', '-hide_banner', '-loglevel', 'error', '-nostdin', '-progress', 'pipe:1', '-nostats']
     # tout est copie (audio, sous-titres, pieces jointes, chapitres) sauf la 1re video ; voir stream_maps
-    info = {}
+    compat = job.get('audio_compat') or {}
+    info = {'compat': bool(compat.get('enabled'))}
     maps = stream_maps(src, info)
+    plan = info.get('compat_plan') or []
+    if plan:
+        info['codecs'] = info.get('codecs', []) + compat_args(info['audio'], plan, compat)
+        log('piste audio compatible ajoutee pour : %s' % ', '.join(
+            '%s (%s)' % ((info['audio'][i].get('tags') or {}).get('language') or 'und', info['audio'][i].get('codec_name'))
+            for i in plan))
     job['fps'] = info.get('fps') or 0
     v = info.get('video') or {}
     bits, hdr, dovi = video_format(v)

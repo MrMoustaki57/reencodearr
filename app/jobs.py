@@ -501,7 +501,8 @@ def claim(host, gpu, ahead=False):
                 # lit la source directement au lieu de la telecharger (agent >= 1.10.0)
                 'kind': 'movie' if movie else 'series',
                 'rel': j['path'][len(config.MOVIE_PREFIX):] if movie else j['path'],
-                'duration': probe.get('duration', 0), 'quality': s['quality'], 'video_kbps': kbps, 'token': token}
+                'duration': probe.get('duration', 0), 'quality': s['quality'], 'video_kbps': kbps, 'token': token,
+                'audio_compat': s.get('audio_compat') or {}}
 
 
 def owns(j, host_id, token):
@@ -824,6 +825,21 @@ _LANG_B = {'fre': 'fra', 'ger': 'deu', 'dut': 'nld', 'chi': 'zho', 'cze': 'ces',
            'ice': 'isl', 'mac': 'mkd', 'mao': 'mri', 'may': 'msa', 'tib': 'bod', 'wel': 'cym'}
 
 
+def _audio_check(sa, sb):
+    """Pistes audio du resultat : celles d'origine, dans le meme ordre et les memes langues, puis eventuellement les
+    pistes compatibles prevues (agent >= 1.16.0), en E-AC3. None si c'est bon, sinon la raison."""
+    n, extra = sa['audio'], sb['audio'] - sa['audio']
+    plan = sa.get('compat') or []
+    if extra not in (0, len(plan)) or not plan and extra:
+        return 'nombre de pistes audio different (%d -> %d)' % (sa['audio'], sb['audio'])
+    la, lb = [same_lang(x) for x in sa['alangs']], [same_lang(x) for x in sb['alangs']]
+    if lb[:n] != la or (extra and lb[n:] != [la[i] for i in plan]):
+        return 'langues audio differentes'
+    if extra and any(c != 'eac3' for c in (sb.get('acodecs') or [])[n:]):
+        return 'piste audio compatible au mauvais format'
+    return None
+
+
 def same_lang(code):
     """Langue d'une piste, pour comparer la source et le resultat : sans langue, « und » (indeterminee) et « zxx »
     se valent (un MP4 dit « und », le Matroska ecrit par ffmpeg n'ecrit alors aucune langue), et « fre » vaut « fra »."""
@@ -850,11 +866,12 @@ def finalize(job_id):
     sa, sb = library.summarize(a), library.summarize(b)
     if abs(sa['duration'] - sb['duration']) > s['tolerance_s']:
         return _fail_final(job_id, 'duree differente (%.1f s -> %.1f s)' % (sa['duration'], sb['duration']))
-    for k, label in (('video', 'video'), ('audio', 'audio'), ('subs', 'sous-titres')):
+    for k, label in (('video', 'video'), ('subs', 'sous-titres')):
         if sa[k] != sb[k]:
             return _fail_final(job_id, 'nombre de pistes %s different (%d -> %d)' % (label, sa[k], sb[k]))
-    if [same_lang(x) for x in sa['alangs']] != [same_lang(x) for x in sb['alangs']]:
-        return _fail_final(job_id, 'langues audio differentes')
+    bad = _audio_check(sa, sb)
+    if bad:
+        return _fail_final(job_id, bad)
     if sb['codec'] not in config.HEVC_CODECS:
         return _fail_final(job_id, 'la video n est pas en HEVC')
     # HDR : un resultat en 8 bits ou sans transfert PQ/HLG serait lu comme du SDR (couleurs fausses)

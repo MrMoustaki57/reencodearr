@@ -28,6 +28,9 @@ DEFAULTS = {
     'av1': {'reencode': False, 'max_growth_pct': 50},
     # controle de qualite VMAF (hub 1.33.0) : 1 fichier sur every (0 = jamais), extrait de seconds s ; sous
     # min_score, l'original est garde si keep_below
+    # piste audio compatible (hub 1.34.0, agent >= 1.16.0) : pour une langue qui n'a que du DTS / TrueHD, ajout d'une
+    # piste E-AC3 (bitrate_kbps, 5.1 au plus) ; les pistes d'origine restent toutes
+    'audio_compat': {'enabled': True, 'bitrate_kbps': 384},
     'vmaf': {'every': 20, 'seconds': 20, 'min_score': 87, 'keep_below': True},
     'scan': {'level': 'quick', 'concurrency': 2},
     # fin du suivi automatique : desactivee par defaut (choix explicite de l'utilisateur), voir sonarr.on_series_progress

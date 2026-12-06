@@ -351,6 +351,15 @@ source déjà peu gourmande pour sa définition (1080p sous 4,5 Mbit/s, par exem
 codecs gardés tels quels comptent pour 0. Le tri « Place à gagner » (en Go ou en % du poids) met en tête ce qui
 rapporte le plus, et le détail d'une série donne le chiffre fichier par fichier. C'est une indication pour choisir :
 rien n'est jamais mis en file d'après ce chiffre, c'est toujours vous qui décidez.
+### Doublons
+
+Le bouton « Doublons » des onglets Séries et Films liste les fichiers en double probable : le même épisode présent
+plusieurs fois (y compris dans un autre dossier de la même série, ou dans un épisode double S01E03E04), le même film
+en plusieurs fichiers ou dossiers (titre et année ; un dossier sans année est rapproché de chaque année), et les
+fichiers de même taille et même durée. Les bonus de moins de 40 min et deux films de même titre mais d'années
+différentes ne sont pas rapprochés. Les groupes sont triés par place occupée par les copies les moins grosses. C'est
+une liste seulement : le hub ne supprime ni ne déplace rien, vous décidez. Un groupe peut être un faux doublon
+(version longue, épisode double) : chacun indique pourquoi il est là.
 
 ## Onglet Échecs
 

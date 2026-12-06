@@ -395,6 +395,13 @@ def _files(key):
     return out
 
 
+@app.get('/api/duplicates')
+def duplicates(user=Depends(ui)):
+    """Doublons probables (rapport seulement : le hub ne supprime ni ne deplace rien)."""
+    groups = library.duplicates()
+    return {'groups': groups, 'wasted': sum(g['wasted'] for g in groups)}
+
+
 @app.get('/api/series/{name}/episodes')
 def episodes(name: str, user=Depends(ui)):
     return {'episodes': _files(name)}

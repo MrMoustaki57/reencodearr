@@ -390,6 +390,7 @@ $('#grid').onclick = e => {
 // affiche introuvable : l'image est retiree, la lettre reste (ecoute en capture : 'error' ne remonte pas)
 $('#grid').addEventListener('error', e => { if (e.target.tagName === 'IMG') e.target.remove(); }, true);
 $('#search').oninput = renderGrid;
+$('#dupBtn').onclick = () => openDuplicates().catch(e => toast(e.message));
 $('#sortKey').onchange = () => { L().sort = { key: $('#sortKey').value, dir: 1 }; $('#sortDir').textContent = '↓'; saveSort(); renderGrid(); };
 $('#sortDir').onclick = () => { L().sort.dir *= -1; $('#sortDir').textContent = L().sort.dir === 1 ? '↓' : '↑'; saveSort(); renderGrid(); };
 $('#selAll').onclick = () => { filtered().forEach(s => L().sel.add(s.name)); renderGrid(); };
@@ -451,6 +452,15 @@ async function action(act) {
   } catch (e) { toast('Erreur : ' + e.message, 6000); }
 }
 
+async function openDuplicates() {
+  const d = await api('GET', '/api/duplicates');
+  const why = { 'fichiers identiques (meme taille et meme duree)': 'mêmes taille et durée', 'meme film en plusieurs fichiers ou dossiers': 'même film' };
+  const body = d.groups.length ? d.groups.map(g => `<tr class="dup-head"><td colspan="5"><b>${esc(g.group)}</b> · ${esc(why[g.reason] || g.reason.replace('present plusieurs fois', 'en plusieurs fichiers'))} · ${fmtSize(g.wasted)} en trop</td></tr>` +
+    g.files.map(f => `<tr><td>${esc(f.name)}</td><td>${fmtSize(f.size)}</td><td>${esc(f.codec || '—')}${f.height ? ' ' + f.height + 'p' : ''}</td><td>${fmtDur(f.duration)}</td><td></td></tr>`).join('')).join('')
+    : '<tr><td colspan="5">Aucun doublon trouvé.</td></tr>';
+  await dialog(`<h3>Doublons probables</h3><p class="hint">${d.groups.length} groupe(s), ${fmtSize(d.wasted)} occupés par les copies les moins grosses. Liste seulement : rien n'est supprimé ni déplacé, à vous de décider. Un groupe peut être un faux doublon (épisode double, version longue) : chacun dit pourquoi il est là.</p>
+    <table class="tbl"><tr><th>Fichier</th><th>Taille</th><th>Codec</th><th>Durée</th><th></th></tr>${body}</table>`, [{ label: 'Fermer', value: true }]);
+}
 async function openEpisodes(name) {
   const m = MOVIE();
   const d = await api('GET', m ? '/api/movies/' + encodeURIComponent(name) + '/files' : '/api/series/' + encodeURIComponent(name) + '/episodes');

@@ -290,10 +290,13 @@ def _check_backup(path):
     """Ouvre une COPIE de la sauvegarde (jamais la base en service) et la controle : integrite SQLite, tables
     presentes, contenu coherent avec la base en service. Renvoie (True, resume) ou (False, raison)."""
     tmp = os.path.join(os.path.dirname(path), '.restore-test.db')
-    _rm(tmp)
+    side = (tmp, tmp + '-wal', tmp + '-shm', tmp + '-journal')
+    for f in side:
+        _rm(f)
     try:
         shutil.copyfile(path, tmp)
-        conn = sqlite3.connect('file:%s?mode=ro' % tmp, uri=True)
+        # immutable : SQLite n'ecrit rien a cote de la copie (ni -wal ni -shm, meme pour une base en mode WAL)
+        conn = sqlite3.connect('file:%s?mode=ro&immutable=1' % tmp, uri=True)
         try:
             res = conn.execute('PRAGMA integrity_check').fetchone()[0]
             if res != 'ok':
@@ -314,7 +317,8 @@ def _check_backup(path):
     except Exception as e:
         return False, str(e)[:200]
     finally:
-        _rm(tmp)
+        for f in side:
+            _rm(f)
 
 
 def restore_test():

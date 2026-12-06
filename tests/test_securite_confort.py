@@ -100,7 +100,7 @@ assert not okk and 'nouvelle sauvegarde' in msg and 'bonne' in msg, msg
 assert jobs.restore_alert() and db.one('SELECT COUNT(*) n FROM jobs')['n'] == live_before
 fresh = [f for f in os.listdir(bk) if f.endswith('.db') and '-' in f[4:]]
 assert fresh, os.listdir(bk)
-assert not os.path.exists(os.path.join(bk, '.restore-test.db'))
+assert not [f for f in os.listdir(bk) if f.startswith('.restore-test')], os.listdir(bk)
 assert os.path.exists(os.path.join(bk, last + '.bad')), 'sauvegarde abimee mise de cote'
 okk, _ = jobs.restore_test()
 assert okk and jobs.restore_alert() is None, 'la sauvegarde neuve est la plus recente : test bon'

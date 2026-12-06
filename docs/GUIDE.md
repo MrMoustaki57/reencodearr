@@ -343,6 +343,15 @@ ce qui est très lent en 4K. Commencez par un épisode pour vérifier le résult
 - **Alerte de quarantaine** : au-delà du seuil réglé dans Paramètres (200 Go par défaut, 0 = jamais), un bandeau
   s'affiche en haut de l'interface et une ligne est écrite au journal. La taille est mesurée toutes les 10 minutes.
 
+### Place à gagner par série et par film
+
+Chaque tuile des onglets Séries et Films affiche « ≈ X à gagner » : la place que le réencodage de ses fichiers pas
+encore en HEVC devrait libérer. L'estimation part du rapport mesuré sur les fichiers déjà réencodés, réduit pour une
+source déjà peu gourmande pour sa définition (1080p sous 4,5 Mbit/s, par exemple) ; les fichiers déjà en HEVC et les
+codecs gardés tels quels comptent pour 0. Le tri « Place à gagner » (en Go ou en % du poids) met en tête ce qui
+rapporte le plus, et le détail d'une série donne le chiffre fichier par fichier. C'est une indication pour choisir :
+rien n'est jamais mis en file d'après ce chiffre, c'est toujours vous qui décidez.
+
 ## Onglet Échecs
 
 Un fichier qui a épuisé ses tentatives apparaît dans l'onglet **Échecs** (le compteur orange en donne le nombre). Les

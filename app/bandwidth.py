@@ -267,7 +267,9 @@ def media_updated(url, key, updates):
     req = urllib.request.Request(url.rstrip('/') + '/Library/Media/Updated', data=body, method='POST',
                                  headers={'Authorization': 'MediaBrowser Token="%s"' % key,
                                           'Content-Type': 'application/json'})
-    with urllib.request.urlopen(req, timeout=15) as r:
+    # Jellyfin charge peut mettre plus de 15 s a accuser reception (il relit quand meme) : on attend jusqu'a 60 s,
+    # en arriere-plan, sans jamais retarder le remplacement
+    with urllib.request.urlopen(req, timeout=60) as r:
         return r.status
 
 

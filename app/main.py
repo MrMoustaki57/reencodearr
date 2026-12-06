@@ -849,6 +849,13 @@ def _clean_settings(b):
         b['max_attempts'] = max(1, min(10, b['max_attempts']))
     if 'lease_s' in b:      # bail d'un agent sans nouvelles : trop court, un transfert lent serait repris ailleurs
         b['lease_s'] = max(60, min(86400, b['lease_s']))
+    vm = b.get('vmaf')
+    if isinstance(vm, dict):
+        for k, lo, hi in (('every', 0, 1000), ('seconds', 5, 120), ('min_score', 0, 100)):
+            if k in vm:
+                vm[k] = max(lo, min(hi, int(float(vm[k] or 0))))
+        if 'keep_below' in vm:
+            vm['keep_below'] = bool(vm['keep_below'])
     av = b.get('av1')
     if isinstance(av, dict):
         if 'reencode' in av:

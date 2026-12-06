@@ -26,6 +26,9 @@ DEFAULTS = {
     'min_gain_pct': 5,
     # AV1 -> HEVC (compatibilite) : le resultat peut etre plus gros, jusqu'a max_growth_pct % de plus que l'original
     'av1': {'reencode': False, 'max_growth_pct': 50},
+    # controle de qualite VMAF (hub 1.33.0) : 1 fichier sur every (0 = jamais), extrait de seconds s ; sous
+    # min_score, l'original est garde si keep_below
+    'vmaf': {'every': 20, 'seconds': 20, 'min_score': 87, 'keep_below': True},
     'scan': {'level': 'quick', 'concurrency': 2},
     # fin du suivi automatique : desactivee par defaut (choix explicite de l'utilisateur), voir sonarr.on_series_progress
     'sonarr': {'url': '', 'api_key': '', 'unmonitor_done': False},
@@ -118,6 +121,8 @@ def init(path):
         for col in ('urgent INTEGER DEFAULT 0', 'avoid_host INTEGER', 'avoid_until REAL',
                     'free_retries INTEGER DEFAULT 0'):
             _conn.execute('ALTER TABLE jobs ADD COLUMN ' + col)
+    if 'vmaf' not in {r[1] for r in _conn.execute('PRAGMA table_info(jobs)')}:     # hub 1.33.0 : qualite mesuree
+        _conn.execute('ALTER TABLE jobs ADD COLUMN vmaf REAL')
     if 'ip' not in {r[1] for r in _conn.execute('PRAGMA table_info(sessions)')}:   # hub 1.21.0 : sessions ouvertes
         for col in ('ip TEXT', 'agent TEXT', 'created REAL', 'last_seen REAL'):
             _conn.execute('ALTER TABLE sessions ADD COLUMN ' + col)

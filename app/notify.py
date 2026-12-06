@@ -15,7 +15,7 @@ import threading
 import time
 import urllib.request
 
-from . import db, journal, jobs
+from . import db, journal, jobs, vmaf
 
 OFFLINE_S = 30 * 60
 FAIL_SPIKE = 10
@@ -49,6 +49,10 @@ def weekly_text(now=None):
     if top and top['n']:
         lines.append('Machine la plus efficace : %s (%d fichiers, %s)' % (top['name'], top['n'], _gb(top['saved'])))
     lines.append('%d déjà compact(s), %d échec(s)%s' % (sk, fl, ' : voir l\'onglet Échecs' if fl else ''))
+    q = vmaf.summary(since)
+    if q['n']:
+        lines.append('Qualité (VMAF, %d échantillon(s)) : moyenne %.1f, minimum %.1f%s' % (
+            q['n'], q['avg'], q['min'], ', %d sous le seuil' % q['low'] if q['low'] else ''))
     lines.append('File : %d fichier(s) en attente%s' % (queued, eta))
     return fmt('📊', 'Bilan de la semaine', '🟢', '%s gagnés cette semaine' % _gb(d['saved']), '\n'.join(lines))
 

@@ -407,6 +407,19 @@ Le hub vérifie ce dossier chaque minute (écriture d'un petit fichier). S'il di
 figé), plus aucun fichier n'est distribué, l'en-tête de l'interface l'indique et le journal le note ; tout reprend seul
 quand il revient.
 
+### Contrôle de qualité VMAF
+
+Paramètres → Remplacement : un fichier sur N (20 par défaut, 0 = jamais) est comparé à son original avant le
+remplacement, sur un extrait de 20 s pris aux deux cinquièmes du fichier. VMAF note l'image de 0 à 100 ; vers 93 et
+plus, la différence ne se voit pas. Sous le score minimal (87 par défaut), l'original est conservé et le fichier
+apparaît comme « ignoré », avec son score ; décochez « Sous ce score, garder l'original » pour remplacer quand même
+et être seulement prévenu. Chaque score est noté au Journal (source « vmaf ») et le bilan du dimanche donne la
+moyenne et le minimum de la semaine.
+
+La mesure tourne sur le hub (processeur), avec un ffmpeg statique dédié, embarqué dans l'image
+(`/usr/local/bin/ffmpeg-vmaf`, modifiable par la variable `FFMPEG_VMAF`) : celui de Debian n'a pas libvmaf. Si ce
+ffmpeg manque ou si la mesure échoue, le fichier est remplacé normalement.
+
 ### Sauvegarde de la base
 
 Chaque jour, le hub copie `hub.db` dans `/data/backups/hub-AAAAMMJJ.db` (copie à chaud, cohérente) et garde les

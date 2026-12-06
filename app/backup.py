@@ -19,7 +19,7 @@ SECTIONS = {
     'sonarr': ('Sonarr', ('sonarr',)),
     'radarr': ('Radarr', ('radarr',)),
     'posters': ('Affiches (TMDB / OMDb)', ('posters',)),
-    'network': ('Réseau (adresses du hub, alertes, débit à distance)', ('public_url', 'remote_url', 'notify', 'transfer')),
+    'network': ('Réseau (adresses du hub, alertes, débit à distance)', ('public_url', 'remote_url', 'notify', 'transfer', 'backup_copy')),
     'advanced': ('Avancé (bail des agents)', ('lease_s',)),
 }
 

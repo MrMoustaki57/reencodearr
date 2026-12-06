@@ -910,6 +910,10 @@ async function loadSettings() {
     <div id="sessList" class="muted">…</div>
     <div><button class="btn small" id="sess_close">Fermer les autres sessions</button></div>
     <p class="hint">Les connexions, les échecs et toute connexion depuis une adresse jamais vue sont notés dans le Journal (source « auth »).</p></div>
+  <div class="card"><h3>Copie de la base sur un second support</h3>
+    <label>Dossier de copie (dans le conteneur) <input id="bc_dir" placeholder="/backup-copy" value="${esc((s.backup_copy || {}).dir || '')}"></label>
+    <label>Copies gardées <input id="bc_keep" type="number" min="1" max="30" value="${(s.backup_copy || {}).keep ?? 4}"></label>
+    <p class="hint">Chaque jour, la sauvegarde de la base est copiée dans ce dossier (un partage NFS du NAS monté dans le conteneur), relue et vérifiée ; la plus ancienne n'est effacée qu'ensuite. Après deux jours d'échec, une alerte part sur le téléphone. Vide : pas de copie.</p></div>
   <div class="card"><h3>Sauvegarde de la configuration</h3>
     <p class="hint">Exporte les réglages choisis dans un fichier JSON, à réimporter ici ou dans l'assistant d'une nouvelle installation. Les comptes, les hosts et l'historique des encodages n'en font pas partie.</p>
     <div class="checks">${S.sections.map(x => `<label class="row"><input type="checkbox" class="bk_sec" value="${x.id}" checked> ${esc(x.label)}</label>`).join('')}</div>
@@ -935,7 +939,7 @@ $('#settingsForm').onclick = async e => {
         av1: { reencode: $('#av1_en').checked, max_growth_pct: +$('#av1_grow').value },
         audio_compat: { enabled: $('#ac_en').checked, bitrate_kbps: +$('#ac_kbps').value || 384 },
         vmaf: { every: +$('#vm_every').value || 0, seconds: +$('#vm_sec').value || 20, min_score: +$('#vm_min').value || 0, keep_below: $('#vm_keep').checked },
-        scan: { level: $('#scan_level').value, concurrency: +$('#scan_conc').value }, lease_s: +$('#lease').value, sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked }, radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked }, posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value }, public_url: $('#pub').value.trim(), remote_url: $('#rem_url').value.trim(), notify: { url: $('#nt_url').value.trim(), recipient: $('#nt_to').value.trim() || 'admin' }, transfer: transferForm(), quarantine_alert_gb: +$('#q_alert').value || 0
+        scan: { level: $('#scan_level').value, concurrency: +$('#scan_conc').value }, lease_s: +$('#lease').value, sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked }, radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked }, posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value }, public_url: $('#pub').value.trim(), remote_url: $('#rem_url').value.trim(), notify: { url: $('#nt_url').value.trim(), recipient: $('#nt_to').value.trim() || 'admin' }, transfer: transferForm(), backup_copy: { dir: $('#bc_dir').value.trim(), keep: +$('#bc_keep').value || 4 }, quarantine_alert_gb: +$('#q_alert').value || 0
       });
       toast('Paramètres enregistrés.'); loadSettings();
     }

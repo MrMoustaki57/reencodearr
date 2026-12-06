@@ -286,10 +286,10 @@ RESTORE = {'ok': None, 't': 0.0, 'msg': '', 'week': None}
 _TABLES = ('jobs', 'episodes', 'hosts', 'settings', 'users')
 
 
-def _check_backup(path):
+def _check_backup(path, work=None):
     """Ouvre une COPIE de la sauvegarde (jamais la base en service) et la controle : integrite SQLite, tables
     presentes, contenu coherent avec la base en service. Renvoie (True, resume) ou (False, raison)."""
-    tmp = os.path.join(os.path.dirname(path), '.restore-test.db')
+    tmp = os.path.join(work or os.path.dirname(path), '.restore-test.db')
     side = (tmp, tmp + '-wal', tmp + '-shm', tmp + '-journal')
     for f in side:
         _rm(f)
@@ -360,12 +360,95 @@ def restore_alert():
     return None
 
 
+COPY = {'fails': 0, 'day': '', 'last_ok': 0.0, 'msg': '', 'alerted': ''}
+
+
+def _copy_state(save=False):
+    f = os.path.join(config.DATA_DIR, 'backup-copy.json')
+    if save:
+        try:
+            with open(f + '.tmp', 'w') as fh:
+                json.dump(COPY, fh)
+            os.replace(f + '.tmp', f)
+        except OSError:
+            pass
+    elif not COPY['day']:
+        try:
+            COPY.update(json.load(open(f)))
+        except (OSError, ValueError):
+            pass
+
+
+def copy_backup(now=None):
+    """Copie de la derniere sauvegarde vers un second support (backup_copy.dir : partage NFS du Synology monte dans
+    le conteneur). La copie est verifiee (comme le test de restauration) avant d'effacer quoi que ce soit ; on en
+    garde backup_copy.keep. Une fois par jour ; apres 2 jours d'echec, alerte WhatsApp. Renvoie (ok, message) ou None
+    si rien n'est regle ou si la copie du jour est deja faite."""
+    c = db.get_settings().get('backup_copy') or {}
+    dest_dir = (c.get('dir') or '').strip()
+    if not dest_dir:
+        return None
+    _copy_state()
+    now = now or time.time()
+    day = time.strftime('%Y-%m-%d', time.localtime(now))
+    if COPY['day'] == day and COPY['msg'] == 'ok':
+        return None
+    keep = max(1, int(c.get('keep') or 4))
+    d = os.path.join(config.DATA_DIR, 'backups')
+    try:
+        files = _backups(d)
+        if not files:
+            raise OSError('aucune sauvegarde locale')
+        src = os.path.join(d, files[-1])
+        if not os.path.isdir(dest_dir):
+            raise OSError('dossier %s absent (partage non monte ?)' % dest_dir)
+        dest = os.path.join(dest_dir, files[-1])
+        shutil.copyfile(src, dest + '.tmp')
+        ok, why = _check_backup(dest + '.tmp', work=d)       # relue depuis le partage, testee en local
+        if not ok:
+            _rm(dest + '.tmp')
+            raise OSError('copie illisible : %s' % why)
+        os.replace(dest + '.tmp', dest)
+        old = sorted((f for f in os.listdir(dest_dir) if f.startswith('hub-') and f.endswith('.db')),
+                     key=lambda f: (os.path.getmtime(os.path.join(dest_dir, f)), f))
+        for f in old[:-keep]:       # seulement maintenant que la nouvelle copie est verifiee
+            _rm(os.path.join(dest_dir, f))
+        COPY.update(fails=0, day=day, last_ok=now, msg='ok')
+        _copy_state(save=True)
+        journal.info('system', 'sauvegarde copiee vers %s (%s, %d gardees)' % (dest_dir, why, min(keep, len(old))))
+        return True, why
+    except Exception as e:
+        msg = str(e)[:200]
+        if COPY['day'] != day or COPY['msg'] == 'ok':
+            COPY['fails'] += 1          # un echec compte une fois par jour
+        COPY.update(day=day, msg=msg)
+        if COPY['fails'] >= 2 and COPY['alerted'] != day:
+            COPY['alerted'] = day
+            from . import notify
+            notify.send('backup-copy-%s' % day, notify.fmt('💾', 'Sauvegarde', '🔴', 'Copie vers le Synology en échec',
+                        '%d jours de suite : %s' % (COPY['fails'], msg)))
+        _copy_state(save=True)
+        journal.error('system', 'copie de la sauvegarde impossible : %s' % msg)
+        return False, msg
+
+
+def copy_alert():
+    c = db.get_settings().get('backup_copy') or {}
+    if c.get('dir') and COPY['fails'] >= 2:
+        return 'Copie de la sauvegarde vers le Synology en échec depuis %d jours : %s.' % (COPY['fails'], COPY['msg'])
+    return None
+
+
 def backup_loop():
     while True:
         try:
             backup_db()
         except Exception as e:
             journal.error('system', 'sauvegarde de la base impossible : %s' % e)
+        try:
+            copy_backup()
+        except Exception as e:
+            journal.error('system', 'copie de la sauvegarde impossible : %s' % e)
         try:
             lt = time.localtime()
             week = time.strftime('%G-%V', lt)

@@ -31,6 +31,9 @@ DEFAULTS = {
     # piste audio compatible (hub 1.34.0, agent >= 1.16.0) : pour une langue qui n'a que du DTS / TrueHD, ajout d'une
     # piste E-AC3 (bitrate_kbps, 5.1 au plus) ; les pistes d'origine restent toutes
     'audio_compat': {'enabled': True, 'bitrate_kbps': 384},
+    # copie quotidienne de la sauvegarde vers un second support (hub 1.37.0) : dossier monte dans le conteneur
+    # (partage NFS du Synology), keep copies gardees ; vide = pas de copie
+    'backup_copy': {'dir': '', 'keep': 4},
     'vmaf': {'every': 20, 'seconds': 20, 'min_score': 87, 'keep_below': True},
     'scan': {'level': 'quick', 'concurrency': 2},
     # fin du suivi automatique : desactivee par defaut (choix explicite de l'utilisateur), voir sonarr.on_series_progress

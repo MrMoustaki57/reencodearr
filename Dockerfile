@@ -1,5 +1,9 @@
 FROM python:3.12-slim-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg tzdata && rm -rf /var/lib/apt/lists/*
+# controle de qualite VMAF : le ffmpeg de Debian n'a pas libvmaf, on ajoute un ffmpeg statique a part (version figee)
+COPY --from=mwader/static-ffmpeg:7.1.1@sha256:11a44711684c0b9f754c047dcd64235b8b52deab251bd0e0a86f22faa160749c \
+     /ffmpeg /usr/local/bin/ffmpeg-vmaf
+RUN /usr/local/bin/ffmpeg-vmaf -hide_banner -filters | grep -q ' libvmaf '
 WORKDIR /srv
 COPY requirements.txt requirements.lock ./
 RUN pip install --no-cache-dir -r requirements.txt -c requirements.lock

@@ -826,6 +826,10 @@ async function loadSettings() {
     <label class="row"><input type="checkbox" id="av1_en" ${s.av1.reencode ? 'checked' : ''}> Réencoder aussi les sources AV1 en HEVC (compatibilité)</label>
     <label>AV1 → HEVC : hausse de taille acceptée (%) <input id="av1_grow" type="number" min="0" max="1000" value="${s.av1.max_growth_pct}"></label>
     <p class="hint">Le HEVC est moins efficace que l'AV1 : le fichier encodé peut être plus gros que l'original. Il est accepté s'il grossit d'au plus ce pourcentage (0 = il ne doit pas grossir) ; le gain minimal ne s'applique pas à ces fichiers. Sinon, l'original est conservé.</p>
+    <label>Contrôle de qualité VMAF : un fichier sur <input id="vm_every" type="number" min="0" max="1000" style="width:5em" value="${(s.vmaf || {}).every ?? 20}"> (0 = jamais), extrait de <input id="vm_sec" type="number" min="5" max="120" style="width:4em" value="${(s.vmaf || {}).seconds ?? 20}"> s</label>
+    <label>Score VMAF minimal <input id="vm_min" type="number" min="0" max="100" value="${(s.vmaf || {}).min_score ?? 87}"></label>
+    <label class="row"><input type="checkbox" id="vm_keep" ${(s.vmaf || {}).keep_below ?? true ? 'checked' : ''}> Sous ce score, garder l'original</label>
+    <p class="hint">VMAF compare l'image encodée à l'original (0 à 100 ; à partir d'environ 93, la différence ne se voit pas). La mesure se fait sur le hub, avant le remplacement. Les scores sont notés au Journal (source « vmaf ») et résumés dans le bilan du dimanche.</p>
     <label>Tentatives par fichier <input id="att" type="number" min="1" max="10" value="${s.max_attempts}"></label></div>
   <div class="card"><h3>Scan et fichiers défectueux</h3>
     <label>Niveau de scan par défaut <select id="scan_level">${opt('quick', s.scan.level, 'Rapide (relecture du conteneur)')}${opt('full', s.scan.level, 'Complet (décodage vidéo)')}</select></label>
@@ -912,6 +916,7 @@ $('#settingsForm').onclick = async e => {
         rename: { enabled: $('#rn_en').checked, strip_tag: $('#rn_tag').checked, pad3: $('#rn_pad').checked },
         tolerance_s: +$('#tol').value, min_gain_pct: +$('#gain').value, max_attempts: +$('#att').value,
         av1: { reencode: $('#av1_en').checked, max_growth_pct: +$('#av1_grow').value },
+        vmaf: { every: +$('#vm_every').value || 0, seconds: +$('#vm_sec').value || 20, min_score: +$('#vm_min').value || 0, keep_below: $('#vm_keep').checked },
         scan: { level: $('#scan_level').value, concurrency: +$('#scan_conc').value }, lease_s: +$('#lease').value, sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked }, radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked }, posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value }, public_url: $('#pub').value.trim(), remote_url: $('#rem_url').value.trim(), notify: { url: $('#nt_url').value.trim(), recipient: $('#nt_to').value.trim() || 'admin' }, transfer: transferForm(), quarantine_alert_gb: +$('#q_alert').value || 0
       });
       toast('Paramètres enregistrés.'); loadSettings();

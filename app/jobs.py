@@ -9,7 +9,7 @@ import sqlite3
 import threading
 import time
 
-from . import bandwidth, config, db, journal, library, naming
+from . import bandwidth, config, db, journal, library, naming, vmaf
 
 _verify_q = queue.Queue()
 ACTIVE_SQL = "('" + "','".join(config.ACTIVE) + "')"
@@ -875,6 +875,12 @@ def finalize(job_id):
         return _skip(job_id, j, 'deja compact : l encodage %s, l original est conserve' % (
             'grossirait le fichier de %.0f %%' % -gain if gain < 0 else 'ne ferait gagner que %.0f %%' % gain))
 
+    if j['vmaf'] is None:       # deja mesure si le remplacement a attendu la fin d'une lecture
+        score, keep = vmaf.check(job_id, src, staged, sa['duration'])
+        if score is not None:
+            db.run('UPDATE jobs SET vmaf=? WHERE id=?', (score, job_id))
+        if keep:
+            return _skip(job_id, j, keep)
     if _wait_playback(job_id, j):
         return 'later'
     target_name = naming.new_name(os.path.basename(src), s['rename'])

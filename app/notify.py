@@ -7,7 +7,8 @@ Surveille chaque minute :
   - GPU NVIDIA en panne sur un host en ligne (une fois par jour au plus) ;
   - pic d'echecs : 10 echecs ou plus dans l'heure ;
   - dossier de transit indisponible (et son retour) ;
-  - quarantaine au-dela du seuil (une fois par jour au plus).
+  - quarantaine au-dela du seuil (une fois par jour au plus) ;
+  - bilan de la semaine, le dimanche a partir de 20 h (hub 1.32.0).
 """
 import json
 import threading
@@ -19,7 +20,37 @@ from . import db, journal, jobs
 OFFLINE_S = 30 * 60
 FAIL_SPIKE = 10
 EVERY = 60
-_STATE = {'staging_down': None, 'offline': {}, 'last_error': ''}
+_STATE = {'staging_down': None, 'offline': {}, 'last_error': '', 'weekly': None}
+WEEKLY_HOUR = 20
+
+
+def _gb(n):
+    return '%.1f Go' % ((n or 0) / 1e9) if abs(n or 0) < 1e12 else '%.2f To' % (n / 1e12)
+
+
+def weekly_text(now=None):
+    """Bilan des 7 derniers jours."""
+    now = now or time.time()
+    since = now - 7 * 86400
+    d = db.one("SELECT COUNT(*) n, COALESCE(SUM(src_size-out_size),0) saved FROM jobs WHERE status='done' "
+               "AND src_size>0 AND out_size>0 AND finished>?", (since,))
+    sk = db.one("SELECT COUNT(*) n FROM jobs WHERE status='skipped' AND finished>?", (since,))['n']
+    fl = db.one("SELECT COUNT(*) n FROM jobs WHERE status='failed' AND finished>?", (since,))['n']
+    top = db.one("SELECT COALESCE(h.name,'?') name, COUNT(*) n, SUM(j.src_size-j.out_size) saved FROM jobs j "
+                 "LEFT JOIN hosts h ON h.id=j.host_id WHERE j.status='done' AND j.out_size>0 AND j.finished>? "
+                 "GROUP BY j.host_id ORDER BY saved DESC LIMIT 1", (since,))
+    queued = db.one("SELECT COUNT(*) n FROM jobs WHERE status='queued'")['n']
+    rate = jobs.throughput(7 * 86400)
+    eta = ''
+    if queued and rate:
+        days = jobs.queue_remaining() / rate / 86400
+        eta = ', fin estimée dans %s' % ('%.0f jours' % days if days >= 1.5 else '%.0f h' % (days * 24))
+    lines = ['%d fichier(s) réencodé(s), %s gagnés' % (d['n'], _gb(d['saved']))]
+    if top and top['n']:
+        lines.append('Machine la plus efficace : %s (%d fichiers, %s)' % (top['name'], top['n'], _gb(top['saved'])))
+    lines.append('%d déjà compact(s), %d échec(s)%s' % (sk, fl, ' : voir l\'onglet Échecs' if fl else ''))
+    lines.append('File : %d fichier(s) en attente%s' % (queued, eta))
+    return fmt('📊', 'Bilan de la semaine', '🟢', '%s gagnés cette semaine' % _gb(d['saved']), '\n'.join(lines))
 
 
 def configured():
@@ -120,6 +151,12 @@ def check():
     q = jobs.quarantine_alert()
     if q:
         alert('quarantine-%s' % _day(), fmt('🗑️', 'Quarantaine', '🟠', 'Quarantaine à vider', q))
+
+    lt = time.localtime(now)
+    week = time.strftime('%G-%V', lt)
+    if lt.tm_wday == 6 and lt.tm_hour >= WEEKLY_HOUR and _STATE['weekly'] != week:
+        _STATE['weekly'] = week
+        alert('weekly-%s' % week, weekly_text(now))
     return sent
 
 

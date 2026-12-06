@@ -24,7 +24,8 @@ SECTIONS = {
 }
 
 # (cle de reglage, champ secret)
-SECRETS = (('sonarr', 'api_key'), ('radarr', 'api_key'), ('posters', 'tmdb_key'), ('posters', 'omdb_key'), ('transfer', 'jellyfin_key'), ('transfer', 'jellyfin2_key'))
+SECRETS = (('sonarr', 'api_key'), ('radarr', 'api_key'), ('posters', 'tmdb_key'), ('posters', 'omdb_key'), ('transfer', 'jellyfin_key'), ('transfer', 'jellyfin2_key'),
+           ('transfer', 'jellyfin_refresh_key'), ('transfer', 'jellyfin2_refresh_key'))
 
 
 def sections_info():

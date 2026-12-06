@@ -434,6 +434,8 @@ par défaut (256 en stéréo), avec la même langue et le titre « E-AC3 5.1 (co
 par défaut, et toutes les pistes d'origine restent, dans le même ordre. Une langue qui a déjà une piste AAC, AC3 ou
 E-AC3 ne reçoit rien. Le hub vérifie le résultat : pistes d'origine intactes, puis exactement les pistes prévues, en
 E-AC3. Réglage : Paramètres → Remplacement, « Ajouter une piste audio compatible ».
+La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
+fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
 
 ### Copie de la base sur un second support (NAS)
 

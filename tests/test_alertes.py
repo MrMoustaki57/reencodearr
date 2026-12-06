@@ -37,6 +37,7 @@ class H(http.server.BaseHTTPRequestHandler):
 srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 db.init(os.path.join(TMP, 'data', 'hub.db'))
+notify._STATE['weekly'] = time.strftime('%G-%V')   # le bilan du dimanche soir ne doit pas se meler au test
 now = time.time()
 jordan = db.run("INSERT INTO hosts(name,token_hash,enabled,gpus_enabled,info,last_seen,created) VALUES('PC-JORDAN','a',1,"
                 "'[\"0\"]',?,?,?)", (json.dumps({'gpus': [{'id': 'cpu'}], 'nvenc': False,

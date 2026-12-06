@@ -183,7 +183,7 @@ def summarize(d):
             'width': video[0].get('width') if video else None,
             'height': video[0].get('height') if video else None,
             'duration': dur, 'video': len(video), 'audio': len(audio), 'subs': len(subs),
-            'alangs': [(s.get('tags') or {}).get('language') for s in audio],
+            'alangs': [stream_lang(s) for s in audio],
             'acodecs': [s.get('codec_name') for s in audio], 'compat': compat_plan(audio)}
 
 
@@ -193,10 +193,22 @@ HEAVY_AUDIO = ('dts', 'truehd', 'mlp')
 LIGHT_AUDIO = ('aac', 'ac3', 'eac3', 'mp3', 'mp2', 'opus', 'vorbis')
 
 
+def stream_lang(s):
+    """Langue d'une piste ffprobe. La balise peut s'appeler « LANGUAGE » en majuscules (certains MKV) : on la lit
+    sans tenir compte de la casse, et une langue reelle passe avant « und »."""
+    found = None
+    for k, v in sorted((s.get('tags') or {}).items(), key=lambda kv: kv[0] != 'language'):
+        if str(k).lower() == 'language' and v:
+            if str(v).strip().lower() not in ('und', ''):
+                return v
+            found = found or v
+    return found
+
+
 def compat_plan(audio):
     langs, plan = {}, []
     for i, s in enumerate(audio):
-        lang = str((s.get('tags') or {}).get('language') or 'und').lower()
+        lang = str(stream_lang(s) or 'und').lower()
         langs.setdefault(lang, []).append((i, s.get('codec_name')))
     for lang, tracks in langs.items():
         heavy = [i for i, c in tracks if c in HEAVY_AUDIO]

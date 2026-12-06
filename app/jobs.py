@@ -1052,9 +1052,7 @@ def throughput(window=6 * 3600):
 def queue_by_series(rate=None):
     """File par serie ou film, dans l'ordre de passage : fichiers, octets restants, place a gagner estimee (ratio
     mesure sur les fichiers termines, -50 % sinon) et fin estimee au rythme recent."""
-    t = db.one("SELECT COALESCE(SUM(src_size),0) a, COALESCE(SUM(out_size),0) b FROM jobs "
-               "WHERE status='done' AND src_size>0 AND out_size>0")
-    ratio = (t['b'] / t['a']) if t and t['a'] else 0.5
+    ratio = measured_ratio()
     rows = db.q("SELECT series, COUNT(*) n, "
                 "SUM(CASE WHEN status='queued' THEN src_size ELSE src_size*(100-progress)/100 END) s "
                 "FROM jobs WHERE status IN ('queued','claimed','encoding','uploading') GROUP BY series "
@@ -1065,6 +1063,47 @@ def queue_by_series(rate=None):
         out.append({'series': r['series'], 'n': r['n'], 'remaining': int(r['s'] or 0),
                     'gain_est': int((r['s'] or 0) * (1 - ratio)), 'eta_s': int(acc / rate) if rate else None})
     return out, ratio
+
+
+_GAIN = {'t': 0.0, 'ratio': 0.5, 'by': {}, 'files': {}}
+
+
+def measured_ratio():
+    """Taille du resultat rapportee a la source, mesuree sur les fichiers termines ; 0.5 sans historique."""
+    t = db.one("SELECT COALESCE(SUM(src_size),0) a, COALESCE(SUM(out_size),0) b FROM jobs "
+               "WHERE status='done' AND src_size>0 AND out_size>0")
+    return (t['b'] / t['a']) if t and t['a'] else 0.5
+
+
+def file_gain(size, codec, probe, ratio, kept=()):
+    """Place que le reencodage devrait faire gagner sur ce fichier, en octets (estimation) : la part mesuree en
+    moyenne, reduite pour une source deja peu gourmande pour sa definition (meme debit de reference que
+    transfer_value). 0 pour un fichier deja en HEVC ou garde tel quel."""
+    if not size or not probe or (codec or '') in kept or (codec or '') in ('hevc', 'h265'):
+        return 0
+    g = size * max(0.0, 1 - ratio)
+    dur, h = probe.get('duration') or 0, probe.get('height') or 1080
+    if dur:
+        ref = next(k for hh, k in _REF_KBPS if h <= hh + 8)
+        g *= min(1.0, size * 8 / dur / 1000 / ref)
+    return int(g)
+
+
+def gain_estimates(force=False):
+    """{serie ou film: octets a gagner} pour les fichiers pas encore encodes, gardee 5 min en memoire. Simple
+    indication : rien n'est jamais mis en file automatiquement d'apres ce chiffre."""
+    now = time.time()
+    if force or now - _GAIN['t'] > 300:
+        ratio = measured_ratio()
+        kept = config.kept_codecs(db.get_settings())
+        by, files = {}, {}
+        for e in db.q('SELECT path, series, size, codec, probe FROM episodes WHERE probe IS NOT NULL'):
+            g = file_gain(e['size'], e['codec'], json.loads(e['probe'] or '{}'), ratio, kept)
+            if g:
+                by[e['series']] = by.get(e['series'], 0) + g
+                files[e['path']] = g
+        _GAIN.update(t=now, ratio=ratio, by=by, files=files)
+    return _GAIN
 
 
 def queue_remaining():

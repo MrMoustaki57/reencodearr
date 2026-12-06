@@ -435,6 +435,25 @@ par défaut, et toutes les pistes d'origine restent, dans le même ordre. Une la
 E-AC3 ne reçoit rien. Le hub vérifie le résultat : pistes d'origine intactes, puis exactement les pistes prévues, en
 E-AC3. Réglage : Paramètres → Remplacement, « Ajouter une piste audio compatible ».
 
+### Copie de la base sur un second support (NAS)
+
+Paramètres → « Copie de la base sur un second support » : chaque jour, la sauvegarde du jour est copiée dans ce
+dossier, relue depuis le partage et vérifiée comme au test de restauration ; la plus ancienne copie n'est effacée
+qu'ensuite (4 gardées par défaut). Une copie ratée ne supprime rien. Après deux jours d'échec (partage non monté,
+copie illisible), une alerte part sur le téléphone et l'accueil l'affiche jusqu'à la prochaine copie réussie.
+
+Exemple avec un partage NFS d'un Synology réservé à la VM du hub :
+
+```
+# /etc/fstab de la VM
+192.168.1.26:/volume1/Sauvegardes-Reencodearr  /mnt/lagertha-reencodearr  nfs  rw,soft,timeo=150,retrans=3,_netdev,nofail  0 0
+# compose.yaml du hub, section volumes
+      - /mnt/lagertha-reencodearr:/backup-copy
+```
+
+puis « Dossier de copie » = `/backup-copy`. Montage `soft` : si le NAS ne répond plus, la copie échoue (et le
+signale) au lieu de bloquer le hub ; la copie étant relue et vérifiée, une écriture interrompue ne passe pas inaperçue.
+
 ### Contrôle de qualité VMAF
 
 Paramètres → Remplacement : un fichier sur N (20 par défaut, 0 = jamais) est comparé à son original avant le

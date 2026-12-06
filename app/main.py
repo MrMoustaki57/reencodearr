@@ -360,7 +360,7 @@ def _queued():
 @app.get('/api/status')
 def status(user=Depends(ui)):
     """Etat leger pour l'en-tete (compteur de la file), interroge toutes les 3 s."""
-    alerts = [a for a in (jobs.staging_alert(), jobs.quarantine_alert(), jobs.restore_alert(), bandwidth.paths_alert()) if a]
+    alerts = [a for a in (jobs.staging_alert(), jobs.quarantine_alert(), jobs.restore_alert(), jobs.copy_alert(), bandwidth.paths_alert()) if a]
     return {'queued': _queued(), 'paused': db.get_settings()['paused'], 'failures': jobs.failures_count(),
             'alerts': alerts, 'transfer': bandwidth.status()}
 
@@ -864,6 +864,15 @@ def _clean_settings(b):
             ac['enabled'] = bool(ac['enabled'])
         if 'bitrate_kbps' in ac:
             ac['bitrate_kbps'] = max(192, min(1024, int(float(ac['bitrate_kbps'] or 384))))
+    bc = b.get('backup_copy')
+    if isinstance(bc, dict):
+        if 'dir' in bc:
+            v = str(bc['dir'] or '').strip().rstrip('/')
+            if v and not re.fullmatch(r'/[\w ./+-]{1,200}', v):
+                raise HTTPException(400, 'Dossier de copie : chemin absolu attendu, par exemple /backup-copy')
+            bc['dir'] = v
+        if 'keep' in bc:
+            bc['keep'] = max(1, min(30, int(bc['keep'] or 4)))
     vm = b.get('vmaf')
     if isinstance(vm, dict):
         for k, lo, hi in (('every', 0, 1000), ('seconds', 5, 120), ('min_score', 0, 100)):

@@ -332,6 +332,7 @@ def _group_rows(movies=False):
         for e in db.q('SELECT series, codec, probe, MAX(size) FROM episodes %s GROUP BY series' % where, (MOVIE_LIKE,)):
             p = json.loads(e['probe']) if e['probe'] else {}
             main_file[e['series']] = {'codec': e['codec'] or '', 'height': p.get('height'), 'duration': p.get('duration')}
+    gains = jobs.gain_estimates()['by']
     out = []
     with library._scan_lock:
         scans = {k: list(v) for k, v in library.scan_progress.items()}
@@ -341,7 +342,7 @@ def _group_rows(movies=False):
         sc = scans.get(r['series'])
         row = {'name': library.display(r['series']), 'episodes': r['n'], 'size': r['size'] or 0, 'hevc': r['hevc'] or 0,
                'pending_probe': r['pending'] or 0, 'bad': r['bad'] or 0,
-               'todo': r['todo'] or 0, 'todo_size': r['todo_size'] or 0,
+               'todo': r['todo'] or 0, 'todo_size': r['todo_size'] or 0, 'gain_est': gains.get(r['series'], 0),
                'batch': {'total': total, 'done': js.get('done', 0) + js.get('skipped', 0), 'failed': js.get('failed', 0),
                          'active': sum(js.get(k, 0) for k in config.ACTIVE),
                          'running': sum(js.get(k, 0) for k in ('claimed', 'encoding', 'uploading', 'verifying'))},
@@ -382,12 +383,13 @@ def _files(key):
     last = {r['path']: r for r in db.q(
         'SELECT j.* FROM jobs j JOIN (SELECT path, MAX(id) m FROM jobs WHERE series=? GROUP BY path) x '
         'ON x.m=j.id', (key,))}
+    gains = jobs.gain_estimates()['files']
     for e in db.q('SELECT * FROM episodes WHERE series=? ORDER BY path', (key,)):
         p = json.loads(e['probe']) if e['probe'] else {}
         j = last.get(e['path'])
         plain = library.display(e['path'])
         out.append({'path': e['path'], 'file': plain.split('/', 1)[1] if '/' in plain else plain,
-                    'size': e['size'], 'codec': e['codec'], 'height': p.get('height'), 'duration': p.get('duration'),
+                    'size': e['size'], 'gain_est': gains.get(e['path'], 0), 'codec': e['codec'], 'height': p.get('height'), 'duration': p.get('duration'),
                     'bad': bool(e['bad']), 'issues': [i['msg'] for i in json.loads(e['issues'])],
                     'job': {'status': j['status'], 'progress': j['progress'], 'error': j['error']} if j else None})
     return out

@@ -30,6 +30,8 @@ const SORTS = {
   episodes: (a, b) => a.episodes - b.episodes,
   avg: (a, b) => (a.size / (a.episodes || 1)) - (b.size / (b.episodes || 1)),
   todo_size: (a, b) => a.todo_size - b.todo_size,
+  gain_est: (a, b) => (a.gain_est || 0) - (b.gain_est || 0),
+  gain_pct: (a, b) => (a.gain_est || 0) / (a.size || 1) - (b.gain_est || 0) / (b.size || 1),
   todo: (a, b) => a.todo - b.todo,
   hevc_pct: (a, b) => (a.hevc / (a.episodes || 1)) - (b.hevc / (b.episodes || 1)),
   hevc: (a, b) => a.hevc - b.hevc,
@@ -353,20 +355,22 @@ function tileInfo(s) {
   if (!MOVIE()) return `<div class="meta">${s.episodes} épisode${s.episodes > 1 ? 's' : ''} · ${fmtSize(s.size)}</div>
         <div class="bar ${s.batch.running ? 'run' : ''}"><i style="width:${s.episodes ? Math.round(100 * s.hevc / s.episodes) : 0}%"></i></div>
         <div class="meta">${s.hevc}/${s.episodes} en HEVC (H.265)${s.todo ? ` · reste ${fmtSize(s.todo_size)}` : ''}</div>
+        ${s.gain_est ? `<div class="meta" title="Estimation d'après les fichiers déjà réencodés ; rien n'est mis en file automatiquement">≈ ${fmtSize(s.gain_est)} à gagner</div>` : ''}
         ${s.bad ? `<div class="badge">⚠ ${s.bad} épisode${s.bad > 1 ? 's' : ''} défectueux</div>` : ''}
         <button class="more" data-more="${esc(s.name)}">Détails des épisodes</button>`;
   const hevc = s.episodes && s.hevc === s.episodes, tech = [s.codec ? esc(s.codec.toUpperCase()) : '', s.height ? s.height + 'p' : '', fmtDur(s.duration)].filter(Boolean).join(' · ');
   return `<div class="meta">${fmtSize(s.size)}${tech ? ' · ' + tech : ''}</div>
         <div class="bar ${s.batch.running ? 'run' : ''}"><i style="width:${s.episodes ? Math.round(100 * s.hevc / s.episodes) : 0}%"></i></div>
         <div class="meta">${s.pending_probe ? 'analyse en cours' : hevc ? 'En HEVC (H.265)' : s.todo ? `À encoder · ${fmtSize(s.todo_size)}` : 'Déjà dans un codec moderne'}${s.episodes > 1 ? ` · ${s.hevc}/${s.episodes} fichiers en HEVC` : ''}</div>
+        ${s.gain_est ? `<div class="meta" title="Estimation d'après les fichiers déjà réencodés ; rien n'est mis en file automatiquement">≈ ${fmtSize(s.gain_est)} à gagner</div>` : ''}
         ${s.bad ? `<div class="badge">⚠ ${s.episodes > 1 ? s.bad + ' fichier' + (s.bad > 1 ? 's' : '') + ' défectueux' : 'fichier défectueux'}</div>` : ''}
         <button class="more" data-more="${esc(s.name)}">Détails du ${s.episodes > 1 ? 'film (' + s.episodes + ' fichiers)' : 'fichier'}</button>`;
 }
 function renderGrid() {
   const lib = L(), list = sortList(filtered()), kq = MOVIE() ? '?kind=movie' : '';
   $('#empty').hidden = lib.list.length > 0; $('#empty').innerHTML = emptyText();
-  const tot = lib.list.reduce((a, s) => (a.size += s.size, a.todo += s.todo_size, a), { size: 0, todo: 0 });
-  $('#libInfo').textContent = lib.list.length ? `${lib.list.length} ${MOVIE() ? 'film' : 'série'}${lib.list.length > 1 ? 's' : ''} · ${fmtSize(tot.size)}${tot.todo ? ' · ' + fmtSize(tot.todo) + ' à encoder' : ''}` : '';
+  const tot = lib.list.reduce((a, s) => (a.size += s.size, a.todo += s.todo_size, a.gain += s.gain_est || 0, a), { size: 0, todo: 0, gain: 0 });
+  $('#libInfo').textContent = lib.list.length ? `${lib.list.length} ${MOVIE() ? 'film' : 'série'}${lib.list.length > 1 ? 's' : ''} · ${fmtSize(tot.size)}${tot.todo ? ' · ' + fmtSize(tot.todo) + ' à encoder' : ''}${tot.gain ? ' · ≈ ' + fmtSize(tot.gain) + ' à gagner' : ''}` : '';
   if (!list.length && lib.list.length) { $('#grid').innerHTML = `<div class="empty wide">Aucun résultat pour « ${esc($('#search').value.trim())} ».</div>`; updateSel(); return; }
   $('#grid').innerHTML = list.map(s => `<div class="tile ${lib.sel.has(s.name) ? 'sel' : ''}" data-n="${esc(s.name)}">
       <div class="poster"><span>${esc(s.name.trim()[0] || '?').toUpperCase()}</span>
@@ -460,10 +464,10 @@ async function openDuplicates() {
 async function openEpisodes(name) {
   const m = MOVIE();
   const d = await api('GET', m ? '/api/movies/' + encodeURIComponent(name) + '/files' : '/api/series/' + encodeURIComponent(name) + '/episodes');
-  const rows = (m ? d.files : d.episodes).map(e => `<tr><td>${esc(e.file)}</td><td>${fmtSize(e.size)}</td><td>${esc(e.codec || '—')}${e.height ? ' ' + e.height + 'p' : ''}</td><td>${fmtDur(e.duration)}</td>
+  const rows = (m ? d.files : d.episodes).map(e => `<tr><td>${esc(e.file)}</td><td>${fmtSize(e.size)}</td><td>${e.gain_est ? '≈ ' + fmtSize(e.gain_est) : ''}</td><td>${esc(e.codec || '—')}${e.height ? ' ' + e.height + 'p' : ''}</td><td>${fmtDur(e.duration)}</td>
     <td>${e.job ? `<span class="st ${esc(e.job.status)}">${esc(stLabel(e.job.status))}${e.job.status === 'encoding' ? ' ' + Math.round(e.job.progress) + '%' : ''}</span>` : ''}</td>
     <td>${e.issues.map(i => `<div class="ep-issue">⚠ ${esc(i)}</div>`).join('')}</td></tr>`).join('');
-  await dialog(`<h3>${esc(name)}</h3><table class="tbl"><tr><th>Fichier</th><th>Taille</th><th>Codec</th><th>Durée</th><th>Encodage</th><th>Problèmes</th></tr>${rows}</table>`, [{ label: 'Fermer', value: true }]);
+  await dialog(`<h3>${esc(name)}</h3><table class="tbl"><tr><th>Fichier</th><th>Taille</th><th title="Estimation">À gagner</th><th>Codec</th><th>Durée</th><th>Encodage</th><th>Problèmes</th></tr>${rows}</table>`, [{ label: 'Fermer', value: true }]);
 }
 
 // ------------------------------------------------------------------ file d'attente

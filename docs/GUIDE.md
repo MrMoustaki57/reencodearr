@@ -343,6 +343,16 @@ ce qui est très lent en 4K. Commencez par un épisode pour vérifier le résult
 - **Alerte de quarantaine** : au-delà du seuil réglé dans Paramètres (200 Go par défaut, 0 = jamais), un bandeau
   s'affiche en haut de l'interface et une ligne est écrite au journal. La taille est mesurée toutes les 10 minutes.
 
+### Doublons
+
+Le bouton « Doublons » des onglets Séries et Films liste les fichiers en double probable : le même épisode présent
+plusieurs fois (y compris dans un autre dossier de la même série, ou dans un épisode double S01E03E04), le même film
+en plusieurs fichiers ou dossiers (titre et année ; un dossier sans année est rapproché de chaque année), et les
+fichiers de même taille et même durée. Les bonus de moins de 40 min et deux films de même titre mais d'années
+différentes ne sont pas rapprochés. Les groupes sont triés par place occupée par les copies les moins grosses. C'est
+une liste seulement : le hub ne supprime ni ne déplace rien, vous décidez. Un groupe peut être un faux doublon
+(version longue, épisode double) : chacun indique pourquoi il est là.
+
 ## Onglet Échecs
 
 Un fichier qui a épuisé ses tentatives apparaît dans l'onglet **Échecs** (le compteur orange en donne le nombre). Les

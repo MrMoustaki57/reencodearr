@@ -367,3 +367,86 @@ def group_complete(key):
     if left:
         return False, '%d fichier(s) pas encore en HEVC' % left
     return True, ''
+
+
+# ------------------------------------------------------------------ doublons (hub 1.36.0)
+# Rapport seulement : rien n'est jamais supprime ni deplace. On prefere signaler un faux doublon qu'en manquer un vrai :
+# chaque groupe dit pourquoi il est la, et c'est l'utilisateur qui decide.
+_EP = re.compile(r'(?i)(?<![a-z0-9])s(\d{1,3})[ ._-]*(e\d{1,4}(?:[ ._]*-?[ ._]*e\d{1,4}|-\d{1,4}(?![0-9p]))*)')
+_EP_X = re.compile(r'(?i)(?<![0-9])(\d{1,2})x(\d{2,3})(?![0-9])')
+_YEAR = re.compile(r'[\(\[ ._-]((?:19|20)\d{2})[\)\] ._-]?')
+
+
+def _norm_title(name):
+    name = re.sub(r'[\(\[]\s*(?:19|20)\d{2}\s*[\)\]]', ' ', str(name))
+    name = re.sub(r'(?i)\b(the|le|la|les)\b', ' ', name)
+    return re.sub(r'[^a-z0-9]+', ' ', name.lower()).strip()
+
+
+def episode_numbers(filename):
+    """{(saison, episode), ...} lus dans un nom de fichier : S01E02, S01E02E03, S01E02-E03, s1e2, 1x02."""
+    out = set()
+    m = _EP.search(filename)
+    if m:
+        s = int(m.group(1))
+        nums = [int(n) for n in re.findall(r'\d+', m.group(2))]
+        if len(nums) == 2 and '-' in m.group(2) and nums[1] > nums[0] and nums[1] - nums[0] < 10:
+            nums = list(range(nums[0], nums[1] + 1))       # S01E02-E04 : 2, 3 et 4
+        out.update((s, e) for e in nums)
+    else:
+        m = _EP_X.search(filename)
+        if m:
+            out.add((int(m.group(1)), int(m.group(2))))
+    return out
+
+
+def duplicates():
+    """Groupes de fichiers en double probable, du plus de place perdue au moins."""
+    rows = db.q('SELECT path, series, size, codec, probe FROM episodes')
+    info = {}
+    for r in rows:
+        p = json.loads(r['probe']) if r['probe'] else {}
+        info[r['path']] = {'path': r['path'], 'name': display(r['path']), 'group': display(r['series']),
+                           'movie': is_movie(r['path']), 'size': r['size'] or 0, 'codec': r['codec'] or '',
+                           'height': p.get('height'), 'duration': p.get('duration') or 0}
+    groups, films = {}, {}
+
+    def add(key, reason, path):
+        g = groups.setdefault(key, {'reason': reason, 'paths': set()})
+        g['paths'].add(path)
+
+    for f in info.values():
+        base = os.path.basename(f['path'])
+        if not f['movie']:
+            title = _norm_title(f['group'])
+            for s, e in episode_numbers(base):
+                # meme titre de serie (annee et ponctuation ignorees) : couvre aussi deux dossiers pour une serie
+                add(('ep', title, s, e), 'S%02dE%02d present plusieurs fois' % (s, e), f['path'])
+        else:
+            # le film lui-meme, pas ses bonus : 40 min au moins (ou duree inconnue d'un gros fichier)
+            if f['duration'] >= 2400 or (not f['duration'] and f['size'] > 2 * 10 ** 9):
+                y = _YEAR.search(f['group'] + ' ')
+                films.setdefault(_norm_title(f['group']), []).append((y.group(1) if y else '', f['path']))
+        if f['size'] and f['duration']:
+            add(('same', f['size'], round(f['duration'])), 'fichiers identiques (meme taille et meme duree)',
+                f['path'])
+    for title, lst in films.items():
+        years = {y for y, _ in lst if y} or {''}
+        for y in years:     # meme titre et meme annee ; un dossier sans annee va avec chacune (pas de doublon manque)
+            for yy, p in lst:
+                if yy in (y, ''):
+                    add(('movie', title, y), 'meme film en plusieurs fichiers ou dossiers', p)
+    out, seen = [], set()
+    for key, g in groups.items():
+        paths = sorted(g['paths'])
+        if len(paths) < 2:
+            continue
+        sig = tuple(paths)
+        if sig in seen:
+            continue
+        seen.add(sig)
+        files = sorted((info[p] for p in paths), key=lambda x: -x['size'])
+        out.append({'reason': g['reason'], 'group': files[0]['group'], 'files': files,
+                    'wasted': sum(x['size'] for x in files[1:])})
+    out.sort(key=lambda g: (-g['wasted'], g['group'].lower()))
+    return out

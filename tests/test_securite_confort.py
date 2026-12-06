@@ -212,6 +212,11 @@ st['transfer'].update(jellyfin2_refresh_key='', jellyfin_refresh_key='')
 db.set_settings({'transfer': st['transfer']})
 GOT.clear()
 assert bandwidth.refresh_targets() == [] and bandwidth.refresh_now('/a', '/a') == 0 and not GOT, 'sans cle dediee : rien'
+c3 = {'jellyfin_url': 'http://a', 'jellyfin_refresh_key': 'k', 'jellyfin_paths': '', 'jellyfin2_url': 'http://b',
+      'jellyfin2_refresh_key': 'k', 'jellyfin2_paths': '/movies=/media/films'}
+assert 'premier serveur' in bandwidth.paths_alert(c3) and 'second' not in bandwidth.paths_alert(c3)
+assert bandwidth.paths_alert(dict(c3, jellyfin_paths='/series=/tvshows')) is None
+assert bandwidth.paths_alert(dict(c3, jellyfin_refresh_key='', jellyfin_paths='')) is None
 ok('Jellyfin prevenu apres remplacement : deux serveurs, dossiers traduits, Deleted + Created si renomme')
 
 from fastapi.testclient import TestClient  # noqa: E402

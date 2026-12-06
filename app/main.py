@@ -359,7 +359,7 @@ def _queued():
 @app.get('/api/status')
 def status(user=Depends(ui)):
     """Etat leger pour l'en-tete (compteur de la file), interroge toutes les 3 s."""
-    alerts = [a for a in (jobs.staging_alert(), jobs.quarantine_alert(), jobs.restore_alert()) if a]
+    alerts = [a for a in (jobs.staging_alert(), jobs.quarantine_alert(), jobs.restore_alert(), bandwidth.paths_alert()) if a]
     return {'queued': _queued(), 'paused': db.get_settings()['paused'], 'failures': jobs.failures_count(),
             'alerts': alerts, 'transfer': bandwidth.status()}
 

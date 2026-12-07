@@ -103,5 +103,30 @@ notify.check()
 assert [k for k in sent if k.startswith('fail-')], sent
 ok('pic d echecs : les sources abimees ne declenchent pas d alerte WhatsApp, les vrais echecs si')
 
+# ------------------------------------------------------------------ Jellyfin lent par moments
+from app import bandwidth  # noqa: E402
+warns = []
+bandwidth.journal.warn = lambda cat, msg, *a, **k: warns.append(msg)
+bandwidth.servers = lambda c=None: [('http://jf', 'k')]
+answers = iter([TimeoutError('timed out'), [], TimeoutError('timed out'), TimeoutError('timed out'),
+                TimeoutError('timed out')])
+
+
+def fake_sessions(url, key):
+    a = next(answers)
+    if isinstance(a, Exception):
+        raise a
+    return a
+
+
+bandwidth.sessions = fake_sessions
+for _ in range(4):
+    bandwidth.check()
+assert not warns and not bandwidth.STATE['error'], 'une ou deux reponses lentes : rien'
+bandwidth.check()
+assert len(warns) == 1 and 'injoignable' in warns[0], warns
+assert bandwidth.SESSIONS_TIMEOUT_S >= 20
+ok('Jellyfin lent par moments : « injoignable » seulement apres 3 echecs d affilee, delai de 20 s')
+
 shutil.rmtree(TMP, ignore_errors=True)
 print('tests hub 1.41.0 : OK')

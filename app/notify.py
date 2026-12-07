@@ -8,20 +8,28 @@ Surveille chaque minute :
   - pic d'echecs : 10 echecs ou plus dans l'heure ;
   - dossier de transit indisponible (et son retour) ;
   - quarantaine au-dela du seuil (une fois par jour au plus) ;
-  - bilan de la semaine, le dimanche a partir de 20 h (hub 1.32.0).
+  - bilan de la semaine, le dimanche a partir de 20 h (hub 1.32.0) ;
+  - agent en ligne reste sur une ancienne version plus de 2 h (hub 1.39.0, une fois par version) ;
+  - serie ou film entierement traite (hub 1.39.0) : un message, regroupe avec ceux qui finissent dans le quart
+    d'heure, avec la place gagnee et la note VMAF moyenne ; une seule fois par lot de mise en file.
 """
 import json
+import os
 import threading
 import time
 import urllib.request
 
-from . import db, journal, jobs, vmaf
+from . import config, db, journal, jobs, library, vmaf
 
 OFFLINE_S = 30 * 60
 FAIL_SPIKE = 10
 EVERY = 60
 _STATE = {'staging_down': None, 'offline': {}, 'last_error': '', 'weekly': None}
 WEEKLY_HOUR = 20
+FINISH_GROUP_S = 15 * 60
+_FINISH = {}            # serie / film peut-etre termine -> heure du dernier fichier
+_FINISH_LOCK = threading.Lock()
+FINISH_FILE = os.path.join(config.DATA_DIR, 'notify-finished.json')
 
 
 def _gb(n):
@@ -57,6 +65,84 @@ def weekly_text(now=None):
     return fmt('📊', 'Bilan de la semaine', '🟢', '%s gagnés cette semaine' % _gb(d['saved']), '\n'.join(lines))
 
 
+# ------------------------------------------------------------------ serie / film termine (hub 1.39.0)
+def finished_candidate(key):
+    """Appelee apres chaque fichier traite (remplace ou garde) : la serie / le film est peut-etre fini."""
+    with _FINISH_LOCK:
+        _FINISH[key] = time.time()
+
+
+def _announced():
+    try:
+        with open(FINISH_FILE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def finished_stats(key):
+    """Bilan du dernier lot de mise en file d'une serie / d'un film."""
+    st = db.one('SELECT batch FROM series_state WHERE series=?', (key,))
+    batch = st['batch'] if st else None
+    r = db.one("SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN out_size>0 THEN src_size-out_size END),0) saved, "
+               "AVG(vmaf) v FROM jobs WHERE series=? AND batch IS ? AND status='done'", (key, batch))
+    k = db.one("SELECT COUNT(*) n FROM jobs WHERE series=? AND batch IS ? AND status='skipped'", (key, batch))['n']
+    return {'batch': batch, 'done': r['n'], 'saved': r['saved'] or 0, 'vmaf': r['v'], 'kept': k}
+
+
+def finished_text(items):
+    """items : [(cle, stats)]. Un seul message pour tout ce qui a fini dans le meme quart d'heure."""
+    lines, total = [], 0
+    for key, s in items:
+        total += s['saved']
+        extra = []
+        if s['vmaf'] is not None:
+            extra.append('VMAF moyen %.0f' % s['vmaf'])
+        if s['kept']:
+            extra.append('%d déjà compact(s)' % s['kept'])
+        lines.append('%s %s : %d fichier(s), %s gagnés%s' % (
+            '🎬' if library.is_movie(key) else '📺', library.display(key), s['done'], _gb(s['saved']),
+            ' (%s)' % ', '.join(extra) if extra else ''))
+    head = ('%s terminé' % library.display(items[0][0]) if len(items) == 1
+            else '%d séries / films terminés' % len(items))
+    return fmt('✅', 'Terminé', '🟢', '%s : %s gagnés' % (head, _gb(total)), '\n'.join(lines))
+
+
+def check_finished(now=None, alert=None):
+    """Envoie le message des series / films finis quand le plus ancien attend depuis FINISH_GROUP_S."""
+    now = now or time.time()
+    if not (db.get_settings().get('notify') or {}).get('finished', True):
+        with _FINISH_LOCK:
+            _FINISH.clear()
+        return None
+    with _FINISH_LOCK:
+        if not _FINISH or now - min(_FINISH.values()) < FINISH_GROUP_S:
+            return None
+        keys = sorted(_FINISH)
+        _FINISH.clear()
+    done = _announced()
+    items = []
+    for key in keys:
+        ok, _ = library.group_complete(key)
+        if not ok:
+            continue
+        s = finished_stats(key)
+        if not s['done'] or done.get(key) == s['batch']:
+            continue
+        items.append((key, s))
+    if not items:
+        return None
+    key = 'fin-%d' % now
+    (alert or send)(key, finished_text(items))
+    for k, s in items:
+        done[k] = s['batch']
+    tmp = FINISH_FILE + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(done, f)
+    os.replace(tmp, FINISH_FILE)
+    return key
+
+
 def configured():
     return bool((db.get_settings().get('notify') or {}).get('url'))
 
@@ -84,7 +170,7 @@ def send(key, message, wait=False):
                 res = json.loads(r.read() or b'{}')
             box['ok'] = res.get('accepted', True) is not False
             if not box['ok']:
-                raise RuntimeError(res.get('reason') or res.get('detail') or 'refuse')
+                raise RuntimeError('refuse : %s' % (res.get('reason') or res.get('detail') or json.dumps(res)[:150]))
             _STATE['last_error'] = ''
         except Exception as e:
             box['ok'] = False
@@ -161,6 +247,12 @@ def check():
     if lt.tm_wday == 6 and lt.tm_hour >= WEEKLY_HOUR and _STATE['weekly'] != week:
         _STATE['weekly'] = week
         alert('weekly-%s' % week, weekly_text(now))
+    from . import agents
+    for name, cur, to in agents.late_hosts(now):
+        alert('late-%s-%s' % (name, to), fmt('🔄', 'Hosts', '🟠', 'Agent en retard sur %s' % name,
+              'Toujours en %s depuis plus de 2 h alors que la %s est disponible. Vérifiez la machine ou cliquez '
+              '« Mettre à jour l\'agent » dans l\'onglet Hosts.' % (cur, to)))
+    check_finished(now, alert)
     return sent
 
 

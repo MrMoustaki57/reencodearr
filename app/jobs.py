@@ -464,6 +464,25 @@ def backup_loop():
         time.sleep(3600)
 
 
+HOLD_S = 6 * 3600
+HOLD_MSG = 'en attente du torrent : fichier encore partage (lien physique), la place ne serait pas liberee'
+
+
+def hardlinked(rel):
+    """Fichier de la bibliotheque qui a d'autres noms sur le disque (lien physique) : en general la copie d'un torrent
+    encore en partage. Le remplacement ne toucherait pas cette copie (le partage continue), mais la place ne serait
+    liberee qu'au retrait du torrent : on attend ce retrait."""
+    try:
+        return os.stat(library.abs_path(rel)).st_nlink > 1
+    except OSError:
+        return False
+
+
+def held():
+    """Fichiers en attente du retrait de leur torrent."""
+    return db.one('SELECT COUNT(*) n FROM jobs WHERE status=? AND hold_until>?', ('queued', time.time()))['n']
+
+
 WINDOW = 20         # repartition : choix parmi les 20 premiers fichiers de la file
 _SPEED = {'t': 0, 'cls': {}}
 
@@ -543,8 +562,8 @@ def claim(host, gpu, ahead=False):
         # fichier repris apres une erreur de ce host : il l'evite une heure, s'il y a une autre machine en ligne
         others = c.execute('SELECT 1 FROM hosts WHERE enabled=1 AND id!=? AND last_seen>?',
                            (host['id'], now - 45)).fetchone()
-        sql = "SELECT * FROM jobs WHERE status='queued'"
-        args = []
+        sql = "SELECT * FROM jobs WHERE status='queued' AND NOT COALESCE(hold_until,0) > ?"
+        args = [now]
         if others:
             sql += ' AND NOT (avoid_host IS ? AND avoid_until > ?)'
             args += [host['id'], now]
@@ -561,6 +580,10 @@ def claim(host, gpu, ahead=False):
                           ('source modifiee ou absente, relancer', time.time(), j['id']))
                 continue
             if max_h and _too_big(json.loads(e['probe'] or '{}'), max_h):
+                continue
+            if s.get('hardlink_wait', True) and hardlinked(j['path']):
+                c.execute('UPDATE jobs SET hold_until=?,error=? WHERE id=?', (now + HOLD_S, HOLD_MSG, j['id']))
+                journal.info('queue', 'job %d en attente : %s (%s)' % (j['id'], HOLD_MSG, j['path']))
                 continue
             cands.append((j, e))
             if len(cands) >= WINDOW:
@@ -890,7 +913,8 @@ def _skip(job_id, j, reason):
 
 def _series_hook(series):
     """Hors du chemin critique : l'appel a Sonarr / Radarr ne doit jamais ralentir ni faire echouer un encodage."""
-    from . import radarr, sonarr
+    from . import notify, radarr, sonarr
+    notify.finished_candidate(series)
     if library.is_movie(series):
         threading.Thread(target=radarr.on_movie_progress, args=(series,), daemon=True, name='radarr-fin').start()
     else:
@@ -1007,6 +1031,8 @@ def finalize(job_id):
         job_id, os.path.basename(j['path']), target_name, st.st_size / 1e9, nst.st_size / 1e9, -gain,
         'conserve en quarantaine' if s['replace_mode'] == 'quarantine' else 'supprime'))
     _series_hook(group)
+    from . import arrguard
+    arrguard.rescan(group)
 
 
 def _place(staged, tmp):

@@ -437,6 +437,23 @@ E-AC3. Réglage : Paramètres → Remplacement, « Ajouter une piste audio compa
 La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
 fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
 
+### Hub 1.39.0 : relecture Sonarr / Radarr, fin de série, nouvelles tentatives
+
+- **Relecture Sonarr / Radarr** : juste après chaque remplacement (regroupé par série, une relecture par minute au plus),
+  le hub demande à Sonarr de relire la série (RescanSeries) ou à Radarr de relire le film (RescanMovie). Ils voient
+  aussitôt le nouveau nom et la nouvelle taille au lieu d'un « fichier disparu ». Cases dans Paramètres → Sonarr / Radarr.
+- **Message de fin** : quand une série ou un film est entièrement traité, un WhatsApp donne le nombre de fichiers, la
+  place gagnée et la note VMAF moyenne ; ce qui finit dans le même quart d'heure part en un seul message, une seule fois
+  par mise en file. Case dans Paramètres → Alertes.
+- **Nouvelles tentatives** : une annonce à Jellyfin ou une relecture Sonarr / Radarr qui échoue (délai dépassé...) est
+  retentée après 1 min, 5 min, 15 min, 1 h puis 3 h. La protection Sonarr / Radarr attend jusqu'à 60 s et repasse
+  toutes les 5 minutes.
+- **Agent en retard** : un host en ligne qui reste plus de 2 h sur une ancienne version de l'agent est signalé (onglet
+  Hosts, bandeau d'état, un WhatsApp par version).
+- **Liens physiques** (garde-fou) : un fichier de la bibliothèque qui a un second nom sur le même disque (torrent encore
+  en partage) attend le retrait du torrent, sinon la place ne serait pas libérée. Le remplacement ne touche jamais la
+  copie du torrent. Réglage hardlink_wait.
+
 ### Protection contre les mises à niveau de Sonarr / Radarr
 
 Dès qu'une série ou un film a un fichier en file, en cours ou réencodé, le hub le passe dans Sonarr / Radarr sur une

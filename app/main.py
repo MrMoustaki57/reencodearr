@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import agents, arrguard, backup, bandwidth, config, db, jobs, journal, library, notify, posters, radarr, security, sonarr
+from . import agents, arrguard, backup, bandwidth, config, db, jobs, journal, library, notify, posters, radarr, retry, security, sonarr
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AGENT_FILE = os.path.join(os.path.dirname(HERE), 'agent', 'agent.py')
@@ -58,6 +58,7 @@ async def lifespan(app):
     notify.start_background()
     bandwidth.start_background()
     arrguard.start_background()
+    retry.start_background()
     yield
 
 
@@ -362,6 +363,10 @@ def _queued():
 def status(user=Depends(ui)):
     """Etat leger pour l'en-tete (compteur de la file), interroge toutes les 3 s."""
     alerts = [a for a in (jobs.staging_alert(), jobs.quarantine_alert(), jobs.restore_alert(), jobs.copy_alert(), bandwidth.paths_alert()) if a]
+    alerts += ['Agent en retard sur %s : %s au lieu de %s depuis plus de 2 h' % h for h in agents.late_hosts()]
+    n = jobs.held()
+    if n:
+        alerts.append('%d fichier(s) en attente de leur torrent (lien physique) : encodés quand le torrent sera retiré' % n)
     return {'queued': _queued(), 'paused': db.get_settings()['paused'], 'failures': jobs.failures_count(),
             'alerts': alerts, 'transfer': bandwidth.status()}
 

@@ -568,7 +568,7 @@ async function loadHosts() {
     <h3 class="host-head"><span class="dot ${hostState(hs).cls}" title="${esc(hostState(hs).title)}"></span>${esc(hs.name)}<span class="grow"></span>
       <span class="hstate ${hostState(hs).cls}" title="${esc(hostState(hs).title)}">${esc(hostState(hs).label)}</span>
       <label class="sort small-row"><input type="checkbox" data-enabled ${hs.enabled ? 'checked' : ''}> actif</label></h3>
-    <div class="muted">${hs.online ? 'en ligne' : '<span class="warn-txt">hors ligne</span>' + (hs.last_seen ? ' (dernier contact ' + esc(agoText(hs.last_seen)) + ')' : '')} · ${esc(hs.platform || '')} · agent ${esc(hs.agent_version || '?')} ${hs.reusable_key ? ' · machine non persistante' : ''} ${hs.nvenc !== null || !(hs.qsv || hs.vaapi || hs.amf) ? ` · NVENC ${hs.nvenc ? 'oui' : '<span class="warn-txt">ne fonctionne pas</span>'}` : ''}${hs.qsv ? ' · Quick Sync oui' : ''}${hs.vaapi ? ' · VAAPI oui' : ''}${hs.amf ? ' · AMD AMF oui' : ''}</div>${hs.nvenc === false && hs.nvenc_error ? `<div class="ep-issue">⚠ ${esc(hs.nvenc_error)} — les GPU NVIDIA de ce host ne reçoivent aucun épisode.</div>` : ''}
+    <div class="muted">${hs.online ? 'en ligne' : '<span class="warn-txt">hors ligne</span>' + (hs.last_seen ? ' (dernier contact ' + esc(agoText(hs.last_seen)) + ')' : '')} · ${esc(hs.platform || '')} · agent ${esc(hs.agent_version || '?')}${hs.update && hs.update.late ? ' <span class="warn-txt" title="Toujours sur une ancienne version depuis plus de 2 h">⚠ en retard (' + esc(hs.update.latest) + ' disponible)</span>' : ''} ${hs.reusable_key ? ' · machine non persistante' : ''} ${hs.nvenc !== null || !(hs.qsv || hs.vaapi || hs.amf) ? ` · NVENC ${hs.nvenc ? 'oui' : '<span class="warn-txt">ne fonctionne pas</span>'}` : ''}${hs.qsv ? ' · Quick Sync oui' : ''}${hs.vaapi ? ' · VAAPI oui' : ''}${hs.amf ? ' · AMD AMF oui' : ''}</div>${hs.nvenc === false && hs.nvenc_error ? `<div class="ep-issue">⚠ ${esc(hs.nvenc_error)} — les GPU NVIDIA de ce host ne reçoivent aucun épisode.</div>` : ''}
     ${hs.gpus.map(g => `<label class="gpu"><input type="checkbox" data-gpu="${esc(g.id)}" ${hs.gpus_enabled.includes(String(g.id)) ? 'checked' : ''}>
       <span><b>${g.id === 'cpu' ? 'CPU' : g.id === 'qsv' ? 'GPU Intel' : g.id === 'vaapi' ? 'GPU VAAPI' : g.id === 'amf' ? 'GPU AMD' : 'GPU ' + esc(g.id)}</b> ${esc(g.name)}${g.mem_total ? `<small>${esc(g.mem_used)}/${esc(g.mem_total)} Mo de VRAM utilisés</small>` : g.id === 'qsv' ? '<small>encodage matériel Intel (HEVC hevc_qsv)</small>' : g.id === 'vaapi' ? '<small>encodage matériel (HEVC hevc_vaapi)</small>' : g.id === 'amf' ? '<small>encodage matériel AMD (HEVC hevc_amf)</small>' : '<small>encodage logiciel : lent, à éviter sauf besoin</small>'}
       ${hs.running.filter(r => String(r.gpu) === String(g.id)).map(r => `<small>▶ ${esc(r.series)} — ${esc(r.file)} (${Math.round(r.progress)} %, ${esc(PHASE[r.phase] || r.phase)})</small>`).join('')}</span></label>`).join('')}
@@ -860,6 +860,7 @@ async function loadSettings() {
     <label>Clé API <input id="sn_key" type="password" value="${esc(s.sonarr.api_key)}" autocomplete="off"></label>
     <label class="row"><input type="checkbox" id="sn_unmon" ${s.sonarr.unmonitor_done ? 'checked' : ''}> Désactiver le suivi d'une série terminée (plus diffusée) dès qu'elle est entièrement encodée</label>
     <label class="row"><input type="checkbox" id="sn_prot" ${s.sonarr.protect !== false ? 'checked' : ''}> Protéger les séries réencodées : profil sans mise à niveau (« … - Reencodage protege »), Sonarr ne remplace plus les fichiers</label>
+    <label class="row"><input type="checkbox" id="sn_rescan" ${s.sonarr.rescan !== false ? 'checked' : ''}> Faire relire la série par Sonarr juste après chaque remplacement</label>
     <div><button class="btn small" id="sn_test">Tester la connexion</button></div>
     <p class="hint">Sert aux affiches et, après « Supprimer les défectueux », à rescanner la série puis relancer la recherche.</p></div>
   <div class="card"><h3>Radarr</h3>
@@ -867,6 +868,7 @@ async function loadSettings() {
     <label>Clé API <input id="ra_key" type="password" value="${esc(s.radarr.api_key)}" autocomplete="off"></label>
     <label class="row"><input type="checkbox" id="ra_unmon" ${s.radarr.unmonitor_done ? 'checked' : ''}> Désactiver le suivi d'un film dès qu'il est entièrement encodé</label>
     <label class="row"><input type="checkbox" id="ra_prot" ${s.radarr.protect !== false ? 'checked' : ''}> Protéger les films réencodés : profil sans mise à niveau (« … - Reencodage protege »), Radarr ne remplace plus les fichiers</label>
+    <label class="row"><input type="checkbox" id="ra_rescan" ${s.radarr.rescan !== false ? 'checked' : ''}> Faire relire le film par Radarr juste après chaque remplacement</label>
     <div><button class="btn small" id="ra_test">Tester la connexion</button></div>
     <p class="hint">Sert aux affiches des films et, après « Supprimer les défectueux », à rescanner le film puis relancer sa recherche.</p></div>
   <div class="card"><h3>Affiches (séries et films)</h3>
@@ -884,6 +886,7 @@ async function loadSettings() {
   <div class="card"><h3>Alertes sur le téléphone</h3>
     <label>Adresse du service d'alertes (WhatsApp de Niaflyx) <input id="nt_url" placeholder="http://192.168.1.121:18101" value="${esc((s.notify || {}).url || '')}"></label>
     <label>Destinataire <input id="nt_to" placeholder="admin" value="${esc((s.notify || {}).recipient || 'admin')}"></label>
+    <label class="row"><input type="checkbox" id="nt_fin" ${(s.notify || {}).finished !== false ? 'checked' : ''}> Message quand une série ou un film est entièrement traité (place gagnée, VMAF moyen ; regroupé par quart d'heure)</label>
     <div class="presets"><button class="btn small" id="nt_test">Envoyer un message de test</button></div>
     <p class="hint">Le hub prévient quand un host est hors ligne depuis 30 min (et quand il revient), quand une carte NVIDIA tombe en panne, en cas de pic d'échecs (10 dans l'heure), si le dossier de transit devient indisponible, et quand la quarantaine dépasse son seuil. Vide : aucune alerte.</p></div>
   <div class="card"><h3>Débit vers les hosts à distance</h3>
@@ -941,16 +944,16 @@ $('#settingsForm').onclick = async e => {
         av1: { reencode: $('#av1_en').checked, max_growth_pct: +$('#av1_grow').value },
         audio_compat: { enabled: $('#ac_en').checked, bitrate_kbps: +$('#ac_kbps').value || 384 },
         vmaf: { every: +$('#vm_every').value || 0, seconds: +$('#vm_sec').value || 20, min_score: +$('#vm_min').value || 0, keep_below: $('#vm_keep').checked },
-        scan: { level: $('#scan_level').value, concurrency: +$('#scan_conc').value }, lease_s: +$('#lease').value, sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked, protect: $('#sn_prot').checked }, radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked, protect: $('#ra_prot').checked }, posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value }, public_url: $('#pub').value.trim(), remote_url: $('#rem_url').value.trim(), notify: { url: $('#nt_url').value.trim(), recipient: $('#nt_to').value.trim() || 'admin' }, transfer: transferForm(), backup_copy: { dir: $('#bc_dir').value.trim(), keep: +$('#bc_keep').value || 4 }, quarantine_alert_gb: +$('#q_alert').value || 0
+        scan: { level: $('#scan_level').value, concurrency: +$('#scan_conc').value }, lease_s: +$('#lease').value, sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked, protect: $('#sn_prot').checked, rescan: $('#sn_rescan').checked }, radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked, protect: $('#ra_prot').checked, rescan: $('#ra_rescan').checked }, posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value }, public_url: $('#pub').value.trim(), remote_url: $('#rem_url').value.trim(), notify: { url: $('#nt_url').value.trim(), recipient: $('#nt_to').value.trim() || 'admin', finished: $('#nt_fin').checked }, transfer: transferForm(), backup_copy: { dir: $('#bc_dir').value.trim(), keep: +$('#bc_keep').value || 4 }, quarantine_alert_gb: +$('#q_alert').value || 0
       });
       toast('Paramètres enregistrés.'); loadSettings();
     }
     if (id === 'sn_test') {
-      await api('PUT', '/api/settings', { sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked, protect: $('#sn_prot').checked } });
+      await api('PUT', '/api/settings', { sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked, protect: $('#sn_prot').checked, rescan: $('#sn_rescan').checked } });
       const r = await api('POST', '/api/settings/sonarr-test'); toast(`Sonarr ${r.version} : ${r.series} séries`);
     }
     if (id === 'ra_test') {
-      await api('PUT', '/api/settings', { radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked, protect: $('#ra_prot').checked } });
+      await api('PUT', '/api/settings', { radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked, protect: $('#ra_prot').checked, rescan: $('#ra_rescan').checked } });
       const r = await api('POST', '/api/settings/radarr-test'); toast(`Radarr ${r.version} : ${r.movies} films`);
     }
     if (id === 'bk_export') {
@@ -984,7 +987,7 @@ $('#settingsForm').onclick = async e => {
       toast((two ? 'Second Jellyfin' : 'Jellyfin') + ' : clé « Reencodearr » acceptée', 6000);
     }
     if (id === 'nt_test') {
-      await api('PUT', '/api/settings', { notify: { url: $('#nt_url').value.trim(), recipient: $('#nt_to').value.trim() || 'admin' } });
+      await api('PUT', '/api/settings', { notify: { url: $('#nt_url').value.trim(), recipient: $('#nt_to').value.trim() || 'admin', finished: $('#nt_fin').checked } });
       await api('POST', '/api/settings/notify-test'); toast('Message de test envoyé : vérifiez WhatsApp.', 6000);
     }
     if (id === 'po_clear') { const r = await api('DELETE', '/api/posters/cache'); toast(r.removed + ' fichier(s) du cache supprimé(s)'); S.hash.library = ''; }

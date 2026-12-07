@@ -31,6 +31,9 @@ DEFAULTS = {
     # piste audio compatible (hub 1.34.0, agent >= 1.16.0) : pour une langue qui n'a que du DTS / TrueHD, ajout d'une
     # piste E-AC3 (bitrate_kbps, 5.1 au plus) ; les pistes d'origine restent toutes
     'audio_compat': {'enabled': True, 'bitrate_kbps': 384},
+    # fichier a lien physique (hub 1.39.0) : encore partage par un torrent (meme fichier dans le dossier de
+    # telechargement) ; on l'encode quand le torrent est retire, sinon la place ne serait pas liberee
+    'hardlink_wait': True,
     # copie quotidienne de la sauvegarde vers un second support (hub 1.37.0) : dossier monte dans le conteneur
     # (partage NFS du Synology), keep copies gardees ; vide = pas de copie
     'backup_copy': {'dir': '', 'keep': 4},
@@ -38,12 +41,14 @@ DEFAULTS = {
     'scan': {'level': 'quick', 'concurrency': 2},
     # fin du suivi automatique : desactivee par defaut (choix explicite de l'utilisateur), voir sonarr.on_series_progress
     # protect (hub 1.38.0) : series / films reencodes passes sur une copie de leur profil sans mise a niveau, voir arrguard
-    'sonarr': {'url': '', 'api_key': '', 'unmonitor_done': False, 'protect': True},
-    'radarr': {'url': '', 'api_key': '', 'unmonitor_done': False, 'protect': True},
+    # rescan (hub 1.39.0) : relecture de la serie / du film juste apres chaque remplacement
+    'sonarr': {'url': '', 'api_key': '', 'unmonitor_done': False, 'protect': True, 'rescan': True},
+    'radarr': {'url': '', 'api_key': '', 'unmonitor_done': False, 'protect': True, 'rescan': True},
     'posters': {'tmdb_key': '', 'omdb_key': '', 'language': 'fr-FR'},
     'public_url': '',
     # alertes sur le telephone : notifier HTTP (WhatsApp de Niaflyx : POST /events), vide = aucune alerte
-    'notify': {'url': '', 'recipient': 'admin'},
+    # finished (hub 1.39.0) : message quand une serie / un film est entierement traite
+    'notify': {'url': '', 'recipient': 'admin', 'finished': True},
     # hosts a distance (hub 1.31.0) : debit total des envois de sources (Mo/s, 0 = sans limite), reduit a jellyfin_pct %
     # pendant une lecture Jellyfin depuis l'exterieur ; relay_ips : adresses du relais des spectateurs exterieurs
     # (deux serveurs Jellyfin possibles : jellyfin_* et jellyfin2_*)
@@ -130,6 +135,8 @@ def init(path):
             _conn.execute('ALTER TABLE jobs ADD COLUMN ' + col)
     if 'vmaf' not in {r[1] for r in _conn.execute('PRAGMA table_info(jobs)')}:     # hub 1.33.0 : qualite mesuree
         _conn.execute('ALTER TABLE jobs ADD COLUMN vmaf REAL')
+    if 'hold_until' not in {r[1] for r in _conn.execute('PRAGMA table_info(jobs)')}:  # hub 1.39.0 : torrent
+        _conn.execute('ALTER TABLE jobs ADD COLUMN hold_until REAL')
     if 'ip' not in {r[1] for r in _conn.execute('PRAGMA table_info(sessions)')}:   # hub 1.21.0 : sessions ouvertes
         for col in ('ip TEXT', 'agent TEXT', 'created REAL', 'last_seen REAL'):
             _conn.execute('ALTER TABLE sessions ADD COLUMN ' + col)

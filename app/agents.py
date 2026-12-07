@@ -21,6 +21,8 @@ from . import db, jobs, journal
 AGENT_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'agent', 'agent.py')
 TIMEOUT = 600          # sans nouvelle version au bout de 10 min, la mise a jour est consideree en echec
 _latest = {'mtime': None, 'version': None}
+LATE_S = 2 * 3600       # agent en ligne reste sur une ancienne version plus de 2 h : badge et alerte (hub 1.39.0)
+_outdated_since = {}    # host id -> (version visee, depuis quand le host est vu en retard)
 
 
 def vtuple(v):
@@ -139,11 +141,36 @@ def maybe_auto(host, info):
     return True
 
 
+def late(host, info, now=None):
+    """Secondes depuis lesquelles ce host en ligne garde une ancienne version de l'agent (0 s'il est a jour)."""
+    now = now or time.time()
+    cur, to = info.get('version'), latest()
+    if not (cur and to and vtuple(cur) < vtuple(to)) or now - (host['last_seen'] or 0) > 120:
+        _outdated_since.pop(host['id'], None)
+        return 0
+    ver, since = _outdated_since.get(host['id'], (None, None))
+    if ver != to:
+        _outdated_since[host['id']] = (to, now)
+        return 0
+    return now - since
+
+
+def late_hosts(now=None):
+    """[(nom, version, version servie)] des hosts en retard depuis plus de LATE_S."""
+    out = []
+    for h in db.q('SELECT id,name,last_seen,info FROM hosts WHERE enabled=1'):
+        info = json.loads(h['info'] or '{}')
+        if late(h, info, now) >= LATE_S:
+            out.append((h['name'], info.get('version'), latest()))
+    return out
+
+
 def view(host, info, hub_url):
     """Etat affiche dans l'onglet Hosts."""
     st = state(host)
     cur, to = info.get('version'), latest()
     out = {'latest': to, 'outdated': bool(cur and to and vtuple(cur) < vtuple(to)),
+           'late': late(host, info) >= LATE_S,
            'updating': bool(st) and not st.get('error'), 'error': None, 'draining': draining(host, info)}
     if st and not st.get('error') and time.time() - st['ts'] > TIMEOUT:      # agent arrete et jamais revenu
         st = dict(st, error="l'agent ne s'est pas reconnecté depuis la demande ; vérifiez qu'il tourne sur la machine")

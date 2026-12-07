@@ -19,7 +19,7 @@ import threading
 import time
 import urllib.request
 
-from . import db, journal
+from . import db, journal, retry
 
 EVERY = 20
 BURST_S = 0.5           # avance tolérée du seau : un court a-coup, pas une rafale de plusieurs secondes
@@ -287,8 +287,9 @@ def refresh_now(old, new):
             media_updated(url, key, ups)
             done += 1
         except Exception as e:
-            journal.warn('jellyfin', 'rafraichissement de %s impossible sur %s : %s' % (
+            journal.warn('jellyfin', 'rafraichissement de %s impossible sur %s : %s (nouvel essai plus tard)' % (
                 os.path.basename(new), url, str(e)[:150]))
+            retry.later('jellyfin', 'annonce de %s a %s' % (os.path.basename(new), url), media_updated, url, key, ups)
     return done
 
 

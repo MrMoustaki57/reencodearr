@@ -18,7 +18,7 @@ import os
 import threading
 import time
 
-from . import config, db, journal, library, radarr, sonarr
+from . import config, db, journal, library, radarr, retry, sonarr
 
 SUFFIX = ' - Reencodage protege'
 TAG = 'reencodearr'                     # etiquette posee sur les series / films dont un fichier est reencode
@@ -27,6 +27,8 @@ STATE_FILE = os.path.join(config.DATA_DIR, 'arr-protect.json')
 _lock = threading.Lock()
 STATUS = {'last': 0, 'protected': 0, 'errors': 0, 'msg': ''}
 _IGNORED = ('id', 'name', 'upgradeAllowed')
+RESCAN_DELAY_S = 60
+_rescans = {}           # serie / film -> heure de la demande (regroupe les episodes d'une meme serie)
 
 
 def _state():
@@ -109,18 +111,18 @@ def protect_entry(app, mod, kind, entry, copies, by_id, state, tag=None):
     add_tag = tag is not None and tag not in (entry.get('tags') or [])
     if copy is None and not add_tag:
         return False                            # deja sans mise a niveau (copie protegee ou profil choisi ainsi)
-    full = mod._req('/api/v3/%s/%d' % (kind, entry['id']))
+    full = mod._req('/api/v3/%s/%d' % (kind, entry['id']), timeout=60)
     monitored = full.get('monitored')
     if copy is not None:
         full['qualityProfileId'] = copy['id']
     if add_tag:
         full['tags'] = sorted(set(full.get('tags') or []) | {tag})
-    mod._req('/api/v3/%s/%d?moveFiles=false' % (kind, entry['id']), 'PUT', full)
+    mod._req('/api/v3/%s/%d?moveFiles=false' % (kind, entry['id']), 'PUT', full, timeout=60)
     entry.update(qualityProfileId=full.get('qualityProfileId'), tags=full['tags'] if add_tag else entry.get('tags'))
     if copy is not None:
         journal.info(app, '%s : profil « %s » (Sonarr / Radarr ne remplaceront plus les fichiers reencodes)' % (
             full.get('title') or entry.get('title'), copy['name']))
-        if mod._req('/api/v3/%s/%d' % (kind, entry['id'])).get('monitored') != monitored:
+        if mod._req('/api/v3/%s/%d' % (kind, entry['id']), timeout=60).get('monitored') != monitored:
             journal.warn(app, '%s : le suivi a change pendant la protection' % full.get('title'))
     return True
 
@@ -164,14 +166,65 @@ def run_once():
         return done
 
 
+# ------------------------------------------------------------------ relecture apres remplacement (hub 1.39.0)
+def rescan(key):
+    """Apres un remplacement : Sonarr / Radarr reliront la serie / le film (nouveau nom, nouvelle taille) au lieu de
+    decouvrir plus tard un « fichier disparu ». Regroupe : une seule relecture par serie toutes les RESCAN_DELAY_S."""
+    movie = library.is_movie(key)
+    mod = radarr if movie else sonarr
+    if mod.configured() and mod.cfg().get('rescan', True):
+        with _lock_rescan:
+            _rescans.setdefault(key, time.time())
+
+
+_lock_rescan = threading.Lock()
+
+
+def _rescan_one(key):
+    movie = library.is_movie(key)
+    mod, name = (radarr if movie else sonarr), library.display(key)
+    e = (radarr.find_movie if movie else sonarr.find_series)(name)
+    if not e:
+        journal.warn('radarr' if movie else 'sonarr', '%s : introuvable, relecture impossible' % name)
+        return
+    body = {'name': 'RescanMovie', 'movieId': e['id']} if movie else {'name': 'RescanSeries', 'seriesId': e['id']}
+    mod._req('/api/v3/command', 'POST', body, timeout=60)
+
+
+def flush_rescans(now=None):
+    """Envoie les relectures demandees depuis plus de RESCAN_DELAY_S. Renvoie le nombre envoye."""
+    now = now or time.time()
+    with _lock_rescan:
+        due = [k for k, t in _rescans.items() if now - t >= RESCAN_DELAY_S]
+        for k in due:
+            del _rescans[k]
+    n = 0
+    for key in due:
+        app = 'radarr' if library.is_movie(key) else 'sonarr'
+        try:
+            _rescan_one(key)
+            n += 1
+        except Exception as e:
+            journal.warn(app, '%s : relecture impossible (%s), nouvel essai plus tard' % (library.display(key), e))
+            retry.later(app, 'relecture de %s' % library.display(key), _rescan_one, key)
+    return n
+
+
 def loop():
     time.sleep(30)
+    last = 0
     while True:
         try:
-            run_once()
+            flush_rescans()
         except Exception as e:
-            journal.error('system', 'protection Sonarr / Radarr : %s' % e)
-        time.sleep(PASS_S)
+            journal.error('system', 'relecture Sonarr / Radarr : %s' % e)
+        if time.time() - last >= PASS_S:
+            last = time.time()
+            try:
+                run_once()
+            except Exception as e:
+                journal.error('system', 'protection Sonarr / Radarr : %s' % e)
+        time.sleep(30)
 
 
 def start_background():

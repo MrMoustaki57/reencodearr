@@ -859,12 +859,14 @@ async function loadSettings() {
     <label>URL <input id="sn_url" placeholder="http://sonarr:8989" value="${esc(s.sonarr.url)}"></label>
     <label>Clé API <input id="sn_key" type="password" value="${esc(s.sonarr.api_key)}" autocomplete="off"></label>
     <label class="row"><input type="checkbox" id="sn_unmon" ${s.sonarr.unmonitor_done ? 'checked' : ''}> Désactiver le suivi d'une série terminée (plus diffusée) dès qu'elle est entièrement encodée</label>
+    <label class="row"><input type="checkbox" id="sn_prot" ${s.sonarr.protect !== false ? 'checked' : ''}> Protéger les séries réencodées : profil sans mise à niveau (« … - Reencodage protege »), Sonarr ne remplace plus les fichiers</label>
     <div><button class="btn small" id="sn_test">Tester la connexion</button></div>
     <p class="hint">Sert aux affiches et, après « Supprimer les défectueux », à rescanner la série puis relancer la recherche.</p></div>
   <div class="card"><h3>Radarr</h3>
     <label>URL <input id="ra_url" placeholder="http://radarr:7878" value="${esc(s.radarr.url)}"></label>
     <label>Clé API <input id="ra_key" type="password" value="${esc(s.radarr.api_key)}" autocomplete="off"></label>
     <label class="row"><input type="checkbox" id="ra_unmon" ${s.radarr.unmonitor_done ? 'checked' : ''}> Désactiver le suivi d'un film dès qu'il est entièrement encodé</label>
+    <label class="row"><input type="checkbox" id="ra_prot" ${s.radarr.protect !== false ? 'checked' : ''}> Protéger les films réencodés : profil sans mise à niveau (« … - Reencodage protege »), Radarr ne remplace plus les fichiers</label>
     <div><button class="btn small" id="ra_test">Tester la connexion</button></div>
     <p class="hint">Sert aux affiches des films et, après « Supprimer les défectueux », à rescanner le film puis relancer sa recherche.</p></div>
   <div class="card"><h3>Affiches (séries et films)</h3>
@@ -939,16 +941,16 @@ $('#settingsForm').onclick = async e => {
         av1: { reencode: $('#av1_en').checked, max_growth_pct: +$('#av1_grow').value },
         audio_compat: { enabled: $('#ac_en').checked, bitrate_kbps: +$('#ac_kbps').value || 384 },
         vmaf: { every: +$('#vm_every').value || 0, seconds: +$('#vm_sec').value || 20, min_score: +$('#vm_min').value || 0, keep_below: $('#vm_keep').checked },
-        scan: { level: $('#scan_level').value, concurrency: +$('#scan_conc').value }, lease_s: +$('#lease').value, sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked }, radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked }, posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value }, public_url: $('#pub').value.trim(), remote_url: $('#rem_url').value.trim(), notify: { url: $('#nt_url').value.trim(), recipient: $('#nt_to').value.trim() || 'admin' }, transfer: transferForm(), backup_copy: { dir: $('#bc_dir').value.trim(), keep: +$('#bc_keep').value || 4 }, quarantine_alert_gb: +$('#q_alert').value || 0
+        scan: { level: $('#scan_level').value, concurrency: +$('#scan_conc').value }, lease_s: +$('#lease').value, sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked, protect: $('#sn_prot').checked }, radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked, protect: $('#ra_prot').checked }, posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value }, public_url: $('#pub').value.trim(), remote_url: $('#rem_url').value.trim(), notify: { url: $('#nt_url').value.trim(), recipient: $('#nt_to').value.trim() || 'admin' }, transfer: transferForm(), backup_copy: { dir: $('#bc_dir').value.trim(), keep: +$('#bc_keep').value || 4 }, quarantine_alert_gb: +$('#q_alert').value || 0
       });
       toast('Paramètres enregistrés.'); loadSettings();
     }
     if (id === 'sn_test') {
-      await api('PUT', '/api/settings', { sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked } });
+      await api('PUT', '/api/settings', { sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked, protect: $('#sn_prot').checked } });
       const r = await api('POST', '/api/settings/sonarr-test'); toast(`Sonarr ${r.version} : ${r.series} séries`);
     }
     if (id === 'ra_test') {
-      await api('PUT', '/api/settings', { radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked } });
+      await api('PUT', '/api/settings', { radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked, protect: $('#ra_prot').checked } });
       const r = await api('POST', '/api/settings/radarr-test'); toast(`Radarr ${r.version} : ${r.movies} films`);
     }
     if (id === 'bk_export') {

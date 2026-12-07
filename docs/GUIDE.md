@@ -437,6 +437,17 @@ E-AC3. Réglage : Paramètres → Remplacement, « Ajouter une piste audio compa
 La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
 fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
 
+### Protection contre les mises à niveau de Sonarr / Radarr
+
+Dès qu'une série ou un film a un fichier en file, en cours ou réencodé, le hub le passe dans Sonarr / Radarr sur une
+copie de son profil de qualité nommée « <profil> - Reencodage protege », identique mais sans mise à niveau : Sonarr et
+Radarr ne téléchargent plus une autre version par-dessus un fichier réencodé. Le suivi ne change pas : les nouveaux
+épisodes d'une série en cours arrivent toujours. La copie suit l'original (qualités, formats, nom) à chaque passe
+(toutes les 5 minutes). Dès qu'un fichier est réencodé, la série ou le film reçoit aussi l'étiquette « reencodearr »,
+pour les retrouver avec le filtre par étiquette de Sonarr / Radarr. Réglages : Paramètres → Sonarr / Radarr, « Protéger
+les séries / films réencodés » (actifs par défaut). Remplace l'ancien script de TrueNAS
+`niaflyx-reencode-profile-guard`, qui lisait l'ancienne base du hub.
+
 ### Copie de la base sur un second support (NAS)
 
 Paramètres → « Copie de la base sur un second support » : chaque jour, la sauvegarde du jour est copiée dans ce

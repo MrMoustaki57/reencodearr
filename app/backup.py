@@ -14,13 +14,13 @@ FORMAT_VERSION = 1
 # categorie -> (libelle, cles de reglages concernees)
 SECTIONS = {
     'quality': ("Qualité d'encodage", ('quality',)),
-    'replace': ('Remplacement et renommage', ('replace_mode', 'rename', 'tolerance_s', 'min_gain_pct', 'av1', 'vmaf', 'audio_compat', 'max_attempts')),
+    'replace': ('Remplacement et renommage', ('replace_mode', 'rename', 'tolerance_s', 'min_gain_pct', 'av1', 'vmaf', 'audio_compat', 'max_attempts', 'high_delta', 'pretest', 'hardlink_wait')),
     'scan': ('Scan et épisodes défectueux', ('scan', 'bad_delete_mode', 'quarantine_alert_gb')),
     'sonarr': ('Sonarr', ('sonarr',)),
     'radarr': ('Radarr', ('radarr',)),
     'posters': ('Affiches (TMDB / OMDb)', ('posters',)),
     'network': ('Réseau (adresses du hub, alertes, débit à distance)', ('public_url', 'remote_url', 'notify', 'transfer', 'backup_copy')),
-    'advanced': ('Avancé (bail des agents)', ('lease_s',)),
+    'advanced': ('Avancé (bail des agents)', ('lease_s', 'space', 'metrics')),
 }
 
 # (cle de reglage, champ secret)

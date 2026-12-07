@@ -325,7 +325,15 @@ async function loadBadge() {
 }
 
 // ------------------------------------------------------------------ séries et films
+async function loadSpace() {
+  try {
+    const v = await api('GET', '/api/space');
+    $('#spaceInfo').innerHTML = v.disks.map(d => `<span class="${d.pct >= v.alert_pct ? 'warn-txt' : ''}" title="${esc(d.label)} : ${fmtSize(d.total - d.free)} utilisés sur ${fmtSize(d.total)}">💾 ${esc(d.label)} ${Math.round(d.pct)} % plein (${fmtSize(d.free)} libres)</span>`).join(' · ')
+      + ` · ${fmtSize(v.saved)} gagnés · ≈ ${fmtSize(v.left)} encore à gagner` + (v.eta_s ? ` · tout traité dans ${fmtEta(v.eta_s)} au rythme actuel` : '');
+  } catch (e) { /* hub ancien ou disque absent : rien a afficher */ }
+}
 async function loadLibrary() {
+  loadSpace();
   const kind = S.kind, m = kind === 'movie';
   const d = await api('GET', m ? '/api/movies' : '/api/series');
   if (kind !== S.kind) return;            // onglet change pendant la requete
@@ -356,6 +364,7 @@ function tileInfo(s) {
         <div class="bar ${s.batch.running ? 'run' : ''}"><i style="width:${s.episodes ? Math.round(100 * s.hevc / s.episodes) : 0}%"></i></div>
         <div class="meta">${s.hevc}/${s.episodes} en HEVC (H.265)${s.todo ? ` · reste ${fmtSize(s.todo_size)}` : ''}</div>
         ${s.gain_est ? `<div class="meta" title="Estimation d'après les fichiers déjà réencodés ; rien n'est mis en file automatiquement">≈ ${fmtSize(s.gain_est)} à gagner</div>` : ''}
+        ${s.mode === 'never' ? '<div class="badge" title="Jamais réencodé : rien n\'est mis en file, l\'original est toujours gardé">🔒 jamais réencoder</div>' : s.mode === 'high' ? '<div class="meta" title="Encodé avec une qualité plus haute">★ qualité haute</div>' : ''}
         ${s.bad ? `<div class="badge">⚠ ${s.bad} épisode${s.bad > 1 ? 's' : ''} défectueux</div>` : ''}
         <button class="more" data-more="${esc(s.name)}">Détails des épisodes</button>`;
   const hevc = s.episodes && s.hevc === s.episodes, tech = [s.codec ? esc(s.codec.toUpperCase()) : '', s.height ? s.height + 'p' : '', fmtDur(s.duration)].filter(Boolean).join(' · ');
@@ -363,6 +372,7 @@ function tileInfo(s) {
         <div class="bar ${s.batch.running ? 'run' : ''}"><i style="width:${s.episodes ? Math.round(100 * s.hevc / s.episodes) : 0}%"></i></div>
         <div class="meta">${s.pending_probe ? 'analyse en cours' : hevc ? 'En HEVC (H.265)' : s.todo ? `À encoder · ${fmtSize(s.todo_size)}` : 'Déjà dans un codec moderne'}${s.episodes > 1 ? ` · ${s.hevc}/${s.episodes} fichiers en HEVC` : ''}</div>
         ${s.gain_est ? `<div class="meta" title="Estimation d'après les fichiers déjà réencodés ; rien n'est mis en file automatiquement">≈ ${fmtSize(s.gain_est)} à gagner</div>` : ''}
+        ${s.mode === 'never' ? '<div class="badge" title="Jamais réencodé : rien n\'est mis en file, l\'original est toujours gardé">🔒 jamais réencoder</div>' : s.mode === 'high' ? '<div class="meta" title="Encodé avec une qualité plus haute">★ qualité haute</div>' : ''}
         ${s.bad ? `<div class="badge">⚠ ${s.episodes > 1 ? s.bad + ' fichier' + (s.bad > 1 ? 's' : '') + ' défectueux' : 'fichier défectueux'}</div>` : ''}
         <button class="more" data-more="${esc(s.name)}">Détails du ${s.episodes > 1 ? 'film (' + s.episodes + ' fichiers)' : 'fichier'}</button>`;
 }
@@ -424,7 +434,7 @@ async function action(act) {
         [{ label: 'Annuler', value: null }, { label: 'Mettre en file', value: true, cls: 'primary' }]);
       if (!ok) return;
       const r = await send({ retry_bad: $('#rb').checked });
-      toast(`${r.enqueued} en file · ${r.already_hevc} déjà HEVC · ${r.already_modern} AV1/VP9 ignorés · ${r.skipped_compact} déjà compacts · ${r.skipped_bad} défectueux ignorés · ${r.already_queued} déjà en file`, 6000);
+      toast(`${r.enqueued} en file · ${r.already_hevc} déjà HEVC · ${r.already_modern} AV1/VP9 ignorés · ${r.skipped_compact} déjà compacts · ${r.skipped_bad} défectueux ignorés · ${r.already_queued} déjà en file${r.never ? ` · ${r.never} marqué(s) « jamais »` : ""}`, 6000);
     } else if (act === 'cancel') {
       if (!await ask(`Annuler les encodages de ${what}`, `Les fichiers en file et en cours d'encodage pour ${m ? 'ces films' : 'ces séries'} sont retirés de la file.`, 'Annuler les encodages', true)) return;
       const r = await send({}); toast(r.canceled + ` ${unit} retiré(s) de la file`);
@@ -467,7 +477,11 @@ async function openEpisodes(name) {
   const rows = (m ? d.files : d.episodes).map(e => `<tr><td>${esc(e.file)}</td><td>${fmtSize(e.size)}</td><td>${e.gain_est ? '≈ ' + fmtSize(e.gain_est) : ''}</td><td>${esc(e.codec || '—')}${e.height ? ' ' + e.height + 'p' : ''}</td><td>${fmtDur(e.duration)}</td>
     <td>${e.job ? `<span class="st ${esc(e.job.status)}">${esc(stLabel(e.job.status))}${e.job.status === 'encoding' ? ' ' + Math.round(e.job.progress) + '%' : ''}</span>` : ''}</td>
     <td>${e.issues.map(i => `<div class="ep-issue">⚠ ${esc(i)}</div>`).join('')}</td></tr>`).join('');
-  await dialog(`<h3>${esc(name)}</h3><table class="tbl"><tr><th>Fichier</th><th>Taille</th><th title="Estimation">À gagner</th><th>Codec</th><th>Durée</th><th>Encodage</th><th>Problèmes</th></tr>${rows}</table>`, [{ label: 'Fermer', value: true }]);
+  const modeSel = `<label class="row">Traitement <select id="grpMode">${[['', 'normal'], ['high', 'qualité haute (fichier un peu plus gros)'], ['never', 'jamais réencoder (l\'original est toujours gardé)']].map(([v, l]) => `<option value="${v}" ${(d.mode || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
+  setTimeout(() => { const sel = $('#grpMode'); if (sel) sel.onchange = async () => {
+    try { const r = await api('PUT', '/api/groups/mode', { name, movie: m, mode: sel.value }); toast('Enregistré' + (r.removed ? ` · ${r.removed} fichier(s) retiré(s) de la file` : '')); loadLibrary(); } catch (e) { toast('Erreur : ' + e.message, 6000); }
+  }; }, 0);
+  await dialog(`<h3>${esc(name)}</h3>${modeSel}<table class="tbl"><tr><th>Fichier</th><th>Taille</th><th title="Estimation">À gagner</th><th>Codec</th><th>Durée</th><th>Encodage</th><th>Problèmes</th></tr>${rows}</table>`, [{ label: 'Fermer', value: true }]);
 }
 
 // ------------------------------------------------------------------ file d'attente
@@ -506,6 +520,20 @@ $('#queueTbl').onclick = async e => {
     S.hash.queue = ''; loadQueue();
   } catch (err) { toast(err.message); }
 };
+async function openQuality(id) {
+  const d = await api('GET', '/api/quality');
+  const j = id ? d.jobs.find(x => x.id === id) : null;
+  if (j) {
+    const imgs = [1, 2, 3].filter(i => j.captures.includes('o' + i + '.jpg')).map(i => `<div class="cmp"><figure><img src="/api/quality/${j.id}/o${i}.jpg" alt=""><figcaption>Original</figcaption></figure><figure><img src="/api/quality/${j.id}/e${i}.jpg" alt=""><figcaption>Réencodé</figcaption></figure></div>`).join('');
+    const back = await dialog(`<h3>${esc(j.series)}</h3><p>${esc(j.file)} · VMAF <b>${j.vmaf.toFixed(1)}</b>${d.min_score && j.vmaf < d.min_score ? ' <span class="warn-txt">(sous le minimum ' + d.min_score + ')</span>' : ''} · ${fmtSize(j.in_size)}${j.out_size ? ' → ' + fmtSize(j.out_size) : ''}</p>${imgs || '<p class="muted">Pas d\'image pour ce fichier (mesuré avant la version 1.40.0).</p>'}`, [{ label: 'Retour', value: true }, { label: 'Fermer', value: false }]);
+    if (back) return openQuality();
+    return;
+  }
+  const rows = d.jobs.map(x => `<tr data-q="${x.id}" class="${x.captures.length ? 'click' : ''}"><td>${esc(x.series)}</td><td>${esc(x.file)}</td><td class="${d.min_score && x.vmaf < d.min_score ? 'warn-txt' : ''}">${x.vmaf.toFixed(1)}</td><td>${x.finished ? new Date(x.finished * 1000).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : ''}</td><td>${x.captures.length ? '<button class="btn small" data-cmp="' + x.id + '">avant / après</button>' : ''}</td></tr>`).join('') || '<tr><td colspan="5">Aucune mesure pour l\'instant (un fichier sur 20 est mesuré).</td></tr>';
+  setTimeout(() => document.querySelectorAll('[data-cmp]').forEach(b => b.onclick = () => { $('#dlg').close(); setTimeout(() => openQuality(+b.dataset.cmp), 0); }), 0);
+  await dialog(`<h3>Contrôle de qualité (VMAF)</h3><p class="hint">Un fichier sur 20 est comparé à son original avant le remplacement (environ 93 et plus : différence invisible). Les images avant / après sont gardées 30 jours.</p><table class="tbl"><tr><th>Série / film</th><th>Fichier</th><th>VMAF</th><th>Date</th><th></th></tr>${rows}</table>`, [{ label: 'Fermer', value: true }]);
+}
+$('#qualBtn').onclick = () => openQuality().catch(e => toast(e.message));
 $('#pauseBtn').onclick = async () => { await api('PUT', '/api/settings', { paused: !S.paused }); S.hash.queue = ''; loadQueue(); };
 
 // ------------------------------------------------------------------ échecs
@@ -847,6 +875,10 @@ async function loadSettings() {
     <label>Score VMAF minimal <input id="vm_min" type="number" min="0" max="100" value="${(s.vmaf || {}).min_score ?? 87}"></label>
     <label class="row"><input type="checkbox" id="vm_keep" ${(s.vmaf || {}).keep_below ?? true ? 'checked' : ''}> Sous ce score, garder l'original</label>
     <p class="hint">VMAF compare l'image encodée à l'original (0 à 100 ; à partir d'environ 93, la différence ne se voit pas). La mesure se fait sur le hub, avant le remplacement. Les scores sont notés au Journal (source « vmaf ») et résumés dans le bilan du dimanche.</p>
+    <label class="row"><input type="checkbox" id="pre_on" ${s.pretest !== false ? 'checked' : ''}> Tester d'avance les sources à risque (vieux .avi, MPEG-2, son MP3…) : une source abîmée passe en échec sans occuper de GPU</label>
+    <label>Qualité haute (séries / films marqués ainsi) : réglages abaissés de <input id="hi_delta" type="number" min="1" max="10" style="width:4em" value="${s.high_delta ?? 4}"> crans de CQ / CRF</label>
+    <label>Disque des médias : nom <input id="sp_label" style="width:8em" value="${esc((s.space || {}).label || 'DATA2')}">, alerte à <input id="sp_pct" type="number" min="0" max="100" style="width:4em" value="${(s.space || {}).alert_pct ?? 95}"> % plein (0 = jamais)</label>
+    <label class="row"><input type="checkbox" id="met_on" ${(s.metrics || {}).enabled !== false ? 'checked' : ''}> Métriques Prometheus sur <code>/metrics</code> (réseau local seulement, pour Grafana)</label>
     <label>Tentatives par fichier <input id="att" type="number" min="1" max="10" value="${s.max_attempts}"></label></div>
   <div class="card"><h3>Scan et fichiers défectueux</h3>
     <label>Niveau de scan par défaut <select id="scan_level">${opt('quick', s.scan.level, 'Rapide (relecture du conteneur)')}${opt('full', s.scan.level, 'Complet (décodage vidéo)')}</select></label>
@@ -943,6 +975,7 @@ $('#settingsForm').onclick = async e => {
         tolerance_s: +$('#tol').value, min_gain_pct: +$('#gain').value, max_attempts: +$('#att').value,
         av1: { reencode: $('#av1_en').checked, max_growth_pct: +$('#av1_grow').value },
         audio_compat: { enabled: $('#ac_en').checked, bitrate_kbps: +$('#ac_kbps').value || 384 },
+        pretest: $('#pre_on').checked, high_delta: +$('#hi_delta').value || 4, space: { label: $('#sp_label').value.trim() || 'DATA2', alert_pct: +$('#sp_pct').value || 0 }, metrics: { enabled: $('#met_on').checked },
         vmaf: { every: +$('#vm_every').value || 0, seconds: +$('#vm_sec').value || 20, min_score: +$('#vm_min').value || 0, keep_below: $('#vm_keep').checked },
         scan: { level: $('#scan_level').value, concurrency: +$('#scan_conc').value }, lease_s: +$('#lease').value, sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked, protect: $('#sn_prot').checked, rescan: $('#sn_rescan').checked }, radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked, protect: $('#ra_prot').checked, rescan: $('#ra_rescan').checked }, posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value }, public_url: $('#pub').value.trim(), remote_url: $('#rem_url').value.trim(), notify: { url: $('#nt_url').value.trim(), recipient: $('#nt_to').value.trim() || 'admin', finished: $('#nt_fin').checked }, transfer: transferForm(), backup_copy: { dir: $('#bc_dir').value.trim(), keep: +$('#bc_keep').value || 4 }, quarantine_alert_gb: +$('#q_alert').value || 0
       });

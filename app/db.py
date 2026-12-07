@@ -34,6 +34,13 @@ DEFAULTS = {
     # fichier a lien physique (hub 1.39.0) : encore partage par un torrent (meme fichier dans le dossier de
     # telechargement) ; on l'encode quand le torrent est retire, sinon la place ne serait pas liberee
     'hardlink_wait': True,
+    # serie / film marque « qualite haute » (hub 1.40.0) : reglages de qualite abaisses de high_delta (CQ, CRF, ICQ, QP)
+    'high_delta': 4,
+    # test d'avance des sources a risque (vieux .avi, MPEG-2, son MP3...) : une source abimee ne part pas a l'encodage
+    'pretest': True,
+    # disque des medias (hub 1.40.0) : nom affiche et seuil d'alerte (% plein, 0 = pas d'alerte)
+    'space': {'label': 'DATA2', 'alert_pct': 95},
+    'metrics': {'enabled': True},
     # copie quotidienne de la sauvegarde vers un second support (hub 1.37.0) : dossier monte dans le conteneur
     # (partage NFS du Synology), keep copies gardees ; vide = pas de copie
     'backup_copy': {'dir': '', 'keep': 4},
@@ -83,6 +90,7 @@ CREATE TABLE IF NOT EXISTS episodes(
   bad INTEGER DEFAULT 0, issues TEXT DEFAULT '[]', scanned_at REAL);
 CREATE INDEX IF NOT EXISTS ep_series ON episodes(series);
 CREATE TABLE IF NOT EXISTS series_state(series TEXT PRIMARY KEY, batch INTEGER);
+CREATE TABLE IF NOT EXISTS group_prefs(series TEXT PRIMARY KEY, mode TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS jobs(
   id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT, series TEXT, batch INTEGER, status TEXT,
   host_id INTEGER, gpu TEXT, progress REAL DEFAULT 0, phase TEXT DEFAULT '', speed TEXT DEFAULT '',
@@ -137,6 +145,9 @@ def init(path):
         _conn.execute('ALTER TABLE jobs ADD COLUMN vmaf REAL')
     if 'hold_until' not in {r[1] for r in _conn.execute('PRAGMA table_info(jobs)')}:  # hub 1.39.0 : torrent
         _conn.execute('ALTER TABLE jobs ADD COLUMN hold_until REAL')
+    if 'pretest' not in {r[1] for r in _conn.execute('PRAGMA table_info(jobs)')}:     # hub 1.40.0 : test source
+        # NULL : pas encore teste ; 1 : source lisible ou sans risque ; 0 : abimee ; 2 : relance, pas de test
+        _conn.execute('ALTER TABLE jobs ADD COLUMN pretest INTEGER')
     if 'ip' not in {r[1] for r in _conn.execute('PRAGMA table_info(sessions)')}:   # hub 1.21.0 : sessions ouvertes
         for col in ('ip TEXT', 'agent TEXT', 'created REAL', 'last_seen REAL'):
             _conn.execute('ALTER TABLE sessions ADD COLUMN ' + col)

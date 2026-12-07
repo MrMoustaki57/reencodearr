@@ -10,10 +10,12 @@ controle est simplement saute ; une erreur de mesure ne bloque jamais un remplac
 """
 import json
 import os
+import shutil
 import subprocess
 import tempfile
+import time
 
-from . import db, journal
+from . import config, db, journal
 
 FFMPEG = os.environ.get('FFMPEG_VMAF', '/usr/local/bin/ffmpeg-vmaf')
 TIMEOUT_S = 900
@@ -107,6 +109,63 @@ def check(job_id, original, encoded, duration):
     else:
         journal.info('vmaf', '%s : VMAF %.1f' % (name, s))
     return s, None
+
+
+# ------------------------------------------------------------------ captures avant / apres (hub 1.40.0)
+CAPTURE_DIR = os.path.join(config.DATA_DIR, 'captures')
+CAPTURE_POS = (0.2, 0.5, 0.8)
+CAPTURE_KEEP_S = 30 * 86400
+
+
+def captures(job_id, original, encoded, duration):
+    """3 images de l'original et du resultat, aux memes instants, pour les fichiers mesures par VMAF. Prises juste
+    apres la mesure (l'original disparait au remplacement) ; quelques secondes, jamais bloquant. Renvoie le nombre
+    d'images ecrites."""
+    d = os.path.join(CAPTURE_DIR, str(int(job_id)))
+    os.makedirs(d, exist_ok=True)
+    n = 0
+    for i, pos in enumerate(CAPTURE_POS, 1):
+        t = round(float(duration or 0) * pos, 1)
+        for tag, src in (('o', original), ('e', encoded)):
+            out = os.path.join(d, '%s%d.jpg' % (tag, i))
+            try:
+                r = subprocess.run([config.FFMPEG, '-hide_banner', '-nostdin', '-v', 'error', '-y', '-ss', str(t),
+                                    '-i', src, '-frames:v', '1', '-vf', 'scale=640:-2', '-q:v', '4', out],
+                                   capture_output=True, timeout=120)
+                n += r.returncode == 0 and os.path.exists(out)
+            except (OSError, subprocess.SubprocessError):
+                pass
+    if not n:
+        shutil.rmtree(d, ignore_errors=True)
+    purge_captures()
+    return n
+
+
+def capture_list(job_id):
+    d = os.path.join(CAPTURE_DIR, str(int(job_id)))
+    try:
+        return sorted(f for f in os.listdir(d) if f.endswith('.jpg'))
+    except OSError:
+        return []
+
+
+def purge_captures(now=None):
+    """Efface les captures de plus de 30 jours."""
+    now = now or time.time()
+    try:
+        names = os.listdir(CAPTURE_DIR)
+    except OSError:
+        return 0
+    n = 0
+    for name in names:
+        p = os.path.join(CAPTURE_DIR, name)
+        try:
+            if now - os.path.getmtime(p) > CAPTURE_KEEP_S:
+                shutil.rmtree(p, ignore_errors=True)
+                n += 1
+        except OSError:
+            pass
+    return n
 
 
 def summary(since):

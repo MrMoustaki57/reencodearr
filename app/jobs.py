@@ -28,6 +28,57 @@ def _rm(path):
         pass
 
 
+# ------------------------------------------------------------------ traitement par serie / film (hub 1.40.0)
+MODES = ('', 'high', 'never')
+NEVER_MSG = 'serie ou film marque « jamais reencoder » : l original est conserve'
+
+
+def group_mode(series):
+    r = db.one('SELECT mode FROM group_prefs WHERE series=?', (series,))
+    return r['mode'] if r else ''
+
+
+def group_modes():
+    return {r['series']: r['mode'] for r in db.q('SELECT series, mode FROM group_prefs')}
+
+
+def set_group_mode(series, mode):
+    """'' (normal), 'high' (qualite haute) ou 'never' (jamais reencoder : les fichiers en file sont retires, un
+    encodage en cours finit mais l'original est garde). Renvoie le nombre de fichiers retires de la file."""
+    if mode not in MODES:
+        raise ValueError(mode)
+    if mode:
+        db.run('INSERT INTO group_prefs(series,mode) VALUES(?,?) ON CONFLICT(series) DO UPDATE SET mode=excluded.mode',
+               (series, mode))
+    else:
+        db.run('DELETE FROM group_prefs WHERE series=?', (series,))
+    n = 0
+    if mode == 'never':
+        n = _cancel_queued(series)
+    journal.info('queue', '%s : %s%s' % (library.display(series), {'': 'traitement normal', 'high': 'qualite haute',
+                 'never': 'jamais reencoder'}[mode], ' (%d fichier(s) retire(s) de la file)' % n if n else ''))
+    return n
+
+
+def _cancel_queued(series):
+    rows = db.q("SELECT id FROM jobs WHERE series=? AND status='queued'", (series,))
+    for r in rows:
+        db.run("UPDATE jobs SET status='canceled',error=?,finished=? WHERE id=?", (NEVER_MSG, time.time(), r['id']))
+    return len(rows)
+
+
+def quality_for(series, s):
+    """Reglages de qualite envoyes a l'agent : ceux des Parametres, abaisses de high_delta en « qualite haute »."""
+    q = dict(s['quality'])
+    if group_mode(series) == 'high':
+        d = int(s.get('high_delta') or 4)
+        for k in ('cq', 'cpu_crf', 'qsv_quality', 'amd_qp'):
+            if isinstance(q.get(k), (int, float)):
+                q[k] = max(1, q[k] - d)
+        q['maxrate_pct'] = min(100, int(q.get('maxrate_pct') or 70) + 15)
+    return q
+
+
 # ------------------------------------------------------------------ creation
 def _batch_for(series):
     active = db.one('SELECT 1 FROM jobs WHERE series=? AND status IN %s' % ACTIVE_SQL, (series,))
@@ -43,7 +94,7 @@ def _batch_for(series):
 def enqueue(series_names, retry_bad=False):
     """Met en file tous les episodes non HEVC. L'index unique empeche tout doublon, meme concurrent."""
     rep = {'enqueued': 0, 'already_hevc': 0, 'already_modern': 0, 'skipped_compact': 0, 'skipped_bad': 0,
-           'already_queued': 0, 'not_probed': 0}
+           'already_queued': 0, 'not_probed': 0, 'never': 0}
     kept = config.kept_codecs(db.get_settings())
     for name in series_names:
         with db.tx():       # une transaction par serie : une ecriture sur le disque au lieu d'une par episode
@@ -53,6 +104,9 @@ def enqueue(series_names, retry_bad=False):
 
 def _enqueue_group(name, kept, retry_bad, rep):
     batch = None
+    if group_mode(name) == 'never':
+        rep['never'] += 1
+        return
     for e in db.q('SELECT path,size,mtime,codec,bad,probe,issues FROM episodes WHERE series=? ORDER BY path', (name,)):
         if e['probe'] is None:
             rep['not_probed'] += 1
@@ -140,7 +194,7 @@ def retry_job(job_id, front=False):
     """Remet le fichier en file. front : en tete de file (devant les milliers de jobs deja en attente) ; un fichier
     deja en file y est alors deplace."""
     j = db.one('SELECT * FROM jobs WHERE id=?', (job_id,))
-    if not j or j['status'] not in ('failed', 'canceled', 'skipped'):
+    if not j or j['status'] not in ('failed', 'canceled', 'skipped') or group_mode(j['series']) == 'never':
         return False
     e = db.one('SELECT size,mtime FROM episodes WHERE path=?', (j['path'],))
     if not e:
@@ -151,7 +205,8 @@ def retry_job(job_id, front=False):
     with db.tx() as c:
         batch = _head_batch(c) - 1 if front else None
     try:
-        db.run('INSERT INTO jobs(path,series,batch,status,created,src_size,src_mtime,urgent) VALUES(?,?,?,?,?,?,?,?)',
+        db.run('INSERT INTO jobs(path,series,batch,status,created,src_size,src_mtime,urgent,pretest) '
+               'VALUES(?,?,?,?,?,?,?,?,2)',
                (j['path'], j['series'], batch if front else _batch_for(j['series']), 'queued', time.time(),
                 e['size'], e['mtime'], 1 if front else 0))
     except sqlite3.IntegrityError:
@@ -611,7 +666,7 @@ def claim(host, gpu, ahead=False):
                 # lit la source directement au lieu de la telecharger (agent >= 1.10.0)
                 'kind': 'movie' if movie else 'series',
                 'rel': j['path'][len(config.MOVIE_PREFIX):] if movie else j['path'],
-                'duration': probe.get('duration', 0), 'quality': s['quality'], 'video_kbps': kbps, 'token': token,
+                'duration': probe.get('duration', 0), 'quality': quality_for(j['series'], s), 'video_kbps': kbps, 'token': token,
                 'audio_compat': s.get('audio_compat') or {}}
 
 
@@ -991,6 +1046,8 @@ def finalize(job_id):
             sa['hdr'], sb.get('hdr') or 'SDR'))
     if (sa.get('bits') or 8) > 8 and (sb.get('bits') or 8) < 10:
         return _fail_final(job_id, 'video passee de %d a %d bits, l original est conserve' % (sa['bits'], sb['bits']))
+    if group_mode(j['series']) == 'never':
+        return _skip(job_id, j, NEVER_MSG)
     out_size = os.path.getsize(staged)
     gain = 100.0 * (1 - out_size / st.st_size)
     if sa['codec'] in config.AV1_CODECS:
@@ -1007,6 +1064,10 @@ def finalize(job_id):
         score, keep = vmaf.check(job_id, src, staged, sa['duration'])
         if score is not None:
             db.run('UPDATE jobs SET vmaf=? WHERE id=?', (score, job_id))
+            try:
+                vmaf.captures(job_id, src, staged, sa['duration'])
+            except Exception as e:      # jamais d'echec du remplacement a cause des captures
+                journal.warn('vmaf', 'captures impossibles : %s' % e)
         if keep:
             return _skip(job_id, j, keep)
     if _wait_playback(job_id, j):

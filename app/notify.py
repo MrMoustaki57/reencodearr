@@ -9,6 +9,7 @@ Surveille chaque minute :
   - dossier de transit indisponible (et son retour) ;
   - quarantaine au-dela du seuil (une fois par jour au plus) ;
   - bilan de la semaine, le dimanche a partir de 20 h (hub 1.32.0) ;
+  - disque des medias au-dela du seuil (hub 1.40.0, une fois par jour) ;
   - agent en ligne reste sur une ancienne version plus de 2 h (hub 1.39.0, une fois par version) ;
   - serie ou film entierement traite (hub 1.39.0) : un message, regroupe avec ceux qui finissent dans le quart
     d'heure, avec la place gagnee et la note VMAF moyenne ; une seule fois par lot de mise en file.
@@ -247,7 +248,10 @@ def check():
     if lt.tm_wday == 6 and lt.tm_hour >= WEEKLY_HOUR and _STATE['weekly'] != week:
         _STATE['weekly'] = week
         alert('weekly-%s' % week, weekly_text(now))
-    from . import agents
+    from . import agents, space
+    sp = space.alert()
+    if sp:
+        alert('space-%s' % _day(), fmt('💾', 'Stockage', '🟠', 'Disque des médias presque plein', sp + '.'))
     for name, cur, to in agents.late_hosts(now):
         alert('late-%s-%s' % (name, to), fmt('🔄', 'Hosts', '🟠', 'Agent en retard sur %s' % name,
               'Toujours en %s depuis plus de 2 h alors que la %s est disponible. Vérifiez la machine ou cliquez '

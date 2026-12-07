@@ -47,7 +47,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.16.1'
+VERSION = '1.16.2'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -931,6 +931,21 @@ def short_error(text, keep=260):
     return text[:half].rstrip() + ' [...] ' + text[-half:].lstrip()
 
 
+# Messages sans gravite (le hub les ignore deja au scan) : « non monotonically increasing dts » du muxer null sur un
+# vieux MP4 WEBRip, horodatages absents... Et les messages des decodeurs audio : on ne controle que la video, mais
+# ffmpeg lit quelques paquets de chaque piste a l'ouverture, et un son MP3 d'origine abime (« Header missing »),
+# copie tel quel, faisait refuser un resultat sain (hub 1.41.0 / agent 1.16.2 : 14 + 16 echecs a tort).
+HARMLESS = re.compile(r'non monotonically|Timestamps are unset|Past duration|deprecated|Last message repeated|'
+                      r'^\[(mp3\w*|mp2\w*|mp1\w*|aac\w*|ac3\w*|eac3\w*|dca|dts\w*|truehd|mlp|opus|vorbis|flac|'
+                      r'pcm_\w+|wmav\d|wmapro|alac|cook|amrnb|amrwb|subrip|ass|ssa|dvdsub|dvd_subtitle|pgssub|'
+                      r'hdmv_pgs_subtitle|mov_text|webvtt) @|^\[(aist|adec|sist|sdec)#', re.I)
+
+
+def decode_errors(stderr):
+    """Lignes d'erreur de ffmpeg qui comptent pour le controle video."""
+    return [ln for ln in (stderr or '').splitlines() if ln.strip() and not HARMLESS.search(ln.strip())]
+
+
 def check_decode(out, gpu):
     """Decodage video complet du resultat. L'audio est copie tel quel : on ne le decode pas."""
     cmd = [CFG['ffmpeg'], '-v', 'error', '-nostdin']
@@ -944,10 +959,14 @@ def check_decode(out, gpu):
         cmd += ['-hwaccel', 'cuda', '-hwaccel_device', gpu]
     cmd += LOCAL_ONLY + ['-i', out, '-map', '0:v:0', '-f', 'null', '-']
     p = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace')
-    if (p.returncode != 0 or p.stderr.strip()) and gpu != 'cpu':   # on retente sans acceleration
+    if (p.returncode != 0 or decode_errors(p.stderr)) and gpu != 'cpu':   # on retente sans acceleration
         p = subprocess.run([CFG['ffmpeg'], '-v', 'error', '-nostdin'] + LOCAL_ONLY + ['-i', out, '-map', '0:v:0', '-f', 'null', '-'],
                            capture_output=True, text=True, encoding='utf-8', errors='replace')
-    return None if p.returncode == 0 and not p.stderr.strip() else (p.stderr.strip()[:200] or 'erreur de decodage')
+    errs = decode_errors(p.stderr)
+    if p.returncode == 0 and not errs:
+        return None
+    return '\n'.join(errs)[:200] or p.stderr.strip()[:200] or 'erreur de decodage'
+
 
 
 class KeepAlive:

@@ -1,6 +1,7 @@
 """File d'attente d'encodage : creation, reservation atomique, verification, remplacement."""
 import hashlib
 import json
+import re
 import os
 import queue
 import secrets
@@ -774,6 +775,9 @@ CAUSES = [
       'device creation failed', 'driver')),
     ('disk', 'Espace disque', "Un agent manquait de place pour la source et le résultat. Libérez de l'espace "
      "puis relancez.", ('espace disque', 'no space left')),
+    ('damaged', 'Source abîmée : à retélécharger', "Le fichier d'origine est abîmé (son qui s'arrête avant la fin, "
+     "fichier plus court qu'annoncé, illisible). Relancer ne changera rien : supprimez le fichier dans Sonarr / Radarr "
+     "et lancez une recherche pour le retélécharger, puis écartez la ligne.", ('source abimee',)),
     ('source', 'Source absente ou modifiée', "Le fichier a été déplacé, remplacé ou supprimé pendant l'encodage "
      "(Sonarr/Radarr, par exemple). Relancez : le hub reprendra la version actuelle.",
      ('original introuvable', 'original modifie', 'source introuvable', 'http error 404', 'http error 410')),
@@ -806,15 +810,39 @@ def cause_of(error):
 
 _OPEN_FAILURES = ("SELECT * FROM jobs j WHERE status='failed' AND dismissed=0 "
                   "AND id=(SELECT MAX(id) FROM jobs WHERE path=j.path)")
+_EP_TAG = re.compile(r'[Ss](\d{1,3})[ ._-]?[Ee](\d{1,4})')
+
+
+def _ep_key(path):
+    """(dossier, saison, episode) d'un fichier de serie ; (dossier du film,) pour un film ; None sinon."""
+    folder = path.rsplit('/', 1)[0] if '/' in path else ''
+    if library.is_movie(path):
+        return (folder,)
+    m = _EP_TAG.search(path.rsplit('/', 1)[-1])
+    return (path.split('/', 1)[0], int(m.group(1)), int(m.group(2))) if m else None
+
+
+def _replaced():
+    """Cles des episodes / films presents dans la bibliotheque."""
+    return {_ep_key(r['path']) for r in db.q('SELECT path FROM episodes')} - {None}
 
 
 def open_failures():
-    """Echecs a traiter : dernier job de chaque fichier en echec definitif, ni relance ni ecarte depuis."""
-    return db.q(_OPEN_FAILURES + ' ORDER BY finished DESC')
+    """Echecs a traiter : dernier job de chaque fichier en echec definitif, ni relance ni ecarte depuis. Un echec dont
+    le fichier a disparu parce que Sonarr / Radarr l'a remplace par une autre version (meme episode, nouveau nom) ne
+    se relance plus et n'est plus a traiter : le nouveau fichier a sa propre vie (hub 1.41.0 : 22 Blacklist S01
+    refaits ainsi restaient en echec). Un fichier disparu sans remplacant reste affiche (« fichier disparu »)."""
+    rows = db.q(_OPEN_FAILURES + ' ORDER BY finished DESC')
+    known = {r['path'] for r in db.q("SELECT path FROM episodes WHERE path IN "
+                                     "(SELECT path FROM jobs WHERE status='failed' AND dismissed=0)")}
+    if all(r['path'] in known for r in rows):
+        return rows
+    present = _replaced()
+    return [r for r in rows if r['path'] in known or _ep_key(r['path']) not in present]
 
 
 def failures_count():
-    return db.one('SELECT COUNT(*) AS n FROM (%s)' % _OPEN_FAILURES)['n']
+    return len(open_failures())
 
 
 def retry_failures(ids, front=False):
@@ -1031,7 +1059,10 @@ def finalize(job_id):
         return _fail_final(job_id, 'fichier illisible par ffprobe')
     sa, sb = library.summarize(a), library.summarize(b)
     if abs(sa['duration'] - sb['duration']) > s['tolerance_s']:
-        return _fail_final(job_id, 'duree differente (%.1f s -> %.1f s)' % (sa['duration'], sb['duration']))
+        from . import pretest
+        why = sb['duration'] < sa['duration'] and pretest.truncated(src, sa['duration'], sb['duration'],
+                                                                     s['tolerance_s'])
+        return _fail_final(job_id, why or 'duree differente (%.1f s -> %.1f s)' % (sa['duration'], sb['duration']))
     for k, label in (('video', 'video'), ('subs', 'sous-titres')):
         if sa[k] != sb[k]:
             return _fail_final(job_id, 'nombre de pistes %s different (%d -> %d)' % (label, sa[k], sb[k]))

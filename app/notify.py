@@ -171,6 +171,11 @@ def send(key, message, wait=False):
                 res = json.loads(r.read() or b'{}')
             box['ok'] = res.get('accepted', True) is not False
             if not box['ok']:
+                if not (res.get('reason') or res.get('detail')) and res.get('key'):
+                    # le notifier refuse sans motif une cle deja recue (dedoublonnage) : alerte deja partie, par
+                    # exemple « host hors ligne » renvoye au redemarrage du hub ; rien d'anormal
+                    _STATE['last_error'] = ''
+                    return
                 raise RuntimeError('refuse : %s' % (res.get('reason') or res.get('detail') or json.dumps(res)[:150]))
             _STATE['last_error'] = ''
         except Exception as e:

@@ -106,6 +106,21 @@ assert space.alert() and 'DATA2 plein' in space.alert()
 db.set_settings({'space': {'alert_pct': 0}})
 space._CACHE['t'] = 0
 assert space.alert() is None
+from unittest import mock  # noqa: E402
+
+
+class V:
+    def __init__(self, blocks, avail):
+        self.f_blocks, self.f_bavail, self.f_frsize = blocks, avail, 4096
+
+
+fake = {space.config.SERIES_DIR: V(10 ** 10, 10 ** 9), space.config.MOVIES_DIR: V(5 * 10 ** 9, 10 ** 9)}
+with mock.patch('os.statvfs', lambda p: fake[p]):
+    u = space.usage()
+assert len(u) == 1 and u[0][1] == 4096 * 10 ** 10, 'meme pool vu par deux montages : compte une fois'
+fake[space.config.MOVIES_DIR] = V(5 * 10 ** 9, 3 * 10 ** 9)
+with mock.patch('os.statvfs', lambda p: fake[p]):
+    assert len(space.usage()) == 2, 'deux disques distincts'
 ok('disque des medias : place gagnee, place a encoder, alerte au-dela du seuil (0 = jamais)')
 
 # ------------------------------------------------------------------ captures

@@ -10,20 +10,24 @@ _CACHE = {'t': 0, 'v': None}
 
 
 def usage():
-    """[(etiquette, total, libre)] des systemes de fichiers distincts des series et des films."""
-    seen, out = set(), []
+    """[(etiquette, total, libre)] des disques des series et des films. Deux points de montage du meme pool (meme
+    place libre, a quelques Mo pres) ne comptent qu'une fois : on garde la plus grande taille annoncee."""
+    out = []
     label = (db.get_settings().get('space') or {}).get('label') or 'Médias'
     for path in (config.SERIES_DIR, config.MOVIES_DIR):
         try:
             st = os.statvfs(path)
-            dev = os.stat(path).st_dev
         except OSError:
             continue
-        if dev in seen or not st.f_blocks:
+        if not st.f_blocks:
             continue
-        seen.add(dev)
-        out.append((label if not out else '%s (%s)' % (label, os.path.basename(path.rstrip('/'))),
-                    st.f_blocks * st.f_frsize, st.f_bavail * st.f_frsize))
+        total, free = st.f_blocks * st.f_frsize, st.f_bavail * st.f_frsize
+        same = next((i for i, (_, _, f) in enumerate(out) if abs(f - free) <= max(1 << 30, free // 1000)), None)
+        if same is not None:
+            if total > out[same][1]:
+                out[same] = (out[same][0], total, free)
+            continue
+        out.append((label if not out else '%s (%s)' % (label, os.path.basename(path.rstrip('/'))), total, free))
     return out
 
 

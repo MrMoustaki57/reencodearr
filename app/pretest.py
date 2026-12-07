@@ -1,0 +1,105 @@
+"""Test de la source avant l'encodage (hub 1.40.0).
+
+Les vieux fichiers (DVD .avi, MPEG-2, WMV, son MP3/MP2...) sont parfois abimes : son MP3 « Header missing », piste
+audio tronquee. L'agent les encodait plusieurs minutes pour un refus a la verification (duree differente...). Le hub
+decode d'avance, en arriere-plan, l'audio des prochains fichiers « a risque » de la file (lecture seule, un fichier a
+la fois, priorite basse : le pool DATA2 n'a plus de redondance, on ne relit pas tout). Un fichier illisible, dont
+l'audio s'arrete bien avant la fin ou qui accumule les erreurs de decodage passe en echec « source abimee » sans
+occuper de GPU. « Relancer » depuis l'onglet Echecs l'encode quand meme (pas de nouveau test).
+"""
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+
+from . import config, db, journal, library
+
+LOOKAHEAD = 30          # prochains fichiers de la file examines
+MAX_ERRORS = 50         # lignes d'erreur de decodage tolerees
+MIN_RATIO = 0.9         # l'audio doit couvrir au moins 90 % de la duree annoncee
+TIMEOUT_S = 600
+RISKY_EXT = ('.avi', '.mpg', '.mpeg', '.vob', '.ts', '.m2ts', '.wmv', '.asf', '.flv', '.divx', '.xvid', '.rm',
+             '.rmvb', '.3gp')
+RISKY_VIDEO = ('mpeg4', 'msmpeg4v1', 'msmpeg4v2', 'msmpeg4v3', 'mpeg2video', 'mpeg1video', 'wmv1', 'wmv2', 'wmv3',
+               'vc1', 'flv1', 'rv30', 'rv40', 'h263')
+RISKY_AUDIO = ('mp3', 'mp2', 'wmav1', 'wmav2', 'wmapro', 'cook', 'pcm_u8')
+STATS = {'tested': 0, 'bad': 0, 'last': ''}
+
+
+def risky(path, probe):
+    """Fichier a tester : vieux conteneur, ou vieux codec video / audio."""
+    if os.path.splitext(path)[1].lower() in RISKY_EXT:
+        return True
+    p = probe or {}
+    if (p.get('codec') or '') in RISKY_VIDEO:
+        return True
+    return any(c in RISKY_AUDIO for c in (p.get('acodecs') or []))
+
+
+def decode_check(path, duration):
+    """None si l'audio se decode jusqu'au bout, sinon la raison."""
+    cmd = [config.FFMPEG, '-hide_banner', '-nostdin', '-v', 'error', '-i', path, '-map', '0:a?', '-vn', '-sn',
+           '-f', 'null', '-progress', 'pipe:1', '-']
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_S,
+                           preexec_fn=(lambda: os.nice(10)) if hasattr(os, 'nice') else None)
+    except subprocess.TimeoutExpired:
+        return None                     # trop long : on laisse l'agent essayer
+    except OSError:
+        return None
+    errors = [ln for ln in (r.stderr or '').splitlines() if ln.strip()]
+    if r.returncode != 0:
+        return 'source abimee : illisible (%s)' % (errors[-1][:120] if errors else 'code %d' % r.returncode)
+    t = [int(x) for x in re.findall(r'out_time_us=(\d+)', r.stdout or '')]
+    reached = (t[-1] / 1e6) if t else 0
+    if duration and reached and reached < duration * MIN_RATIO:
+        return 'source abimee : le son s arrete a %d min sur %d (%d erreur(s) de decodage)' % (
+            reached // 60, duration // 60, len(errors))
+    if len(errors) > MAX_ERRORS:
+        first = re.sub(r'^\[[^\]]+\]\s*', '', errors[0])[:80]
+        return 'source abimee : %d erreurs de decodage audio (%s)' % (len(errors), first)
+    return None
+
+
+def run_once():
+    """Teste les prochains fichiers a risque de la file. Renvoie le nombre de sources abimees trouvees."""
+    if not db.get_settings().get('pretest', True):
+        return 0
+    rows = db.q("SELECT j.id, j.path, e.probe FROM jobs j JOIN episodes e ON e.path=j.path "
+                "WHERE j.status='queued' AND j.pretest IS NULL ORDER BY j.urgent DESC, j.batch, j.id LIMIT ?",
+                (LOOKAHEAD,))
+    bad = 0
+    for r in rows:
+        probe = json.loads(r['probe'] or '{}')
+        if not risky(r['path'], probe):
+            db.run('UPDATE jobs SET pretest=1 WHERE id=?', (r['id'],))
+            continue
+        why = decode_check(library.abs_path(r['path']), probe.get('duration') or 0)
+        STATS['tested'] += 1
+        if why is None:
+            db.run('UPDATE jobs SET pretest=1 WHERE id=?', (r['id'],))
+            continue
+        db.run("UPDATE jobs SET status='failed',error=?,finished=?,pretest=0 WHERE id=? AND status='queued'",
+               (why, time.time(), r['id']))
+        if db.one('SELECT status FROM jobs WHERE id=?', (r['id'],))['status'] == 'failed':
+            bad += 1
+            STATS['bad'] += 1
+            STATS['last'] = r['path']
+            journal.warn('queue', 'job %d (%s) : %s, non distribue' % (r['id'], os.path.basename(r['path']), why))
+    return bad
+
+
+def loop():
+    time.sleep(60)
+    while True:
+        try:
+            run_once()
+        except Exception as e:
+            journal.error('system', 'test des sources : %s' % e)
+        time.sleep(120)
+
+
+def start_background():
+    threading.Thread(target=loop, daemon=True, name='pretest').start()

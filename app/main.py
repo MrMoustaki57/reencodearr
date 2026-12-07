@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import agents, arrguard, backup, bandwidth, config, db, jobs, journal, library, notify, posters, radarr, retry, security, sonarr
+from . import agents, arrguard, backup, bandwidth, config, db, jobs, journal, library, metrics, notify, posters, pretest, radarr, retry, security, sonarr, space, vmaf
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AGENT_FILE = os.path.join(os.path.dirname(HERE), 'agent', 'agent.py')
@@ -59,6 +59,7 @@ async def lifespan(app):
     bandwidth.start_background()
     arrguard.start_background()
     retry.start_background()
+    pretest.start_background()
     yield
 
 
@@ -335,6 +336,7 @@ def _group_rows(movies=False):
             p = json.loads(e['probe']) if e['probe'] else {}
             main_file[e['series']] = {'codec': e['codec'] or '', 'height': p.get('height'), 'duration': p.get('duration')}
     gains = jobs.gain_estimates()['by']
+    modes = jobs.group_modes()
     out = []
     with library._scan_lock:
         scans = {k: list(v) for k, v in library.scan_progress.items()}
@@ -348,7 +350,7 @@ def _group_rows(movies=False):
                'batch': {'total': total, 'done': js.get('done', 0) + js.get('skipped', 0), 'failed': js.get('failed', 0),
                          'active': sum(js.get(k, 0) for k in config.ACTIVE),
                          'running': sum(js.get(k, 0) for k in ('claimed', 'encoding', 'uploading', 'verifying'))},
-               'scan': sc if sc else None}
+               'scan': sc if sc else None, 'mode': modes.get(r['series'], '')}
         if movies:
             row.update(main_file.get(r['series'], {}))
         out.append(row)
@@ -364,6 +366,9 @@ def status(user=Depends(ui)):
     """Etat leger pour l'en-tete (compteur de la file), interroge toutes les 3 s."""
     alerts = [a for a in (jobs.staging_alert(), jobs.quarantine_alert(), jobs.restore_alert(), jobs.copy_alert(), bandwidth.paths_alert()) if a]
     alerts += ['Agent en retard sur %s : %s au lieu de %s depuis plus de 2 h' % h for h in agents.late_hosts()]
+    sp = space.alert()
+    if sp:
+        alerts.append(sp)
     n = jobs.held()
     if n:
         alerts.append('%d fichier(s) en attente de leur torrent (lien physique) : encodés quand le torrent sera retiré' % n)
@@ -408,14 +413,62 @@ def duplicates(user=Depends(ui)):
     return {'groups': groups, 'wasted': sum(g['wasted'] for g in groups)}
 
 
+@app.get('/metrics')
+def prometheus_metrics():
+    """Metriques Prometheus (pas de session : un Prometheus du reseau local les lit ; jamais via le relais)."""
+    if not (db.get_settings().get('metrics') or {}).get('enabled', True):
+        raise HTTPException(404)
+    return PlainTextResponse(metrics.render(), media_type='text/plain; version=0.0.4')
+
+
+@app.get('/api/quality')
+def quality_samples(user=Depends(ui)):
+    """Derniers fichiers mesures par VMAF, avec leurs captures avant / apres."""
+    rows = db.q("SELECT id, series, path, vmaf, finished, status, src_size, out_size FROM jobs WHERE vmaf IS NOT NULL "
+                "ORDER BY finished DESC LIMIT 100")
+    return {'min_score': (db.get_settings().get('vmaf') or {}).get('min_score'),
+            'jobs': [{'id': r['id'], 'series': library.display(r['series']), 'file': r['path'].rsplit('/', 1)[-1],
+                      'vmaf': r['vmaf'], 'finished': r['finished'], 'status': r['status'], 'in_size': r['src_size'],
+                      'out_size': r['out_size'], 'captures': vmaf.capture_list(r['id'])} for r in rows]}
+
+
+@app.get('/api/quality/{job_id}/{name}')
+def quality_capture(job_id: int, name: str, user=Depends(ui)):
+    if not re.fullmatch(r'[oe][1-3]\.jpg', name):
+        raise HTTPException(404)
+    p = os.path.join(vmaf.CAPTURE_DIR, str(job_id), name)
+    if not os.path.isfile(p):
+        raise HTTPException(404)
+    return FileResponse(p, media_type='image/jpeg')
+
+
+@app.get('/api/space')
+def space_info(user=Depends(ui)):
+    return space.info()
+
+
+@app.put('/api/groups/mode')
+def group_mode(body: dict, user=Depends(ui)):
+    """Traitement d'une serie / d'un film : '' (normal), 'high' (qualite haute), 'never' (jamais reencoder)."""
+    name = str(body.get('name') or '')
+    key = library.movie_key(name) if body.get('movie') else name
+    if not name or not db.one('SELECT 1 FROM episodes WHERE series=? LIMIT 1', (key,)):
+        raise HTTPException(404, 'serie ou film inconnu')
+    try:
+        n = jobs.set_group_mode(key, str(body.get('mode') or ''))
+    except ValueError:
+        raise HTTPException(400, 'mode inconnu')
+    return {'ok': True, 'removed': n}
+
+
 @app.get('/api/series/{name}/episodes')
 def episodes(name: str, user=Depends(ui)):
-    return {'episodes': _files(name)}
+    return {'episodes': _files(name), 'mode': jobs.group_mode(name)}
 
 
 @app.get('/api/movies/{name}/files')
 def movie_files(name: str, user=Depends(ui)):
-    return {'files': _files(library.movie_key(name))}
+    return {'files': _files(library.movie_key(name)), 'mode': jobs.group_mode(library.movie_key(name))}
 
 
 @app.get('/api/poster/{name}')
@@ -864,6 +917,14 @@ def _clean_settings(b):
         b['max_attempts'] = max(1, min(10, b['max_attempts']))
     if 'lease_s' in b:      # bail d'un agent sans nouvelles : trop court, un transfert lent serait repris ailleurs
         b['lease_s'] = max(60, min(86400, b['lease_s']))
+    if 'high_delta' in b:
+        b['high_delta'] = max(1, min(10, int(b['high_delta'] or 4)))
+    spc = b.get('space')
+    if isinstance(spc, dict):
+        if 'alert_pct' in spc:
+            spc['alert_pct'] = max(0, min(100, int(spc['alert_pct'] or 0)))
+        if 'label' in spc:
+            spc['label'] = re.sub(r'[^\w .()-]', '', str(spc['label'] or ''))[:30] or 'DATA2'
     ac = b.get('audio_compat')
     if isinstance(ac, dict):
         if 'enabled' in ac:

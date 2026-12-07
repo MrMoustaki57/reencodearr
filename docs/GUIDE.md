@@ -437,6 +437,26 @@ E-AC3. Réglage : Paramètres → Remplacement, « Ajouter une piste audio compa
 La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
 fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
 
+### Hub 1.40.0 : jamais / qualité haute, test des sources, place DATA2, métriques, captures
+
+- **Traitement par série ou film** (Détails → « Traitement ») : *normal*, *qualité haute* (CQ / CRF / ICQ / QP abaissés
+  de `high_delta`, 4 par défaut : fichier un peu plus gros) ou *jamais réencoder* (les fichiers en file sont retirés,
+  « Mettre en file » et « Relancer » les ignorent, un encodage déjà en cours finit mais l'original est gardé). Badge
+  sur la tuile.
+- **Test des sources** : en arrière-plan, le hub décode l'audio des 30 prochains fichiers « à risque » de la file
+  (vieux conteneurs .avi / .mpg / .wmv…, vidéo MPEG-2 / MPEG-4 ASP / WMV, son MP3 / MP2 / WMA), un à la fois et en
+  priorité basse. Une source illisible, dont le son s'arrête avant 90 % de la durée ou qui dépasse 50 erreurs de
+  décodage passe en échec « source abîmée » sans occuper de GPU. « Relancer » l'encode quand même, sans nouveau test.
+- **Place sur le disque des médias** (en-tête de la bibliothèque) : occupation du disque (nom réglable, DATA2), place
+  gagnée, place encore à gagner (sans les séries « jamais ») et durée estimée pour tout traiter. Alerte (bandeau et
+  WhatsApp une fois par jour) au-delà de 95 % plein.
+- **Métriques Prometheus** : `GET /metrics` (sans connexion, réseau local seulement ; jamais exposé par le relais) :
+  file par état, place gagnée / restante, débit, disque, hosts (en ligne, en cours, terminés, place gagnée, agent en
+  retard), échecs ouverts par cause, VMAF des 7 derniers jours. Désactivable dans Paramètres.
+- **Captures avant / après** : pour chaque fichier mesuré par VMAF (1 sur 20), 3 images de l'original et du résultat
+  aux mêmes instants (20, 50 et 80 % du fichier), prises juste après la mesure (quelques secondes, jamais bloquant).
+  File d'attente → bouton « Qualité ». Gardées 30 jours.
+
 ### Hub 1.39.0 : relecture Sonarr / Radarr, fin de série, nouvelles tentatives
 
 - **Relecture Sonarr / Radarr** : juste après chaque remplacement (regroupé par série, une relecture par minute au plus),

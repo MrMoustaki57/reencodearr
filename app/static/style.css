@@ -166,3 +166,10 @@ code.cmd{display:block;background:var(--bg);border:1px solid var(--line);padding
 #alerts[hidden]{display:none}
 
 .ok-txt{color:var(--green)}
+
+/* comparaison avant / apres (hub 1.40.0) */
+.cmp { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0; }
+.cmp figure { margin: 0; }
+.cmp img { width: 100%; height: auto; display: block; border-radius: 6px; }
+.cmp figcaption { font-size: 12px; opacity: .75; text-align: center; margin-top: 2px; }
+@media (max-width: 600px) { .cmp { grid-template-columns: 1fr; } }

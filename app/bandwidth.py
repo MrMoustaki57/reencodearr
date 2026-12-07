@@ -23,7 +23,9 @@ from . import db, journal, retry
 
 EVERY = 20
 BURST_S = 0.5           # avance tolérée du seau : un court a-coup, pas une rafale de plusieurs secondes
-STATE = {'watching': 0, 'checked': 0.0, 'error': '', 'sent': 0, 'since': time.time()}
+STATE = {'watching': 0, 'checked': 0.0, 'error': '', 'sent': 0, 'since': time.time(), 'fails': {}}
+SESSIONS_TIMEOUT_S = 20    # Jellyfin prod met parfois plus de 10 s a repondre quand il reanalyse des fichiers
+FAILS_BEFORE_WARN = 3      # une reponse lente isolee n'est pas une panne : on ne signale qu'apres 3 echecs d'affilee
 
 
 def conf():
@@ -168,7 +170,7 @@ def _relay(c):
 def sessions(url, key):
     req = urllib.request.Request(url.rstrip('/') + '/Sessions?activeWithinSeconds=120',
                                  headers={'Authorization': 'MediaBrowser Token="%s"' % key, 'Accept': 'application/json'})
-    with urllib.request.urlopen(req, timeout=10) as r:
+    with urllib.request.urlopen(req, timeout=SESSIONS_TIMEOUT_S) as r:
         return json.loads(r.read() or b'[]')
 
 
@@ -302,17 +304,22 @@ def refresh(old, new):
 def check():
     c = conf()
     relay = _relay(c)
-    n, errors, last = 0, [], STATE.setdefault('last', {})
+    n, errors, last, fails = 0, [], STATE.setdefault('last', {}), STATE.setdefault('fails', {})
     for url, key in servers(c):
         try:
             last[url] = count_watching(sessions(url, key), relay)
+            fails[url] = 0
         except Exception as e:
-            errors.append('%s : %s' % (url, str(e)[:150]))
+            fails[url] = fails.get(url, 0) + 1
+            if fails[url] >= FAILS_BEFORE_WARN:
+                errors.append('%s : %s' % (url, str(e)[:150]))
             # serveur muet : on garde la prudence d'avant (une lecture en cours reste supposee en cours)
         n += last.get(url, 0)
     err = ' ; '.join(errors)
     if err and err != STATE['error']:
         journal.warn('transfer', 'Jellyfin injoignable (%s)' % err)
+    elif STATE['error'] and not err:
+        journal.info('transfer', 'Jellyfin repond de nouveau')
     if (n > 0) != (STATE['watching'] > 0):
         journal.info('transfer', ('%d lecture(s) Jellyfin depuis l exterieur : envois vers les hosts a distance '
                                   'ralentis' % n) if n else 'plus de lecture Jellyfin exterieure : debit normal')

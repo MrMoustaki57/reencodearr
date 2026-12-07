@@ -437,6 +437,14 @@ E-AC3. Réglage : Paramètres → Remplacement, « Ajouter une piste audio compa
 La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
 fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
 
+### Hub 1.41.0 / agent 1.16.2 : moins d'échecs à tort
+
+- **Contrôle du résultat par l'agent.** Il décode toute la vidéo encodée avant l'envoi. Deux messages de ffmpeg sans gravité faisaient refuser des fichiers sains : « non monotonically increasing dts » (vieux MP4 WEBRip dont la vidéo démarre avant zéro, Simpsons S25 par exemple) et les messages du son d'origine copié tel quel (« [mp3float] Header missing »). L'agent les ignore désormais, comme le hub le faisait déjà au scan. Une vraie erreur de décodage vidéo fait toujours refuser le fichier. Ces fichiers se relancent depuis l'onglet Échecs une fois les agents en 1.16.2.
+- **Source tronquée.** Quand le résultat est plus court que l'original, le hub relit l'original sans le décoder. Si l'original s'arrête lui-même là où s'arrête le résultat (en-tête à 23 min, contenu à 18 min 49), l'échec devient « source abîmée » au lieu de « durée différente ».
+- **Catégorie « Source abîmée : à retélécharger ».** Elle regroupe ces cas et ceux du test des sources. Relancer n'y change rien : il faut retélécharger l'épisode dans Sonarr / Radarr, puis écarter la ligne. Ces échecs ne déclenchent pas l'alerte WhatsApp « pic d'échecs ».
+- **Jellyfin lent par moments.** Le hub attend 20 s (au lieu de 10) la liste des lectures en cours, et n'écrit « Jellyfin injoignable » qu'après 3 échecs d'affilée, puis « Jellyfin répond de nouveau » à son retour.
+- **Échecs obsolètes.** Un échec dont le fichier a été remplacé depuis par Sonarr / Radarr (même épisode ou même film, autre version) n'est plus affiché. Un fichier disparu sans remplaçant reste affiché avec « fichier disparu ».
+
 ### Hub 1.40.0 : jamais / qualité haute, test des sources, place DATA2, métriques, captures
 
 - **Traitement par série ou film** (Détails → « Traitement ») : *normal*, *qualité haute* (CQ / CRF / ICQ / QP abaissés

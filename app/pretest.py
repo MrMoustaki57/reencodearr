@@ -63,6 +63,30 @@ def decode_check(path, duration):
     return None
 
 
+def real_end(path):
+    """Instant (s) ou s'arrete reellement le contenu du fichier, lu sans decoder (copie vers null). Certaines sources
+    annoncent 23 min dans leur en-tete mais s'arretent a 18 min 49 : le resultat, fidele, parait alors trop court.
+    None si la lecture echoue ou prend trop de temps."""
+    cmd = [config.FFMPEG, '-hide_banner', '-nostdin', '-v', 'error', '-i', path, '-map', '0:v?', '-map', '0:a?',
+           '-c', 'copy', '-f', 'null', '-progress', 'pipe:1', '-']
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_S,
+                           preexec_fn=(lambda: os.nice(10)) if hasattr(os, 'nice') else None)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    t = [int(x) for x in re.findall(r'out_time_us=(\d+)', r.stdout or '')]
+    return (t[-1] / 1e6) if t else None
+
+
+def truncated(path, announced, got, tolerance):
+    """Raison « source abimee » si la source s'arrete en fait la ou s'arrete le resultat, sinon None."""
+    end = real_end(path)
+    if end and announced - end > tolerance and abs(end - got) <= max(tolerance, 2):
+        return 'source abimee : le fichier s arrete a %d min %02d sur %d min annoncees (le resultat est fidele)' % (
+            end // 60, end % 60, announced // 60)
+    return None
+
+
 def run_once():
     """Teste les prochains fichiers a risque de la file. Renvoie le nombre de sources abimees trouvees."""
     if not db.get_settings().get('pretest', True):

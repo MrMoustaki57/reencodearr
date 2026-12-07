@@ -226,9 +226,11 @@ def check():
                   (info.get('nvenc_error') or 'NVENC ne fonctionne pas')[:200]))
 
     hour = int(now // 3600)
-    n = db.one("SELECT COUNT(*) n FROM jobs WHERE status='failed' AND finished>?", (now - 3600,))['n']
+    # les sources abimees reperees d'avance (test des sources) ne sont pas une panne : pas d'alerte pour elles
+    real = "status='failed' AND finished>? AND COALESCE(error,'') NOT LIKE 'source abimee%'"
+    n = db.one("SELECT COUNT(*) n FROM jobs WHERE " + real, (now - 3600,))['n']
     if n >= FAIL_SPIKE:
-        causes = db.q("SELECT error, COUNT(*) n FROM jobs WHERE status='failed' AND finished>? GROUP BY error "
+        causes = db.q("SELECT error, COUNT(*) n FROM jobs WHERE " + real + " GROUP BY error "
                       "ORDER BY n DESC LIMIT 2", (now - 3600,))
         alert('fail-%d' % hour, fmt('⚠️', 'Échecs', '🔴', '%d échecs dans la dernière heure' % n,
               'Surtout : ' + ' ; '.join('%s (%d)' % ((c['error'] or '?')[:80], c['n']) for c in causes)

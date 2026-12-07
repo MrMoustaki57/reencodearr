@@ -37,8 +37,9 @@ DEFAULTS = {
     'vmaf': {'every': 20, 'seconds': 20, 'min_score': 87, 'keep_below': True},
     'scan': {'level': 'quick', 'concurrency': 2},
     # fin du suivi automatique : desactivee par defaut (choix explicite de l'utilisateur), voir sonarr.on_series_progress
-    'sonarr': {'url': '', 'api_key': '', 'unmonitor_done': False},
-    'radarr': {'url': '', 'api_key': '', 'unmonitor_done': False},
+    # protect (hub 1.38.0) : series / films reencodes passes sur une copie de leur profil sans mise a niveau, voir arrguard
+    'sonarr': {'url': '', 'api_key': '', 'unmonitor_done': False, 'protect': True},
+    'radarr': {'url': '', 'api_key': '', 'unmonitor_done': False, 'protect': True},
     'posters': {'tmdb_key': '', 'omdb_key': '', 'language': 'fr-FR'},
     'public_url': '',
     # alertes sur le telephone : notifier HTTP (WhatsApp de Niaflyx : POST /events), vide = aucune alerte

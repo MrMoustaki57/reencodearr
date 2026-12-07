@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import agents, backup, bandwidth, config, db, jobs, journal, library, notify, posters, radarr, security, sonarr
+from . import agents, arrguard, backup, bandwidth, config, db, jobs, journal, library, notify, posters, radarr, security, sonarr
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AGENT_FILE = os.path.join(os.path.dirname(HERE), 'agent', 'agent.py')
@@ -57,6 +57,7 @@ async def lifespan(app):
     library.start_background()
     notify.start_background()
     bandwidth.start_background()
+    arrguard.start_background()
     yield
 
 

@@ -75,6 +75,22 @@ assert jobs._audio_check(summ([('aac', 'fre')]), summ([('aac', 'fra')])) is None
 assert jobs._audio_check({'audio': 1, 'alangs': ['eng']}, {'audio': 1, 'alangs': ['eng']}) is None, 'ancien sondage'
 ok('controle du hub : resultat d un ancien agent accepte ; piste en trop, langue, ordre ou format faux refuses')
 
+# balise « LANGUAGE » en majuscules (The Blacklist S01, hub 1.37.1) : la langue est lue, sans tenir compte de la casse
+up = [dict(a('dts'), tags={'title': 'Surround', 'LANGUAGE': 'fre'}), dict(a('dts'), tags={'LANGUAGE': 'eng'})]
+assert agent.compat_plan(up) == library.compat_plan(up) == [0, 1]
+assert agent.stream_lang(up[0]) == library.stream_lang(up[0]) == 'fre'
+assert library.stream_lang({'tags': {'language': 'und', 'LANGUAGE': 'eng'}}) == 'eng'
+assert library.stream_lang({'tags': {'language': 'fre', 'LANGUAGE': 'eng'}}) == 'fre'
+assert library.stream_lang({}) is None
+sa = library.summarize({'streams': [{'codec_type': 'video', 'codec_name': 'h264'}] + up, 'format': {}})
+assert sa['alangs'] == ['fre', 'eng'] and sa['compat'] == [0, 1], sa
+sb = summ([('dts', 'fre'), ('dts', 'eng'), ('eac3', 'fre'), ('eac3', 'eng')])
+assert jobs._audio_check(sa, sb) is None
+assert jobs._audio_check(sa, summ([('dts', 'fre'), ('dts', 'eng'), ('eac3', 'und')], compat=[0])) is not None
+args = ' '.join(agent.compat_args(up, [0, 1], {}))
+assert 'language=fre' in args and 'language=eng' in args, args
+ok('balise LANGUAGE en majuscules lue cote hub et agent')
+
 ff = shutil.which('ffmpeg')
 if not ff or not shutil.which('ffprobe'):
     print('  --  : ffmpeg absent, encodage reel saute')

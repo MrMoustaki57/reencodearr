@@ -47,7 +47,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.16.0'
+VERSION = '1.16.1'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -605,11 +605,23 @@ HEAVY_AUDIO = ('dts', 'truehd', 'mlp')
 LIGHT_AUDIO = ('aac', 'ac3', 'eac3', 'mp3', 'mp2', 'opus', 'vorbis')
 
 
+def stream_lang(s):
+    """Langue d'une piste ffprobe. La balise peut s'appeler « LANGUAGE » en majuscules (certains MKV) : on la lit
+    sans tenir compte de la casse, et une langue reelle passe avant « und »."""
+    found = None
+    for k, v in sorted((s.get('tags') or {}).items(), key=lambda kv: kv[0] != 'language'):
+        if str(k).lower() == 'language' and v:
+            if str(v).strip().lower() not in ('und', ''):
+                return v
+            found = found or v
+    return found
+
+
 def compat_plan(audio):
     """audio : pistes audio ffprobe dans l'ordre. Renvoie les positions (dans cette liste) des pistes a doubler."""
     langs, plan = {}, []
     for i, s in enumerate(audio):
-        lang = str((s.get('tags') or {}).get('language') or 'und').lower()
+        lang = str(stream_lang(s) or 'und').lower()
         langs.setdefault(lang, []).append((i, s.get('codec_name')))
     for lang, tracks in langs.items():
         heavy = [i for i, c in tracks if c in HEAVY_AUDIO]
@@ -625,7 +637,7 @@ def compat_args(audio, plan, conf):
     for k, i in enumerate(plan):
         s, o = audio[i], n + k
         ch = int(s.get('channels') or 6)
-        lang = (s.get('tags') or {}).get('language')
+        lang = stream_lang(s)
         args += ['-c:a:%d' % o, 'eac3', '-b:a:%d' % o, '%dk' % (kbps if ch > 2 else min(kbps, 256)),
                  '-ar:a:%d' % o, '48000', '-disposition:a:%d' % o, '0',
                  '-metadata:s:a:%d' % o, 'title=%s (compatible)' % ('E-AC3 5.1' if ch > 2 else 'E-AC3 stereo')]
@@ -790,7 +802,7 @@ def build_cmd(job, gpu, src, out, hwdecode):
     if plan:
         info['codecs'] = info.get('codecs', []) + compat_args(info['audio'], plan, compat)
         log('piste audio compatible ajoutee pour : %s' % ', '.join(
-            '%s (%s)' % ((info['audio'][i].get('tags') or {}).get('language') or 'und', info['audio'][i].get('codec_name'))
+            '%s (%s)' % (stream_lang(info['audio'][i]) or 'und', info['audio'][i].get('codec_name'))
             for i in plan))
     job['fps'] = info.get('fps') or 0
     v = info.get('video') or {}

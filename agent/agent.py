@@ -40,6 +40,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -47,7 +48,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.16.2'
+VERSION = '1.17.0'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -536,7 +537,14 @@ def check_conditions(pol):
         if hot:
             reasons.append('trop chaud (%d degres)' % t)
     STATE['hot'] = hot
-    return ', '.join(reasons), state, hot and len(reasons) == 1
+    soft = int(hot)                     # raisons qui n'interrompent pas l'encodage en cours
+    if pol.get('game_pause', True):
+        g = STATE.get('game') or ''
+        if g:
+            state['game'] = g
+            reasons.append('jeu en cours (%s)' % g)
+            soft += 1                   # l'encodage est suspendu sur place, pas rendu (voir GameGuard)
+    return ', '.join(reasons), state, bool(soft) and soft == len(reasons)
 
 
 def update_conditions():
@@ -555,6 +563,192 @@ def conditions_loop():
     while not STOP.is_set():
         update_conditions()
         STOP.wait(15)
+
+
+# ------------------------------------------------------------------ pause pendant les jeux (agent 1.17.0)
+# Un jeu lance sur le PC : l'agent ne prend plus de fichier et l'encodage en cours est suspendu sur place (ffmpeg gele,
+# la carte est liberee pour le jeu, rien n'est perdu) ; il reprend GAME_LINGER_S apres la fin du jeu. Si le jeu dure
+# plus de GAME_GIVE_UP_S, le fichier est rendu au hub (sans tentative perdue) pour qu'un autre PC le fasse et que la
+# memoire de la carte soit rendue au jeu. Trois signaux, chacun ignore la ou il n'existe pas :
+#   - Steam : HKEY_USERS\<utilisateur>\Software\Valve\Steam\RunningAppID (lisible par le compte SYSTEM de l'agent) ;
+#   - plein ecran : l'icone (session de l'utilisateur) ecrit control\fullscreen.state tant qu'une application
+#     Direct3D est en plein ecran (ou en plein ecran fenetre, hors navigateurs et lecteurs video) ;
+#   - liste de programmes du host (reglage « games », par exemple eldenring.exe, cs2.exe).
+GAME_EVERY_S = 5
+GAME_LINGER_S = 90
+GAME_GIVE_UP_S = 30 * 60
+FULLSCREEN_FILE = 'fullscreen.state'
+FULLSCREEN_MAX_AGE_S = 15
+# applications Steam qui tournent en permanence sans etre des jeux
+STEAM_NOT_GAMES = {'431960', '993090', '250820', '228980'}     # Wallpaper Engine, Lossless Scaling, SteamVR, redist.
+
+
+def steam_game():
+    """Nom (ou AppID) du jeu Steam en cours sous Windows, sinon None."""
+    if os.name != 'nt':
+        return None
+    import winreg
+    i = 0
+    while True:
+        try:
+            sid = winreg.EnumKey(winreg.HKEY_USERS, i)
+        except OSError:
+            return None
+        i += 1
+        if sid.endswith('_Classes'):
+            continue
+        try:
+            with winreg.OpenKey(winreg.HKEY_USERS, sid + r'\Software\Valve\Steam') as k:
+                app = str(int(winreg.QueryValueEx(k, 'RunningAppID')[0] or 0))
+        except (OSError, ValueError, TypeError):
+            continue
+        if app == '0' or app in STEAM_NOT_GAMES:
+            continue
+        try:
+            with winreg.OpenKey(winreg.HKEY_USERS, sid + r'\Software\Valve\Steam\Apps\%s' % app) as k:
+                name = winreg.QueryValueEx(k, 'Name')[0]
+        except OSError:
+            name = ''
+        return name or 'Steam %s' % app
+
+
+def fullscreen_app():
+    """Application en plein ecran signalee par l'icone il y a moins de FULLSCREEN_MAX_AGE_S, sinon None."""
+    path = os.path.join(CFG.get('dir') or '.', 'control', FULLSCREEN_FILE)
+    try:
+        if time.time() - os.path.getmtime(path) > FULLSCREEN_MAX_AGE_S:
+            return None
+        with open(path, encoding='utf-8-sig') as f:
+            return (f.read().strip()[:60] or 'plein ecran')
+    except OSError:
+        return None
+
+
+def process_names():
+    """Noms des programmes en cours (minuscules, sans .exe)."""
+    if os.name == 'nt':
+        p = subprocess.run(['tasklist', '/fo', 'csv', '/nh'], capture_output=True, text=True, encoding='utf-8',
+                           errors='replace', timeout=20, creationflags=0x08000000)
+        return {ln.split('","')[0].strip('"').lower().removesuffix('.exe') for ln in p.stdout.splitlines() if ln}
+    out = set()
+    for pid in os.listdir('/proc'):
+        if pid.isdigit():
+            try:
+                with open('/proc/%s/comm' % pid) as f:
+                    out.add(f.read().strip().lower())
+            except OSError:
+                pass
+    return out
+
+
+def game_list(pol):
+    return [g.strip().lower().removesuffix('.exe') for g in str(pol.get('games') or '').split(',') if g.strip()]
+
+
+def detect_game(pol):
+    """Jeu en cours (texte court pour l'interface), ou '' s'il n'y en a pas."""
+    g = steam_game() or fullscreen_app()
+    if g:
+        return g
+    wanted = game_list(pol)
+    if wanted:
+        running = process_names()
+        # /proc/<pid>/comm est tronque a 15 caracteres sous Linux
+        hit = next((w for w in wanted if w in running or w[:15] in running), None)
+        if hit:
+            return hit
+    return ''
+
+
+def update_game(now=None):
+    pol = STATE.get('policy') or {}
+    now = now or time.time()
+    if not pol.get('game_pause', True):
+        STATE.update(game='', game_seen=0)
+        return
+    try:
+        g = detect_game(pol)
+    except Exception as e:
+        log('detection des jeux : %s' % e)
+        return
+    if g:
+        if not STATE.get('game'):
+            log('jeu detecte (%s) : pause' % g)
+        STATE.update(game=g, game_seen=now)
+    elif STATE.get('game') and now - (STATE.get('game_seen') or 0) >= GAME_LINGER_S:
+        log('plus de jeu depuis %d s : reprise' % GAME_LINGER_S)
+        STATE['game'] = ''
+
+
+def game_loop():
+    while not STOP.is_set():
+        update_game()
+        STOP.wait(GAME_EVERY_S)
+
+
+def suspend_process(p, on):
+    """Gele (on=True) ou reprend un processus. True si c'est fait."""
+    try:
+        if os.name == 'nt':
+            import ctypes
+            h = ctypes.windll.kernel32.OpenProcess(0x0800, False, p.pid)        # PROCESS_SUSPEND_RESUME
+            if not h:
+                return False
+            try:
+                fn = ctypes.windll.ntdll.NtSuspendProcess if on else ctypes.windll.ntdll.NtResumeProcess
+                return fn(h) == 0
+            finally:
+                ctypes.windll.kernel32.CloseHandle(h)
+        os.kill(p.pid, signal.SIGSTOP if on else signal.SIGCONT)
+        return True
+    except (OSError, AttributeError):
+        return False
+
+
+class GameGuard:
+    """Pendant un jeu, gele le ffmpeg en cours puis le reprend. give_up(raison) est appele (et ffmpeg arrete)
+    si le jeu dure plus de GAME_GIVE_UP_S."""
+    every = 2
+
+    def __init__(self, p, give_up=None):
+        self.p, self.give_up = p, give_up
+        self.stop = threading.Event()
+        self.since = None
+        self.frozen_s = 0.0
+
+    def __enter__(self):
+        self.t = threading.Thread(target=self.run, daemon=True, name='game-guard')
+        self.t.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop.set()
+        self.t.join(5)
+        if self.since is not None and self.p.poll() is None:
+            suspend_process(self.p, False)
+
+    def run(self):
+        while not self.stop.wait(self.every):
+            if self.p.poll() is not None:
+                return
+            game = STATE.get('game')
+            if game and self.since is None:
+                if suspend_process(self.p, True):
+                    self.since = time.time()
+                    STATE['frozen'] = game
+                    log('jeu en cours (%s) : encodage suspendu' % game)
+            elif not game and self.since is not None:
+                suspend_process(self.p, False)
+                self.frozen_s += time.time() - self.since
+                log('encodage repris apres %d min de pause' % ((time.time() - self.since) // 60))
+                self.since = None
+                STATE['frozen'] = ''
+            elif self.since is not None and self.give_up and time.time() - self.since > GAME_GIVE_UP_S:
+                self.give_up('jeu en cours depuis plus de %d min' % (GAME_GIVE_UP_S // 60))
+                suspend_process(self.p, False)
+                self.p.kill()
+                STATE['frozen'] = ''
+                return
 
 
 LOCAL_PAUSE = 'en pause sur ce PC'
@@ -875,9 +1069,16 @@ def build_cmd(job, gpu, src, out, hwdecode):
 
 
 def run_ffmpeg(job, cmd, report):
-    """Lance ffmpeg, remonte la progression au hub, s'arrete si le hub demande l'annulation."""
+    """Lance ffmpeg, remonte la progression au hub, s'arrete si le hub demande l'annulation. Suspendu sur place
+    pendant un jeu (GameGuard) ; un jeu trop long rend le fichier au hub (Job.give_up)."""
+    give_up = getattr(getattr(report, '__self__', None), 'give_up', None)
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8',
                          errors='replace', **popen_priority())
+    with GameGuard(p, give_up):
+        return _follow_ffmpeg(job, p, report)
+
+
+def _follow_ffmpeg(job, p, report):
     err = []
     threading.Thread(target=lambda: err.extend(p.stderr.readlines()), daemon=True).start()
     dur = float(job.get('duration') or 0)
@@ -946,6 +1147,15 @@ def decode_errors(stderr):
     return [ln for ln in (stderr or '').splitlines() if ln.strip() and not HARMLESS.search(ln.strip())]
 
 
+def run_guarded(cmd):
+    """subprocess.run, mais suspendu pendant un jeu (le controle decode sur la carte graphique)."""
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8',
+                         errors='replace')
+    with GameGuard(p):
+        out, err = p.communicate()
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
 def check_decode(out, gpu):
     """Decodage video complet du resultat. L'audio est copie tel quel : on ne le decode pas."""
     cmd = [CFG['ffmpeg'], '-v', 'error', '-nostdin']
@@ -958,10 +1168,9 @@ def check_decode(out, gpu):
     elif gpu != 'cpu':
         cmd += ['-hwaccel', 'cuda', '-hwaccel_device', gpu]
     cmd += LOCAL_ONLY + ['-i', out, '-map', '0:v:0', '-f', 'null', '-']
-    p = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace')
+    p = run_guarded(cmd)
     if (p.returncode != 0 or decode_errors(p.stderr)) and gpu != 'cpu':   # on retente sans acceleration
-        p = subprocess.run([CFG['ffmpeg'], '-v', 'error', '-nostdin'] + LOCAL_ONLY + ['-i', out, '-map', '0:v:0', '-f', 'null', '-'],
-                           capture_output=True, text=True, encoding='utf-8', errors='replace')
+        p = run_guarded([CFG['ffmpeg'], '-v', 'error', '-nostdin'] + LOCAL_ONLY + ['-i', out, '-map', '0:v:0', '-f', 'null', '-'])
     errs = decode_errors(p.stderr)
     if p.returncode == 0 and not errs:
         return None
@@ -1304,6 +1513,8 @@ def local_state():
     if STATE.get('updating'):
         return 'mise a jour', "mise à jour de l'agent"
     if LOCAL['jobs']:
+        if STATE.get('frozen'):
+            return 'pause', 'jeu en cours (%s) : encodage suspendu' % STATE['frozen']
         return 'travail', ''
     if STATE.get('local_pause'):
         return 'pause', LOCAL_PAUSE
@@ -1325,14 +1536,15 @@ def write_status():
                                 'jobs': jobs, 'updated': time.time(), 'local_pause': bool(STATE.get('local_pause')),
                                 'policy': {'idle_only': bool(pol.get('idle_only')),
                                            'idle_minutes': pol.get('idle_minutes') or 10,
-                                           'low_priority': bool(pol.get('low_priority'))},
+                                           'low_priority': bool(pol.get('low_priority')),
+                                           'game_pause': pol.get('game_pause', True) is not False},
                                 'notice': LOCAL.get('notice', '')})
 
 
 # Demandes de l'icone : la personne assise devant le PC peut mettre en pause ou changer ses conditions de travail.
 # L'icone tourne avec les droits de l'utilisateur : elle depose un petit fichier JSON dans control\ (seul dossier
 # ou les utilisateurs du PC peuvent ecrire), l'agent le lit puis l'efface.
-POLICY_FROM_PC = ('idle_only', 'idle_minutes', 'low_priority')
+POLICY_FROM_PC = ('idle_only', 'idle_minutes', 'low_priority', 'game_pause')
 
 
 def apply_request(req):
@@ -1908,6 +2120,28 @@ namespace Reencodearr {
     [DllImport("shell32.dll")] public static extern int SetCurrentProcessExplicitAppUserModelID([MarshalAs(UnmanagedType.LPWStr)] string id);
   }
 
+  // agent 1.17.0 : application en plein ecran (jeu) dans cette session ; l'agent (compte SYSTEM) ne peut pas le voir
+  public static class Game {
+    [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    // plein ecran « fenetre » (QUNS_BUSY) aussi pour une video ou une presentation : pas une raison de s'arreter
+    static readonly string[] NotGames = { "chrome", "msedge", "firefox", "opera", "brave", "vivaldi", "vlc", "mpc-hc",
+      "mpc-hc64", "mpc-be64", "mpv", "potplayer", "potplayermini64", "jellyfin", "jellyfinmediaplayer", "kodi", "plex",
+      "netflix", "powerpnt", "explorer", "applicationframehost", "teams", "ms-teams", "zoom", "obs64", "wmplayer",
+      "video.ui", "microsoft.media.player", "dwm" };
+    public static string FullScreen() {
+      int st;
+      if (SHQueryUserNotificationState(out st) != 0) return "";
+      if (st != 3 && st != 2) return "";            // 3 = Direct3D plein ecran, 2 = plein ecran (occupe)
+      uint pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+      string name = "";
+      try { name = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName.ToLower(); } catch { }
+      if (st == 2 && (name == "" || Array.IndexOf(NotGames, name) >= 0)) return "";
+      return name == "" ? "plein ecran" : name;
+    }
+  }
+
   public static class Icons {
     [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr handle);
     static IntPtr current = IntPtr.Zero, previous = IntPtr.Zero;
@@ -2062,9 +2296,9 @@ $form.Add_FormClosing({ if ($_.CloseReason -eq 'UserClosing') { $_.Cancel = $tru
 # ------------------------------------------------------------------ reglages
 function Show-Settings {
   $st = Read-Json 'status.json'
-  $pol = if ($st -and $st.policy) { $st.policy } else { [pscustomobject]@{ idle_only = $false; idle_minutes = 10; low_priority = $false } }
+  $pol = if ($st -and $st.policy) { $st.policy } else { [pscustomobject]@{ idle_only = $false; idle_minutes = 10; low_priority = $false; game_pause = $true } }
   $d = New-Object System.Windows.Forms.Form
-  $d.Text = 'Reencodearr : réglages'; $d.ClientSize = New-Object System.Drawing.Size 520, 330
+  $d.Text = 'Reencodearr : réglages'; $d.ClientSize = New-Object System.Drawing.Size 520, 362
   $d.FormBorderStyle = 'FixedDialog'; $d.MaximizeBox = $false; $d.MinimizeBox = $false
   $d.StartPosition = 'CenterScreen'; $d.BackColor = $T::Bg; $d.ForeColor = $T::Txt; $d.Icon = $form.Icon
   $d.Font = New-Object System.Drawing.Font 'Segoe UI', 9.5
@@ -2083,13 +2317,17 @@ function Show-Settings {
   $low.Text = "Priorité basse : le PC reste fluide pendant l'encodage"
   $low.Location = New-Object System.Drawing.Point 24, 192; $low.Size = New-Object System.Drawing.Size 470, 24
   $low.ForeColor = $T::Txt; $low.Checked = [bool]$pol.low_priority
-  $note = New-Label "Ces réglages sont enregistrés sur le hub (onglet Hosts, Réglages du host)." 24, 228, 470, 20 $T::Muted 8.5 $false
-  $ok = New-Button 'Enregistrer' $true; $ok.Location = New-Object System.Drawing.Point 352, 270
-  $cancel = New-Button 'Annuler' $false; $cancel.Location = New-Object System.Drawing.Point 192, 270
+  $game = New-Object System.Windows.Forms.CheckBox
+  $game.Text = "Pause pendant les jeux (l'encodage en cours est suspendu, puis reprend)"
+  $game.Location = New-Object System.Drawing.Point 24, 220; $game.Size = New-Object System.Drawing.Size 470, 24
+  $game.ForeColor = $T::Txt; $game.Checked = ($pol.game_pause -ne $false)
+  $note = New-Label "Ces réglages sont enregistrés sur le hub (onglet Hosts, Réglages du host)." 24, 260, 470, 20 $T::Muted 8.5 $false
+  $ok = New-Button 'Enregistrer' $true; $ok.Location = New-Object System.Drawing.Point 352, 302
+  $cancel = New-Button 'Annuler' $false; $cancel.Location = New-Object System.Drawing.Point 192, 302
   $ok.DialogResult = 'OK'; $cancel.DialogResult = 'Cancel'; $d.AcceptButton = $ok; $d.CancelButton = $cancel
-  $d.Controls.AddRange(@($idle, $num, $min, $hint, $low, $note, $ok, $cancel))
+  $d.Controls.AddRange(@($idle, $num, $min, $hint, $low, $game, $note, $ok, $cancel))
   if ($d.ShowDialog() -eq 'OK') {
-    if (Send-Request @{ policy = @{ idle_only = $idle.Checked; idle_minutes = [int]$num.Value; low_priority = $low.Checked } }) {
+    if (Send-Request @{ policy = @{ idle_only = $idle.Checked; idle_minutes = [int]$num.Value; low_priority = $low.Checked; game_pause = $game.Checked } }) {
       $notice.Text = 'Réglages envoyés…'
     }
   }
@@ -2125,7 +2363,17 @@ $script:hub = ''
 $script:histStamp = ''
 $script:iconKey = ''
 
+function Report-Game {
+  # jeu en plein ecran : l'agent le lit dans control\fullscreen.state (fichier a jour = jeu en cours)
+  $p = Join-Path $Dir 'control\fullscreen.state'
+  try {
+    $g = [Reencodearr.Game]::FullScreen()
+    if ($g) { [System.IO.File]::WriteAllText($p, $g) } elseif (Test-Path $p) { Remove-Item $p -Force }
+  } catch { }
+}
+
 function Refresh {
+  Report-Game
   $st = Read-Json 'status.json'
   $s = 'absent'; $w = "l'agent ne donne plus de nouvelles"; $jobs = @(); $paused = $false
   $now = ((Get-Date).ToUniversalTime() - [DateTime]'1970-01-01').TotalSeconds
@@ -2234,6 +2482,11 @@ class Task:
         except Exception:
             return False
 
+    def give_up(self, why):
+        """Jeu trop long : le fichier est rendu au hub sans tentative perdue."""
+        self.yielded['why'] = why
+        log('job %d : %s, fichier rendu au hub' % (self.job['id'], why))
+
     def fail(self, reason, final=False, skip=False):
         job = self.job
         requeue = bool(self.yielded)
@@ -2318,6 +2571,8 @@ class Task:
                 if cancelled:
                     return self.fail('annule')
             rc, err, cancel = run_ffmpeg(job, build_cmd(job, gpu, src, out, True), self.report)
+            if self.yielded:
+                return self.fail('annule')
             if rc != 0 and not cancel and gpu != 'cpu':
                 log('job %d : decodage GPU en echec (%s), nouvel essai en decodage logiciel' % (job['id'], err[:120]))
                 self.report(0, 'encode', '')
@@ -2646,6 +2901,7 @@ def cmd_run(a):
     STATE['local_pause'] = bool(CFG.get('local_pause'))
     log('agent %s demarre (hub %s)%s' % (VERSION, CFG['hub'], ', en pause sur ce PC' if STATE['local_pause'] else ''))
     threading.Thread(target=heartbeat_loop, daemon=True).start()
+    threading.Thread(target=game_loop, daemon=True, name='games').start()
     threading.Thread(target=conditions_loop, daemon=True).start()
     threading.Thread(target=status_loop, daemon=True).start()
     threading.Thread(target=ensure_tray, daemon=True).start()

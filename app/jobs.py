@@ -599,6 +599,16 @@ def transfer_value(j, e):
     return v
 
 
+QUEUE_ORDERS = ('order', 'biggest')
+
+
+def order_sql(s=None):
+    """Ordre de passage de la file : un fichier urgent (passe en tete) d'abord, puis l'ordre de mise en file, ou les
+    plus gros fichiers d'abord (reglage queue_order)."""
+    s = s or db.get_settings()
+    return 'urgent DESC, src_size DESC, id' if s.get('queue_order') == 'biggest' else 'urgent DESC, batch, id'
+
+
 def claim(host, gpu, ahead=False):
     """Reserve atomiquement le plus ancien episode en attente pour (hote, gpu). Un seul agent peut gagner.
     ahead (agent >= 1.15.0) : l'agent telecharge le fichier suivant et envoie le precedent pendant qu'il encode ;
@@ -627,7 +637,7 @@ def claim(host, gpu, ahead=False):
             sql += ' AND src_size <= ?'
             args.append(max_bytes)
         # les WINDOW premiers fichiers de la file, dans l'ordre ; un fichier passe en tete (urgent) part en premier
-        rows = c.execute(sql + ' ORDER BY urgent DESC, batch, id LIMIT ?', args + [WINDOW * 3]).fetchall()
+        rows = c.execute(sql + ' ORDER BY ' + order_sql(s) + ' LIMIT ?', args + [WINDOW * 3]).fetchall()
         cands = []
         for j in rows:
             e = c.execute('SELECT size,mtime,probe,codec FROM episodes WHERE path=?', (j['path'],)).fetchone()
@@ -1172,22 +1182,53 @@ def replace_file(src, staged, target, mode, quarantine_to):
 # ------------------------------------------------------------------ episodes (et films) defectueux
 def remove_bad(series_names, mode):
     """Retire les episodes marques mauvais (quarantaine ou suppression). Retourne [(chemin)]."""
+    paths = [e['path'] for name in series_names
+             for e in db.q('SELECT path FROM episodes WHERE series=? AND bad=1', (name,))]
+    return remove_paths(paths, mode)
+
+
+def remove_paths(paths, mode):
+    """Retire ces fichiers de la bibliotheque (quarantaine ou suppression), sauf s'ils sont en cours de traitement.
+    Renvoie les chemins retires."""
     removed = []
-    for name in series_names:
-        for e in db.q('SELECT path FROM episodes WHERE series=? AND bad=1', (name,)):
-            if db.one('SELECT 1 FROM jobs WHERE path=? AND status IN %s' % ACTIVE_SQL, (e['path'],)):
-                continue
-            src = library.abs_path(e['path'])
-            if os.path.exists(src):
-                if mode == 'delete':
-                    os.remove(src)
-                else:
-                    dest = library.quarantine_dest(e['path'], 'mauvais')
-                    os.makedirs(os.path.dirname(dest), exist_ok=True)
-                    shutil.move(src, dest)
-            db.run('DELETE FROM episodes WHERE path=?', (e['path'],))
-            removed.append(e['path'])
+    for path in paths:
+        if db.one('SELECT 1 FROM jobs WHERE path=? AND status IN %s' % ACTIVE_SQL, (path,)):
+            continue
+        src = library.abs_path(path)
+        if os.path.exists(src):
+            if mode == 'delete':
+                os.remove(src)
+            else:
+                dest = library.quarantine_dest(path, 'mauvais')
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                shutil.move(src, dest)
+        db.run('DELETE FROM episodes WHERE path=?', (path,))
+        removed.append(path)
     return removed
+
+
+def redownload(ids, mode):
+    """Bouton « Retelecharger » de l'onglet Echecs (hub 1.42.0) : source abimee retiree de la bibliotheque (en
+    quarantaine par defaut), ligne d'echec ecartee. Sonarr / Radarr relisent ensuite le dossier et cherchent une autre
+    version (un episode sans fichier est toujours recherche, meme avec le profil « Reencodage protege »).
+    Renvoie ({groupe: [noms de fichiers retires]}, {chemin: raison du refus})."""
+    out, refused = {}, {}
+    for i in ids:
+        j = db.one("SELECT * FROM jobs WHERE id=? AND status='failed'", (int(i),))
+        if not j:
+            continue
+        if not db.one('SELECT 1 FROM episodes WHERE path=?', (j['path'],)):
+            refused[j['path']] = 'fichier deja absent de la bibliotheque'
+            continue
+        if hardlinked(j['path']):
+            refused[j['path']] = 'fichier encore partage par un torrent (lien physique) : rien retire'
+            continue
+        if not remove_paths([j['path']], mode):
+            refused[j['path']] = 'fichier en cours de traitement'
+            continue
+        db.run("UPDATE jobs SET dismissed=1 WHERE path=? AND status='failed'", (j['path'],))
+        out.setdefault(j['series'], []).append(j['path'].rsplit('/', 1)[-1])
+    return out, refused
 
 
 def quarantine_info():
@@ -1261,7 +1302,8 @@ def queue_by_series(rate=None):
     rows = db.q("SELECT series, COUNT(*) n, "
                 "SUM(CASE WHEN status='queued' THEN src_size ELSE src_size*(100-progress)/100 END) s "
                 "FROM jobs WHERE status IN ('queued','claimed','encoding','uploading') GROUP BY series "
-                "ORDER BY MAX(urgent) DESC, MIN(batch), MIN(id)")
+                "ORDER BY MAX(urgent) DESC, " +
+                ("MAX(src_size) DESC" if db.get_settings().get('queue_order') == 'biggest' else "MIN(batch), MIN(id)"))
     out, acc = [], 0
     for r in rows:
         acc += r['s'] or 0

@@ -95,7 +95,7 @@ assert '-hwaccel' not in agent.build_cmd({'quality': q}, 'amf', 'in.mkv', 'out.m
 ok('commandes hevc_vaapi (materiel / logiciel) et hevc_amf, QP constant')
 
 cmds = []
-agent.subprocess.run = lambda cmd, **k: cmds.append(cmd) or types.SimpleNamespace(returncode=0, stderr='')
+agent.run_guarded = lambda cmd: cmds.append(cmd) or types.SimpleNamespace(returncode=0, stderr='')
 agent.check_decode('out.mkv', 'vaapi')
 agent.check_decode('out.mkv', 'amf')
 assert cmds[0][cmds[0].index('-hwaccel') + 1] == 'vaapi' and render in cmds[0], cmds[0]

@@ -19,7 +19,7 @@ import threading
 import time
 import urllib.request
 
-from . import db, journal, retry
+from . import config, db, journal, retry
 
 EVERY = 20
 BURST_S = 0.5           # avance tolérée du seau : un court a-coup, pas une rafale de plusieurs secondes
@@ -275,28 +275,78 @@ def media_updated(url, key, updates):
         return r.status
 
 
-def refresh_now(old, new):
+def refresh_now(old, new, pairs_list=None):
     """Previent chaque serveur : 'Modified' si le nom n'a pas change, sinon 'Deleted' pour l'ancien chemin et
-    'Created' pour le nouveau, dans le meme appel. Renvoie le nombre de serveurs prevenus."""
+    'Created' pour le nouveau, dans le meme appel. pairs_list : plusieurs fichiers (old, new) d'un coup (annonces
+    groupees par serie). Renvoie le nombre de serveurs prevenus."""
+    files = pairs_list or [(old, new)]
+    label = os.path.basename(files[0][1]) if len(files) == 1 else '%d fichiers de %s' % (len(files), _group(files[0][1]))
     done = 0
     for url, key, pairs in refresh_targets():
-        if old == new:
-            ups = [{'Path': map_path(new, pairs), 'UpdateType': 'Modified'}]
-        else:
-            ups = [{'Path': map_path(old, pairs), 'UpdateType': 'Deleted'},
-                   {'Path': map_path(new, pairs), 'UpdateType': 'Created'}]
+        ups = []
+        for o, n in files:
+            if o == n:
+                ups.append({'Path': map_path(n, pairs), 'UpdateType': 'Modified'})
+            else:
+                ups += [{'Path': map_path(o, pairs), 'UpdateType': 'Deleted'},
+                        {'Path': map_path(n, pairs), 'UpdateType': 'Created'}]
         try:
             media_updated(url, key, ups)
             done += 1
         except Exception as e:
             journal.warn('jellyfin', 'rafraichissement de %s impossible sur %s : %s (nouvel essai plus tard)' % (
-                os.path.basename(new), url, str(e)[:150]))
-            retry.later('jellyfin', 'annonce de %s a %s' % (os.path.basename(new), url), media_updated, url, key, ups)
+                label, url, str(e)[:150]))
+            retry.later('jellyfin', 'annonce de %s a %s' % (label, url), media_updated, url, key, ups)
     return done
+
+
+# Annonces groupees par serie / film (hub 1.42.0, reglage transfer.jellyfin_group) : Jellyfin prod ralentissait sous
+# une annonce par episode (relectures en rafale). Les fichiers remplaces d'une meme serie partent ensemble, une fois
+# la serie calme depuis GROUP_QUIET_S (ou au plus tard GROUP_MAX_S apres le premier).
+GROUP_QUIET_S = 120
+GROUP_MAX_S = 900
+_pending = {}           # serie -> {'first': t, 'last': t, 'files': [(old, new)]}
+_pending_lock = threading.Lock()
+
+
+def _group(path):
+    """Dossier de la serie ou du film d'un chemin absolu du hub."""
+    for root in (config.SERIES_DIR, config.MOVIES_DIR):
+        root = root.rstrip('/')
+        if path.startswith(root + '/'):
+            return path[len(root) + 1:].split('/', 1)[0]
+    return os.path.basename(os.path.dirname(path))
+
+
+def flush_refresh(now=None, force=False):
+    """Envoie les annonces groupees dont la serie est calme. Renvoie le nombre de series annoncees."""
+    now = now or time.time()
+    with _pending_lock:
+        due = [k for k, v in _pending.items()
+               if force or now - v['last'] >= GROUP_QUIET_S or now - v['first'] >= GROUP_MAX_S]
+        batches = [_pending.pop(k)['files'] for k in due]
+    for files in batches:
+        try:
+            refresh_now(None, None, files)
+        except Exception as e:
+            journal.warn('jellyfin', 'annonce groupee impossible : %s' % e)
+    return len(batches)
+
+
+def pending_refresh():
+    with _pending_lock:
+        return sum(len(v['files']) for v in _pending.values())
 
 
 def refresh(old, new):
     """En arriere-plan : un Jellyfin lent ou eteint ne retarde jamais le remplacement."""
+    if refresh_targets() and conf().get('jellyfin_group', True):
+        now = time.time()
+        with _pending_lock:
+            g = _pending.setdefault(_group(new), {'first': now, 'last': now, 'files': []})
+            g['last'] = now
+            g['files'].append((old, new))
+        return
     if refresh_targets():
         threading.Thread(target=refresh_now, args=(old, new), daemon=True, name='jellyfin-refresh').start()
 
@@ -350,6 +400,10 @@ def loop():
             check()
         except Exception as e:      # jamais d'arret de la boucle
             journal.warn('transfer', 'surveillance Jellyfin : %s' % str(e)[:200])
+        try:
+            flush_refresh()
+        except Exception as e:
+            journal.warn('jellyfin', 'annonces groupees : %s' % str(e)[:200])
         time.sleep(EVERY)
 
 

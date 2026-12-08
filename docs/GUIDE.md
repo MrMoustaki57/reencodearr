@@ -437,6 +437,14 @@ E-AC3. Réglage : Paramètres → Remplacement, « Ajouter une piste audio compa
 La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
 fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
 
+### Hub 1.42.0 / agent 1.17.0 : pause pendant les jeux, retéléchargement, statistiques par PC
+
+- **Pause pendant les jeux** (case dans les réglages du host et dans l'icône du PC, cochée par défaut). L'agent repère un jeu de trois façons : un jeu Steam lancé, une application en plein écran (signalée par l'icône, hors navigateurs et lecteurs vidéo), ou un programme de la liste du host (« eldenring.exe, cs2.exe »). Pendant le jeu, il ne prend plus de fichier et l'encodage en cours est **gelé sur place** : la carte est libérée tout de suite et rien n'est perdu. Il reprend 1 min 30 après la fin du jeu. Si le jeu dure plus de 30 min, le fichier est rendu au hub sans tentative perdue (un autre PC le fait, la mémoire de la carte revient au jeu). L'onglet Hosts affiche « En pause (jeu) ».
+- **Bouton « Retélécharger »** dans la catégorie « Source abîmée » de l'onglet Échecs. Après confirmation, le fichier abîmé est mis en quarantaine (ou supprimé, selon le réglage des fichiers défectueux) et la ligne est écartée. Sonarr / Radarr relisent ensuite le dossier et recherchent une autre version : un épisode sans fichier est toujours recherché, même avec le profil « Reencodage protégé ». Un fichier encore partagé par un torrent n'est jamais retiré.
+- **Annonces Jellyfin groupées par série / film** (Paramètres, case à décocher pour revenir à une annonce par fichier). Les fichiers remplacés d'une série partent en une seule annonce, 2 min après le dernier (15 min au plus).
+- **Statistiques par PC et par carte** (Statistiques, « Par machine ») : fichiers, place gagnée, gain moyen, minutes par fichier, débit en encodage, échecs et taux d'échec.
+- **Ordre de la file** (Paramètres) : dans l'ordre de mise en file, ou les plus gros fichiers d'abord pour libérer le plus de place vite. Un fichier passé en tête reste prioritaire.
+
 ### Hub 1.41.0 / agent 1.16.2 : moins d'échecs à tort
 
 - **Contrôle du résultat par l'agent.** Il décode toute la vidéo encodée avant l'envoi. Deux messages de ffmpeg sans gravité faisaient refuser des fichiers sains : « non monotonically increasing dts » (vieux MP4 WEBRip dont la vidéo démarre avant zéro, Simpsons S25 par exemple) et les messages du son d'origine copié tel quel (« [mp3float] Header missing »). L'agent les ignore désormais, comme le hub le faisait déjà au scan. Une vraie erreur de décodage vidéo fait toujours refuser le fichier. Ces fichiers se relancent depuis l'onglet Échecs une fois les agents en 1.16.2.

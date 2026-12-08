@@ -34,6 +34,9 @@ DEFAULTS = {
     # fichier a lien physique (hub 1.39.0) : encore partage par un torrent (meme fichier dans le dossier de
     # telechargement) ; on l'encode quand le torrent est retire, sinon la place ne serait pas liberee
     'hardlink_wait': True,
+    # ordre de la file (hub 1.42.0) : 'order' = ordre de mise en file (serie par serie), 'biggest' = les plus gros
+    # fichiers d'abord (le plus de place liberee vite) ; un fichier passe en tete reste toujours prioritaire
+    'queue_order': 'order',
     # serie / film marque « qualite haute » (hub 1.40.0) : reglages de qualite abaisses de high_delta (CQ, CRF, ICQ, QP)
     'high_delta': 4,
     # test d'avance des sources a risque (vieux .avi, MPEG-2, son MP3...) : une source abimee ne part pas a l'encodage
@@ -65,7 +68,9 @@ DEFAULTS = {
                  'night_mbs': 35, 'night_from': 1, 'night_to': 7,
                  # rafraichissement cible de Jellyfin apres remplacement (hub 1.32.0) : cle dediee + correspondance
                  # des dossiers « hub=Jellyfin » par serveur
-                 'jellyfin_refresh_key': '', 'jellyfin_paths': '', 'jellyfin2_refresh_key': '', 'jellyfin2_paths': ''},
+                 'jellyfin_refresh_key': '', 'jellyfin_paths': '', 'jellyfin2_refresh_key': '', 'jellyfin2_paths': '',
+                 # annonces groupees par serie / film (hub 1.42.0) ; False = une annonce par fichier, tout de suite
+                 'jellyfin_group': True},
     # adresse du hub pour les hosts « a distance » (amis, famille : relais HTTPS) ; les hosts du reseau local
     # gardent public_url. Vide : pas d'installation a distance.
     'remote_url': '',

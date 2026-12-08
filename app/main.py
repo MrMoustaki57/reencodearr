@@ -61,6 +61,10 @@ async def lifespan(app):
     retry.start_background()
     pretest.start_background()
     yield
+    try:                    # arret du hub : les annonces Jellyfin groupees en attente partent quand meme
+        await asyncio.wait_for(asyncio.to_thread(bandwidth.flush_refresh, None, True), 30)
+    except Exception:
+        pass
 
 
 app = FastAPI(title='Reencodearr', lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -617,7 +621,7 @@ def _action(b, user):
 def queue(user=Depends(ui)):
     names = {h['id']: h['name'] for h in db.q('SELECT id,name FROM hosts')}
     rows = db.q("SELECT * FROM jobs WHERE status IN ('queued','claimed','encoding','uploading','verifying') "
-                "ORDER BY batch,id LIMIT 500")
+                "ORDER BY " + jobs.order_sql() + " LIMIT 500")
     rows += db.q("SELECT * FROM jobs WHERE status IN ('done','failed','canceled','skipped') ORDER BY finished DESC LIMIT 80")
     rate = jobs.throughput()
     by_series, ratio = jobs.queue_by_series(rate)
@@ -723,7 +727,93 @@ async def failures_dismiss(request: Request, user=Depends(ui)):
     return {'dismissed': n}
 
 
+@app.post('/api/failures/redownload')
+async def failures_redownload(request: Request, user=Depends(ui)):
+    """Sources abimees : retirees (quarantaine ou suppression selon le reglage), puis Sonarr / Radarr relisent le
+    dossier et recherchent une autre version. Demande une confirmation."""
+    b = await _json(request)
+    ids = _failure_ids(b)
+    if not b.get('confirm'):
+        raise HTTPException(400, 'confirmation requise')
+    mode = db.get_settings()['bad_delete_mode']
+    removed, refused = jobs.redownload(ids, mode)
+    for key, files in removed.items():
+        journal.info('action', '%s : source(s) abimee(s) retiree(s) (%s) pour retelechargement, demande de %s : %s' % (
+            library.display(key), mode, user, ', '.join(files[:6])))
+    res = {'removed': sum(len(v) for v in removed.values()), 'mode': mode, 'refused': refused, 'search': {}}
+
+    def relaunch():
+        for key, files in removed.items():
+            movie, name = library.is_movie(key), library.display(key)
+            arr, src = (radarr, 'radarr') if movie else (sonarr, 'sonarr')
+            if not arr.configured():
+                journal.warn(src, '%s : %s non configure, recherche a lancer a la main' % (name, src.capitalize()))
+                continue
+            try:
+                r = radarr.rescan_and_search(name) if movie else sonarr.rescan_and_search(name, files)
+                if not r.get('ok'):
+                    journal.warn(src, '%s : %s' % (name, r.get('msg')))
+                else:
+                    journal.info(src, '%s : recherche lancee pour %s fichier(s)' % (name, r.get('searched')))
+            except Exception as e:
+                journal.error(src, '%s : recherche impossible : %s' % (name, e))
+    if removed:
+        threading.Thread(target=relaunch, daemon=True, name='redownload').start()
+    return res
+
+
 # ------------------------------------------------------------------ statistiques
+def _host_stats(week):
+    """Statistiques par PC et par carte (hub 1.42.0) : fichiers, place gagnee, gain moyen, temps moyen par fichier,
+    debit en encodage, echecs (definitifs, hors sources abimees reperees d'avance), cette semaine."""
+    rows = db.q("SELECT j.host_id, COALESCE(j.gpu,'') gpu, "
+                "SUM(j.status='done' AND j.src_size>0 AND j.out_size>0) n, "
+                "SUM(CASE WHEN j.status='done' AND j.out_size>0 THEN j.src_size-j.out_size ELSE 0 END) saved, "
+                "SUM(CASE WHEN j.status='done' AND j.out_size>0 THEN j.src_size ELSE 0 END) src, "
+                "SUM(CASE WHEN j.status='done' AND j.out_size>0 AND j.started>0 THEN j.finished-j.started ELSE 0 END) busy, "
+                "SUM(j.status='failed') failed, SUM(j.status='skipped') skipped, "
+                "SUM(j.status='done' AND j.out_size>0 AND j.finished>?) wn, "
+                "SUM(CASE WHEN j.status='done' AND j.out_size>0 AND j.finished>? THEN j.src_size-j.out_size ELSE 0 END) wsaved "
+                "FROM jobs j WHERE j.host_id IS NOT NULL AND j.status IN ('done','failed','skipped') "
+                "GROUP BY j.host_id, COALESCE(j.gpu,'')", (week, week))
+    hosts = {h['id']: dict(h) for h in db.q('SELECT id,name,info FROM hosts')}
+
+    def gpu_name(hid, gpu):
+        if gpu == 'cpu':
+            return 'CPU'
+        try:
+            info = json.loads((hosts.get(hid) or {}).get('info') or '{}')
+        except (ValueError, TypeError):
+            info = {}
+        g = next((x for x in info.get('gpus') or [] if str(x.get('id')) == gpu), None)
+        return (g or {}).get('name') or {'qsv': 'Intel Quick Sync', 'vaapi': 'VAAPI', 'amf': 'AMD AMF'}.get(gpu) or \
+            ('GPU ' + gpu if gpu else '?')
+
+    def card(r, name):
+        n, src, busy = r['n'] or 0, r['src'] or 0, r['busy'] or 0
+        tried = n + (r['failed'] or 0)
+        return {'name': name, 'n': n, 'saved': r['saved'] or 0, 'week_n': r['wn'] or 0, 'week_saved': r['wsaved'] or 0,
+                'gain_pct': round(100 * (r['saved'] or 0) / src, 1) if src else None,
+                'min_per_file': round(busy / n / 60, 1) if n and busy else None,
+                # debit pendant qu'il encode (Go de source par heure)
+                'gb_per_hour': round(src / busy * 3600 / 1e9, 1) if busy else None,
+                'failed': r['failed'] or 0, 'skipped': r['skipped'] or 0,
+                'fail_pct': round(100 * (r['failed'] or 0) / tried, 1) if tried else None}
+
+    out = {}
+    for r in rows:
+        h = out.setdefault(r['host_id'], {'rows': [], 'name': (hosts.get(r['host_id']) or {}).get('name') or '?'})
+        h['rows'].append(r)
+    res = []
+    for hid, h in out.items():
+        tot = {k: sum((r[k] or 0) for r in h['rows']) for k in ('n', 'saved', 'src', 'busy', 'failed', 'skipped', 'wn', 'wsaved')}
+        x = card(tot, h['name'])
+        x['gpus'] = sorted((card(r, gpu_name(hid, r['gpu'])) for r in h['rows'] if r['gpu'] and (r['n'] or r['failed'])),
+                           key=lambda g: -g['saved'])
+        res.append(x)
+    return sorted(res, key=lambda x: -x['saved'])
+
+
 @app.get('/api/stats')
 def stats(user=Depends(ui)):
     """Espace gagne par les encodages valides (jobs 'done' avec taille avant/apres)."""
@@ -739,12 +829,7 @@ def stats(user=Depends(ui)):
     top = db.q("SELECT series, COUNT(*) n, SUM(src_size) a, SUM(out_size) b FROM jobs WHERE %s "
                "GROUP BY series ORDER BY SUM(src_size-out_size) DESC LIMIT 8" % done)
     week = time.time() - 7 * day
-    hosts = db.q("SELECT COALESCE(h.name,'?') name, COUNT(*) n, SUM(j.src_size-j.out_size) saved, "
-                 "SUM(CASE WHEN j.finished>? THEN 1 ELSE 0 END) wn, "
-                 "SUM(CASE WHEN j.finished>? THEN j.src_size-j.out_size ELSE 0 END) wsaved, "
-                 "SUM(j.src_size) src, SUM(j.finished-j.started) busy FROM jobs j "
-                 "LEFT JOIN hosts h ON h.id=j.host_id WHERE j.%s GROUP BY j.host_id ORDER BY saved DESC"
-                 % done.replace(' AND ', ' AND j.'), (week, week))
+    hosts = _host_stats(week)
     rate = jobs.throughput()
 
     # Ce qui reste a encoder, estime avec le ratio mesure (repli : -50 %).
@@ -758,10 +843,7 @@ def stats(user=Depends(ui)):
         'daily': [{'day': d['d'] * day, 'n': d['n'], 'saved': d['saved'] or 0} for d in daily],
         'series': [{'name': library.display(x['series']), 'movie': library.is_movie(x['series']), 'n': x['n'], 'before': x['a'], 'after': x['b'],
                     'saved': x['a'] - x['b']} for x in top],
-        'hosts': [{'name': x['name'], 'n': x['n'], 'saved': x['saved'] or 0, 'week_n': x['wn'] or 0,
-                   'week_saved': x['wsaved'] or 0,
-                   # debit d'un GPU de ce host pendant qu'il encode (Go de source par heure)
-                   'gb_per_hour': round(x['src'] / x['busy'] * 3600 / 1e9, 1) if x['busy'] else None} for x in hosts],
+        'hosts': hosts,
         'todo': {'files': todo['n'] or 0, 'size': todo['s'] or 0, 'estimated_saving': int(todo['s'] * (1 - r)),
                  'ratio_used': round(r, 3), 'measured': ratio is not None,
                  'eta_s': int(todo['s'] / rate) if rate else None},
@@ -896,6 +978,8 @@ def _clean_settings(b):
         for k in ('night_from', 'night_to'):
             if k in tr:
                 tr[k] = max(0, min(23, int(tr[k] or 0)))
+        if 'jellyfin_group' in tr:
+            tr['jellyfin_group'] = tr['jellyfin_group'] is True
         if 'relay_ips' in tr:
             tr['relay_ips'] = ','.join(x for x in re.split(r'[\s,;]+', str(tr['relay_ips'] or ''))
                                        if re.fullmatch(r'[0-9a-fA-F:.]{2,45}', x))[:300]
@@ -917,6 +1001,8 @@ def _clean_settings(b):
         b['max_attempts'] = max(1, min(10, b['max_attempts']))
     if 'lease_s' in b:      # bail d'un agent sans nouvelles : trop court, un transfert lent serait repris ailleurs
         b['lease_s'] = max(60, min(86400, b['lease_s']))
+    if 'queue_order' in b and b['queue_order'] not in jobs.QUEUE_ORDERS:
+        raise HTTPException(400, 'ordre de la file : order ou biggest')
     if 'high_delta' in b:
         b['high_delta'] = max(1, min(10, int(b['high_delta'] or 4)))
     spc = b.get('space')
@@ -1503,7 +1589,7 @@ async def agent_policy(request: Request, host=Depends(agent)):
     """Reglages changes depuis l'icone du PC (agent >= 1.14.0) : seulement ce qui concerne la personne assise
     devant (inactivite, priorite) ; le reste des conditions ne se regle que dans l'onglet Hosts."""
     b = await _json(request)
-    changes = {k: b[k] for k in ('idle_only', 'idle_minutes', 'low_priority') if k in b}
+    changes = {k: b[k] for k in ('idle_only', 'idle_minutes', 'low_priority', 'game_pause') if k in b}
     if not changes:
         raise HTTPException(400, 'rien a changer')
     merged = dict(agents.policy(host), **changes)

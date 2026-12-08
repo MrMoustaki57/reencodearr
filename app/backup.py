@@ -14,7 +14,7 @@ FORMAT_VERSION = 1
 # categorie -> (libelle, cles de reglages concernees)
 SECTIONS = {
     'quality': ("Qualité d'encodage", ('quality',)),
-    'replace': ('Remplacement et renommage', ('replace_mode', 'rename', 'tolerance_s', 'min_gain_pct', 'av1', 'vmaf', 'audio_compat', 'max_attempts', 'high_delta', 'pretest', 'hardlink_wait')),
+    'replace': ('Remplacement et renommage', ('replace_mode', 'rename', 'tolerance_s', 'min_gain_pct', 'av1', 'vmaf', 'audio_compat', 'max_attempts', 'high_delta', 'pretest', 'hardlink_wait', 'queue_order')),
     'scan': ('Scan et épisodes défectueux', ('scan', 'bad_delete_mode', 'quarantine_alert_gb')),
     'sonarr': ('Sonarr', ('sonarr',)),
     'radarr': ('Radarr', ('radarr',)),

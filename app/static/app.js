@@ -546,7 +546,7 @@ async function loadFailures() {
   const fd = t => t ? new Date(t * 1000).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
   $('#failList').innerHTML = d.total ? d.groups.map(g => `<div class="card fail-group">
       <div class="fail-head"><h3>${esc(g.label)} <span class="pill warn">${g.jobs.length}</span></h3>
-        <div class="row-acts">${(n => n ? `<button class="btn small primary" data-fretry="${esc(g.cause)}">Relancer${n > 1 ? ' les ' + n : ''}</button>` : '')(g.jobs.filter(j => j.exists).length)}
+        <div class="row-acts">${g.cause === 'damaged' ? (n => n ? `<button class="btn small primary" data-fredl="${esc(g.cause)}" title="Retire la source abîmée et demande à Sonarr / Radarr une autre version">Retélécharger${n > 1 ? ' les ' + n : ''}</button>` : '')(g.jobs.filter(j => j.exists).length) : (n => n ? `<button class="btn small primary" data-fretry="${esc(g.cause)}">Relancer${n > 1 ? ' les ' + n : ''}</button>` : '')(g.jobs.filter(j => j.exists).length)}
         <button class="btn small" data-fdismiss="${esc(g.cause)}" title="Retire ces fichiers de l'onglet Échecs sans les relancer (ils restent marqués défectueux)">Écarter</button></div></div>
       <p class="hint">${esc(g.hint)}</p>
       <table class="tbl"><tr><th>Série / film</th><th>Fichier</th><th>Message</th><th>Host / GPU</th><th>Date</th><th></th></tr>
@@ -555,7 +555,7 @@ async function loadFailures() {
         <td><div class="ep-issue">${esc(j.error)}</div><small class="muted">${j.attempts} tentative${j.attempts > 1 ? 's' : ''} · <a href="#" data-flog="${j.id}">journal</a></small></td>
         <td>${j.host ? esc(j.host) + (j.gpu ? ' · ' + (j.gpu === 'cpu' ? 'CPU' : 'GPU ' + esc(j.gpu)) : '') : ''}</td>
         <td>${fd(j.finished)}</td>
-        <td><div class="row-acts">${j.exists ? `<button class="btn small" data-fretry-one="${j.id}">Relancer</button>` : ''}<button class="btn small" data-fdismiss-one="${j.id}">Écarter</button></div></td></tr>`).join('')}
+        <td><div class="row-acts">${j.exists && g.cause === 'damaged' ? `<button class="btn small" data-fredl-one="${j.id}">Retélécharger</button>` : ''}${j.exists ? `<button class="btn small" data-fretry-one="${j.id}" ${g.cause === 'damaged' ? 'title="Encoder quand même cette source abîmée"' : ''}>Relancer</button>` : ''}<button class="btn small" data-fdismiss-one="${j.id}">Écarter</button></div></td></tr>`).join('')}
       </table></div>`).join('') : '<p class="muted empty-row">Aucun échec à traiter.</p>';
 }
 async function failAct(kind, ids) {
@@ -564,6 +564,10 @@ async function failAct(kind, ids) {
     if (kind === 'retry') {
       const r = await api('POST', '/api/failures/retry', { ids, front: $('#failFront').checked });
       toast(`${r.retried} fichier${r.retried > 1 ? 's' : ''} remis en file${r.retried < ids.length ? ` (${ids.length - r.retried} impossible${ids.length - r.retried > 1 ? 's' : ''} : fichier disparu ou déjà en file)` : ''}${r.paused ? '. La file est en pause : reprenez-la pour les lancer.' : '.'}`, 6000);
+    } else if (kind === 'redownload') {
+      const r = await api('POST', '/api/failures/redownload', { ids, confirm: true });
+      const ref = Object.entries(r.refused || {});
+      toast(`${r.removed} source${r.removed > 1 ? 's' : ''} ${r.mode === 'delete' ? 'supprimée' : 'mise'}${r.removed > 1 ? 's' : ''}${r.mode === 'delete' ? '' : ' en quarantaine'} : Sonarr / Radarr relisent le dossier et cherchent une autre version.${ref.length ? ' Non retiré : ' + ref.map(([p, w]) => p.split('/').pop() + ' (' + w + ')').join(', ') : ''}`, 8000);
     } else {
       const r = await api('POST', '/api/failures/dismiss', { ids });
       toast(`${r.dismissed} échec${r.dismissed > 1 ? 's' : ''} écarté${r.dismissed > 1 ? 's' : ''}.`);
@@ -576,6 +580,13 @@ $('#failList').onclick = async e => {
   const t = e.target.dataset;
   if (t.flog) { e.preventDefault(); show('logs'); $('#logSearch').value = 'job ' + t.flog + ' '; $('#logSearch').dispatchEvent(new Event('input')); return; }
   if (t.fretryOne) return failAct('retry', [+t.fretryOne]);
+  if (t.fredl || t.fredlOne) {
+    const ids = t.fredlOne ? [+t.fredlOne] : failIds(t.fredl).filter(j => j.exists).map(j => j.id);
+    const mode = (S.settings || {}).bad_delete_mode, del = mode === 'delete';
+    if (!await dialog(`<h3>Retélécharger ${ids.length > 1 ? ids.length + ' sources' : 'cette source'} ?</h3><p>${!mode ? 'Le fichier abîmé est mis en quarantaine ou supprimé, selon le réglage des fichiers défectueux (Paramètres)' : del ? 'Le fichier abîmé est <b>supprimé</b>' : 'Le fichier abîmé est mis en <b>quarantaine</b> (récupérable tant que la quarantaine n\'est pas vidée)'}, puis Sonarr / Radarr relisent le dossier et recherchent une autre version de l'épisode ou du film. Un fichier encore partagé par un torrent n'est jamais retiré.</p>`,
+      [{ label: 'Annuler', value: false }, { label: 'Retélécharger', value: true, cls: 'primary' }])) return;
+    return failAct('redownload', ids);
+  }
   if (t.fdismissOne) return failAct('dismiss', [+t.fdismissOne]);
   if (t.fretry) return failAct('retry', failIds(t.fretry).filter(j => j.exists).map(j => j.id));
   if (t.fdismiss) {
@@ -618,6 +629,7 @@ function agoText(t) {
 function hostState(hs) {
   if (!hs.online) return { cls: 'off', label: 'Hors ligne', title: 'aucun signe de vie de l\'agent' + (hs.last_seen ? ' depuis ' + new Date(hs.last_seen * 1000).toLocaleString('fr-FR') : '') };
   if (hs.update.updating || hs.update.draining) return { cls: 'work', label: 'Mise à jour', title: hs.update.updating ? 'mise à jour de l\'agent en cours' : 'finit ses fichiers, puis se met à jour (' + hs.update.latest + ')' };
+  if (hs.running.length && /^jeu en cours/.test(hs.waiting || '')) return { cls: 'warn', label: 'En pause (jeu)', title: hs.waiting + ' : encodage suspendu, il reprend après le jeu' };
   if (hs.running.length) return { cls: 'work', label: 'Au travail', title: hs.running.length + ' encodage(s) en cours' };
   if (!hs.enabled) return { cls: 'warn', label: 'Désactivé', title: 'case « actif » décochée : aucun épisode envoyé' };
   if (hs.waiting) return { cls: 'warn', label: 'En pause', title: hs.waiting };
@@ -632,6 +644,7 @@ function policyText(p) {
   if (p.idle_only) t.push(`PC verrouillé ou inutilisé depuis ${p.idle_minutes} min`);
   if (p.max_temp) t.push(`sous ${p.max_temp} °C`);
   if (p.low_priority) t.push('priorité basse');
+  if (p.game_pause !== false) t.push('pause pendant les jeux');
   return t;
 }
 function limitsText(p) {
@@ -671,6 +684,8 @@ async function editPolicy(hs) {
     <label>Température maximale en °C (0 = pas de limite) <input id="p_temp" type="number" min="0" max="110" value="${esc(p.max_temp || 0)}"></label>
     <label class="sort"><input type="checkbox" id="p_int" ${p.interrupt !== false ? 'checked' : ''}> Rendre le fichier en cours dès qu'une condition n'est plus remplie (il repart en file sans tentative perdue)</label>
     <label class="sort"><input type="checkbox" id="p_low" ${p.low_priority ? 'checked' : ''}> ffmpeg en priorité basse (le PC reste fluide pour son utilisateur)</label>
+    <label class="sort"><input type="checkbox" id="p_game" ${p.game_pause !== false ? 'checked' : ''}> Pause pendant les jeux : l'encodage en cours est suspendu sur place (carte libérée, rien de perdu) et reprend 1 min 30 après le jeu (agent 1.17.0)</label>
+    <label>Autres programmes à traiter comme des jeux <input id="p_games" placeholder="eldenring.exe, cs2.exe" value="${esc(p.games || '')}" style="max-width:24em"></label>
     </div>
     <p class="hint">La température n'interrompt jamais un encodage : elle retarde seulement le suivant, jusqu'à 5 °C sous la limite.</p>
     <h4>Fichiers pris</h4>
@@ -693,7 +708,7 @@ async function editPolicy(hs) {
     await api('PATCH', '/api/hosts/' + hs.id, { policy: {
       ac_only: $('#p_ac').checked, idle_only: $('#p_idle').checked, idle_minutes: parseInt($('#p_idle_min').value, 10) || 10,
       hours: $('#p_hours').value.trim(), weekend_all_day: $('#p_we').checked, max_temp: parseInt($('#p_temp').value, 10) || 0,
-      interrupt: $('#p_int').checked, low_priority: $('#p_low').checked,
+      interrupt: $('#p_int').checked, low_priority: $('#p_low').checked, game_pause: $('#p_game').checked, games: $('#p_games').value.trim(),
       max_source_gb: parseFloat($('#p_maxgb').value) || 0, max_height: parseInt($('#p_maxh').value, 10) || 0, remote: $('#p_remote').checked, auto_update: $('#p_auto').checked,
       series_root: $('#p_sroot').value.trim(), movies_root: $('#p_mroot').value.trim() } });
     toast('Réglages enregistrés : le host les applique dans les 15 secondes.');
@@ -818,9 +833,17 @@ function statsCard(st) {
     </div>
     ${chart}
     ${top ? `<h4>Plus gros gains par série ou film</h4>${top}` : ''}
-    ${st.hosts.length ? `<h4>Par machine</h4><table class="tbl"><tr><th>Host</th><th>Fichiers</th><th>Gagné</th><th>7 derniers jours</th><th>Débit en encodage</th></tr>${st.hosts.map(h => `<tr><td>${esc(h.name)}</td><td>${h.n}</td><td>−${fmtSize(h.saved)}</td><td>${h.week_n ? `${h.week_n} fich. · −${fmtSize(h.week_saved)}` : '—'}</td><td>${h.gb_per_hour != null ? h.gb_per_hour + ' Go/h' : '—'}</td></tr>`).join('')}</table>` : ''}
+    ${st.hosts.length ? `<h4>Par machine</h4><table class="tbl"><tr><th>Host / carte</th><th>Fichiers</th><th>Gagné</th><th>Gain moyen</th><th>Par fichier</th><th>Débit en encodage</th><th>Échecs</th><th>7 derniers jours</th></tr>${st.hosts.map(h => [hostStatRow(h, false)].concat(h.gpus.length > 1 ? h.gpus.map(g => hostStatRow(g, true)) : []).join('')).join('')}</table>
+      <p class="hint">Débit : Go de source traités par heure d'encodage, par carte. Échecs : refus définitifs sur cette machine (les sources abîmées repérées d'avance n'y sont pas).</p>` : ''}
     ${td.files ? `<div class="todo">Il reste <b>${td.files}</b> fichier${td.files > 1 ? 's' : ''} à encoder (${fmtSize(td.size)}). Au rythme mesuré (−${Math.round(100 * (1 - td.ratio_used))} %${td.measured ? '' : ', estimation par défaut'}), cela libérerait environ <b>${fmtSize(td.estimated_saving)}</b> de plus${td.eta_s ? `, en ${fmtEta(td.eta_s)} environ au rythme actuel (${st.rate_gb_per_hour} Go/h)` : ''}.</div>` : ''}
     <p class="hint">Calculé sur les encodages validés par Reencodearr (taille avant / après). Les anciens encodages faits hors de l'application ne sont pas comptés.</p></div>`;
+}
+function hostStatRow(h, sub) {
+  return `<tr${sub ? ' class="muted"' : ''}><td>${sub ? '&nbsp;&nbsp;↳ ' : ''}${esc(h.name)}</td><td>${h.n}</td><td>−${fmtSize(h.saved)}</td>
+    <td>${h.gain_pct != null ? '−' + h.gain_pct + ' %' : '—'}</td><td>${h.min_per_file != null ? h.min_per_file + ' min' : '—'}</td>
+    <td>${h.gb_per_hour != null ? h.gb_per_hour + ' Go/h' : '—'}</td>
+    <td>${h.failed ? `<span class="${h.fail_pct > 10 ? 'warn-txt' : ''}">${h.failed} (${h.fail_pct} %)</span>` : '0'}</td>
+    <td>${h.week_n ? `${h.week_n} fich. · −${fmtSize(h.week_saved)}` : '—'}</td></tr>`;
 }
 async function loadStats() {
   const st = await api('GET', '/api/stats').catch(() => null);
@@ -835,7 +858,7 @@ async function loadSessions() {
 }
 function transferForm() {
   return { remote_max_mbs: +$('#tr_max').value || 0, jellyfin_pct: +$('#tr_pct').value || 40, jellyfin_url: $('#jf_url').value.trim(),
-           jellyfin_key: $('#jf_key').value, jellyfin2_url: $('#jf2_url').value.trim(), jellyfin2_key: $('#jf2_key').value, jellyfin_refresh_key: $('#jf_rkey').value, jellyfin_paths: $('#jf_paths').value.trim(), jellyfin2_refresh_key: $('#jf2_rkey').value, jellyfin2_paths: $('#jf2_paths').value.trim(), night_mbs: +$('#tr_night').value || 0, night_from: +$('#tr_nfrom').value || 0, night_to: +$('#tr_nto').value || 0, relay_ips: $('#tr_relay').value.trim() };
+           jellyfin_key: $('#jf_key').value, jellyfin2_url: $('#jf2_url').value.trim(), jellyfin2_key: $('#jf2_key').value, jellyfin_refresh_key: $('#jf_rkey').value, jellyfin_paths: $('#jf_paths').value.trim(), jellyfin2_refresh_key: $('#jf2_rkey').value, jellyfin2_paths: $('#jf2_paths').value.trim(), jellyfin_group: $('#jf_group').checked, night_mbs: +$('#tr_night').value || 0, night_from: +$('#tr_nfrom').value || 0, night_to: +$('#tr_nto').value || 0, relay_ips: $('#tr_relay').value.trim() };
 }
 
 async function loadSettings() {
@@ -875,6 +898,7 @@ async function loadSettings() {
     <label>Score VMAF minimal <input id="vm_min" type="number" min="0" max="100" value="${(s.vmaf || {}).min_score ?? 87}"></label>
     <label class="row"><input type="checkbox" id="vm_keep" ${(s.vmaf || {}).keep_below ?? true ? 'checked' : ''}> Sous ce score, garder l'original</label>
     <p class="hint">VMAF compare l'image encodée à l'original (0 à 100 ; à partir d'environ 93, la différence ne se voit pas). La mesure se fait sur le hub, avant le remplacement. Les scores sont notés au Journal (source « vmaf ») et résumés dans le bilan du dimanche.</p>
+    <label>Ordre de la file <select id="q_order"><option value="order" ${s.queue_order !== 'biggest' ? 'selected' : ''}>dans l'ordre de mise en file (série par série)</option><option value="biggest" ${s.queue_order === 'biggest' ? 'selected' : ''}>les plus gros fichiers d'abord (libère le plus de place vite)</option></select></label>
     <label class="row"><input type="checkbox" id="pre_on" ${s.pretest !== false ? 'checked' : ''}> Tester d'avance les sources à risque (vieux .avi, MPEG-2, son MP3…) : une source abîmée passe en échec sans occuper de GPU</label>
     <label>Qualité haute (séries / films marqués ainsi) : réglages abaissés de <input id="hi_delta" type="number" min="1" max="10" style="width:4em" value="${s.high_delta ?? 4}"> crans de CQ / CRF</label>
     <label>Disque des médias : nom <input id="sp_label" style="width:8em" value="${esc((s.space || {}).label || 'DATA2')}">, alerte à <input id="sp_pct" type="number" min="0" max="100" style="width:4em" value="${(s.space || {}).alert_pct ?? 95}"> % plein (0 = jamais)</label>
@@ -936,6 +960,7 @@ async function loadSettings() {
     <label>Dossiers vus par le premier serveur (dossier du hub=dossier Jellyfin) <input id="jf_paths" placeholder="/movies=/movies, /series=/tvshows" value="${esc((s.transfer || {}).jellyfin_paths || '')}"></label>
     <label>Clé « Reencodearr » du second serveur <input id="jf2_rkey" type="password" autocomplete="off" value="${esc((s.transfer || {}).jellyfin2_refresh_key || '')}"></label>
     <label>Dossiers vus par le second serveur <input id="jf2_paths" placeholder="/movies=/media/films, /series=/media/series" value="${esc((s.transfer || {}).jellyfin2_paths || '')}"></label>
+    <label class="sort"><input type="checkbox" id="jf_group" ${(s.transfer || {}).jellyfin_group !== false ? 'checked' : ''}> Grouper les annonces par série / film (envoyées 2 min après le dernier fichier remplacé de la série) : moins de travail pour Jellyfin. Décoché : une annonce par fichier, tout de suite.</label>
     <div class="presets"><button class="btn small" id="jfr_test">Tester la clé du premier</button><button class="btn small" id="jf2r_test">Tester la clé du second</button></div>
     <p class="hint">Après chaque remplacement, le hub demande à Jellyfin de relire ce seul fichier (pas de scan complet) ; un fichier renommé est signalé comme supprimé à l'ancien nom et créé au nouveau. Sans clé « Reencodearr », Jellyfin n'est pas prévenu. Le texte gris des champs de dossiers n'est qu'un exemple : laissez vide seulement si Jellyfin voit les fichiers sous les mêmes dossiers que le hub (/series et /movies dans l'image Docker).</p>
     <p class="hint">Les sources partent vers les hosts à distance par la ligne montante de la maison, celle qui sert aussi Jellyfin. Le hub plafonne leur débit total et le réduit tant que quelqu'un regarde de l'extérieur (adresse publique, ou adresse du relais indiquée ci-dessus). Les hosts du réseau local et les résultats qui reviennent ne sont pas limités.</p></div>
@@ -975,7 +1000,7 @@ $('#settingsForm').onclick = async e => {
         tolerance_s: +$('#tol').value, min_gain_pct: +$('#gain').value, max_attempts: +$('#att').value,
         av1: { reencode: $('#av1_en').checked, max_growth_pct: +$('#av1_grow').value },
         audio_compat: { enabled: $('#ac_en').checked, bitrate_kbps: +$('#ac_kbps').value || 384 },
-        pretest: $('#pre_on').checked, high_delta: +$('#hi_delta').value || 4, space: { label: $('#sp_label').value.trim() || 'DATA2', alert_pct: +$('#sp_pct').value || 0 }, metrics: { enabled: $('#met_on').checked },
+        pretest: $('#pre_on').checked, queue_order: $('#q_order').value, high_delta: +$('#hi_delta').value || 4, space: { label: $('#sp_label').value.trim() || 'DATA2', alert_pct: +$('#sp_pct').value || 0 }, metrics: { enabled: $('#met_on').checked },
         vmaf: { every: +$('#vm_every').value || 0, seconds: +$('#vm_sec').value || 20, min_score: +$('#vm_min').value || 0, keep_below: $('#vm_keep').checked },
         scan: { level: $('#scan_level').value, concurrency: +$('#scan_conc').value }, lease_s: +$('#lease').value, sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked, protect: $('#sn_prot').checked, rescan: $('#sn_rescan').checked }, radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked, protect: $('#ra_prot').checked, rescan: $('#ra_rescan').checked }, posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value }, public_url: $('#pub').value.trim(), remote_url: $('#rem_url').value.trim(), notify: { url: $('#nt_url').value.trim(), recipient: $('#nt_to').value.trim() || 'admin', finished: $('#nt_fin').checked }, transfer: transferForm(), backup_copy: { dir: $('#bc_dir').value.trim(), keep: +$('#bc_keep').value || 4 }, quarantine_alert_gb: +$('#q_alert').value || 0
       });

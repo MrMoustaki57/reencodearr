@@ -98,7 +98,7 @@ drop('7.json', {'policy': {'idle_only': True, 'idle_minutes': 25, 'low_priority'
 agent.read_requests()
 assert calls == [('POST', '/api/agent/policy', {'idle_only': True, 'idle_minutes': 25, 'low_priority': True})], calls
 s = status()
-assert s['policy'] == {'idle_only': True, 'idle_minutes': 25, 'low_priority': True}, s['policy']
+assert s['policy'] == {'idle_only': True, 'idle_minutes': 25, 'low_priority': True, 'game_pause': True}, s['policy']
 assert s['notice'] == 'Réglages enregistrés sur le hub.', s['notice']
 
 

@@ -199,7 +199,10 @@ POLICY_DEFAULT = {'ac_only': False, 'idle_only': False, 'idle_minutes': 10, 'hou
                   # limites des fichiers pris : taille de la source en Go, hauteur d'image (1080 = pas de 4K) ; 0 = aucune
                   'max_source_gb': 0, 'max_height': 0,
                   # mise a jour automatique de l'agent quand il ne traite aucun fichier (hub 1.30.0)
-                  'auto_update': True}
+                  'auto_update': True,
+                  # pause pendant les jeux (agent >= 1.17.0) ; games : programmes en plus, separes par des virgules
+                  'game_pause': True, 'games': ''}
+GAME_NAME = re.compile(r'^[\w .+\-()]{1,60}$')
 HOURS = re.compile(r'^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$')
 
 
@@ -216,13 +219,19 @@ def check_policy(b):
     if not isinstance(b, dict):
         raise ValueError('objet attendu')
     p = dict(POLICY_DEFAULT)
-    for k in ('ac_only', 'idle_only', 'weekend_all_day', 'interrupt', 'low_priority', 'remote', 'auto_update'):
+    for k in ('ac_only', 'idle_only', 'weekend_all_day', 'interrupt', 'low_priority', 'remote', 'auto_update',
+              'game_pause'):
         if k in b:
             p[k] = bool(b[k])
     if 'idle_minutes' in b:
         if not isinstance(b['idle_minutes'], int) or not 1 <= b['idle_minutes'] <= 240:
             raise ValueError('inactivite : entre 1 et 240 minutes')
         p['idle_minutes'] = b['idle_minutes']
+    if 'games' in b:
+        names = [g.strip() for g in str(b['games'] or '').split(',') if g.strip()]
+        if len(names) > 40 or any(not GAME_NAME.match(g) for g in names):
+            raise ValueError('jeux : noms de programmes separes par des virgules (eldenring.exe, cs2.exe), 40 au plus')
+        p['games'] = ', '.join(names)
     if 'hours' in b:
         h = str(b['hours'] or '').replace(' ', '')
         if h and (not HOURS.match(h) or h[:5] == h[6:]):

@@ -84,10 +84,11 @@ assert 'hevc_nvenc' in nv and nv[nv.index('-hwaccel') + 1] == 'cuda'
 ok('commande Quick Sync (decodage materiel ou logiciel) ; NVENC sans B-frames ni AQ temporelle sur Pascal')
 
 seen = []
-agent.subprocess.run = lambda cmd, **k: seen.append(cmd) or types.SimpleNamespace(returncode=0, stderr='')
+real_guarded = agent.run_guarded
+agent.run_guarded = lambda cmd: seen.append(cmd) or types.SimpleNamespace(returncode=0, stderr='')
 assert agent.check_decode('out.mkv', 'qsv') is None
 assert seen[0][seen[0].index('-hwaccel') + 1] == 'qsv' and '-hwaccel_device' not in seen[0], seen
-agent.subprocess.run = real_run
+agent.run_guarded = real_guarded
 ok('controle du decodage en Quick Sync')
 
 ff = shutil.which('ffmpeg')

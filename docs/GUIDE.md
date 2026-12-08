@@ -437,6 +437,12 @@ E-AC3. Réglage : Paramètres → Remplacement, « Ajouter une piste audio compa
 La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
 fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
 
+### Hub 1.42.1 / agent 1.17.1 : sous-titres ARIB, jaquettes, sources illisibles
+
+- Les sous-titres que le MKV ne peut pas contenir (ARIB des enregistrements TV japonais en .ts, télétexte DVB) sont ignorés par l'agent **et** par le contrôle du hub. Avant, le hub les comptait et refusait un résultat sain (« sous-titres 1 -> 0 », One Piece).
+- La jaquette (cover.png) n'est jamais encodée comme une seconde piste vidéo, même quand l'analyse des pistes échoue sur l'agent (« vidéo 1 -> 2 », Inspecteur Barnaby sur le portable). L'analyse est retentée une fois avec un délai plus long.
+- Une image d'origine illisible (« Invalid NAL unit », « broken header », « Invalid frame dimensions 0x0 ») classe l'échec en « Source abîmée : à retélécharger ».
+
 ### Hub 1.42.0 / agent 1.17.0 : pause pendant les jeux, retéléchargement, statistiques par PC
 
 - **Pause pendant les jeux** (case dans les réglages du host et dans l'icône du PC, cochée par défaut). L'agent repère un jeu de trois façons : un jeu Steam lancé, une application en plein écran (signalée par l'icône, hors navigateurs et lecteurs vidéo), ou un programme de la liste du host (« eldenring.exe, cs2.exe »). Pendant le jeu, il ne prend plus de fichier et l'encodage en cours est **gelé sur place** : la carte est libérée tout de suite et rien n'est perdu. Il reprend 1 min 30 après la fin du jeu. Si le jeu dure plus de 30 min, le fichier est rendu au hub sans tentative perdue (un autre PC le fait, la mémoire de la carte revient au jeu). L'onglet Hosts affiche « En pause (jeu) ».

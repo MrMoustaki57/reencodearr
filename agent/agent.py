@@ -48,7 +48,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.17.0'
+VERSION = '1.17.1'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -778,10 +778,15 @@ def popen_priority():
 
 # ------------------------------------------------------------------ encodage d'un episode
 UNKNOWN_CODECS = ('unknown', 'none', '', None)
+# sous-titres que le MKV ne sait pas contenir et qu'aucune conversion ne rattrape : sous-titres ARIB de la TV
+# japonaise (.ts), teletexte DVB, sous-titres DVB. Ignores, comme cote hub (app/library.py NON_MKV_SUBS).
+NON_MKV_SUBS = ('arib_caption', 'dvb_teletext', 'dvb_subtitle', 'eia_608', 'scte_35')
 # sous-titres que le format MKV ne sait pas contenir tels quels : convertis vers un format equivalent
 # (le mov_text des MP4 fait sinon echouer tout l'encodage : « Subtitle codec 94213 is not supported »)
 MKV_SUB_CONVERT = {'mov_text': 'srt'}
-DEFAULT_MAPS = ['-map', '0:v', '-map', '0:a', '-map', '0:s?', '-map', '0:t?']
+# « V » majuscule : les videos sans les jaquettes (cover.png...), sinon la jaquette devient une 2e piste video
+# encodee et le hub refuse le resultat (« pistes video 1 -> 2 », Inspecteur Barnaby, agent 1.17.1)
+DEFAULT_MAPS = ['-map', '0:V', '-map', '0:a', '-map', '0:s?', '-map', '0:t?']
 
 
 def ffprobe_path():
@@ -854,14 +859,22 @@ def stream_maps(src, info=None):
     Si ffprobe est indisponible, on garde l'ancien choix (tout copier).
     info (dict) recoit 'fps', la cadence de la video encodee, qui sert a la progression (voir run_ffmpeg), et
     'codecs', les options de conversion des sous-titres que le MKV n'accepte pas tels quels (MKV_SUB_CONVERT)."""
-    try:
-        p = subprocess.run([ffprobe_path(), '-v', 'error'] + LOCAL_ONLY + [
-                           '-show_streams', '-of', 'json', src],
-                           capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
-        streams = json.loads(p.stdout)['streams'] if p.returncode == 0 else None
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
-        log('ffprobe impossible (%s) : toutes les pistes sont copiees' % e)
-        return DEFAULT_MAPS
+    streams = None
+    for attempt in (1, 2):      # un PC charge (portable) peut depasser le delai : un second essai, plus long
+        try:
+            p = subprocess.run([ffprobe_path(), '-v', 'error'] + LOCAL_ONLY + [
+                               '-show_streams', '-of', 'json', src],
+                               capture_output=True, text=True, encoding='utf-8', errors='replace',
+                               timeout=120 * attempt)
+            streams = json.loads(p.stdout)['streams'] if p.returncode == 0 else None
+            break
+        except subprocess.TimeoutExpired as e:
+            if attempt == 2:
+                log('ffprobe impossible (%s) : toutes les pistes sont copiees (sans les jaquettes)' % e)
+                return DEFAULT_MAPS
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+            log('ffprobe impossible (%s) : toutes les pistes sont copiees (sans les jaquettes)' % e)
+            return DEFAULT_MAPS
     if not streams:
         log('ffprobe en echec (%s) : toutes les pistes sont copiees' % (p.stderr.strip()[-150:] or p.returncode))
         return DEFAULT_MAPS
@@ -874,7 +887,7 @@ def stream_maps(src, info=None):
         elif kind == 'audio':
             other.append(s)
         elif kind == 'subtitle':
-            (skipped if codec in UNKNOWN_CODECS else other).append(s)
+            (skipped if codec in UNKNOWN_CODECS or codec in NON_MKV_SUBS else other).append(s)
         elif kind == 'attachment':
             (skipped if codec in UNKNOWN_CODECS and not mime else other).append(s)
         # pistes de donnees (timecode...) : deja ignorees par l'ancien choix

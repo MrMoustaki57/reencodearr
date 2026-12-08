@@ -779,15 +779,18 @@ def _fail(job_id, host_id, reason, final, token, requeue=False, skip=False):
 # ------------------------------------------------------------------ echecs (onglet Echecs)
 # cause -> (libelle, conseil, motifs cherches dans le message d'erreur) ; la premiere cause qui correspond gagne
 CAUSES = [
+    ('damaged', 'Source abîmée : à retélécharger', "Le fichier d'origine est abîmé (son qui s'arrête avant la fin, "
+     "fichier plus court qu'annoncé, illisible). Relancer ne changera rien : supprimez le fichier dans Sonarr / Radarr "
+     "et lancez une recherche pour le retélécharger, puis écartez la ligne.",
+     # image d'origine illisible au decodage (ALF S02 : « Invalid NAL unit », « broken header »)
+     ('source abimee', 'invalid nal unit', 'broken header', 'missing mandatory atoms', 'decode error rate',
+      'invalid frame dimensions 0x0')),
     ('gpu', 'GPU ou pilote', "L'encodeur matériel a refusé de démarrer : vérifiez le pilote et l'état du GPU dans "
      "l'onglet Hosts. Relancez une fois le host réparé.",
      ('nvenc', 'cuda', 'cuinit', 'nvidia', 'qsv', 'vaapi', 'amf', 'no capable devices', 'out of memory', 'openencodesession',
       'device creation failed', 'driver')),
     ('disk', 'Espace disque', "Un agent manquait de place pour la source et le résultat. Libérez de l'espace "
      "puis relancez.", ('espace disque', 'no space left')),
-    ('damaged', 'Source abîmée : à retélécharger', "Le fichier d'origine est abîmé (son qui s'arrête avant la fin, "
-     "fichier plus court qu'annoncé, illisible). Relancer ne changera rien : supprimez le fichier dans Sonarr / Radarr "
-     "et lancez une recherche pour le retélécharger, puis écartez la ligne.", ('source abimee',)),
     ('source', 'Source absente ou modifiée', "Le fichier a été déplacé, remplacé ou supprimé pendant l'encodage "
      "(Sonarr/Radarr, par exemple). Relancez : le hub reprendra la version actuelle.",
      ('original introuvable', 'original modifie', 'source introuvable', 'http error 404', 'http error 410')),
@@ -813,6 +816,8 @@ CAUSE_INFO = {k: (label, hint) for k, label, hint, _ in CAUSES}
 def cause_of(error):
     e = (error or '').lower()
     for key, _, _, words in CAUSES:
+        if key == 'damaged' and 'du resultat' in e and not e.startswith('source abimee'):
+            continue                    # erreur de decodage du fichier encode, pas de l'original
         if any(w in e for w in words):
             return key
     return 'other'

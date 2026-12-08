@@ -166,13 +166,18 @@ def ffprobe(path):
     return json.loads(p.stdout) if p.stdout.strip() else None
 
 
+NON_MKV_SUBS = ('arib_caption', 'dvb_teletext', 'dvb_subtitle', 'eia_608', 'scte_35')     # = agent/agent.py
+
+
 def summarize(d):
     """Resume d'un ffprobe : codec video principal (hors jaquette), pistes, langues, duree."""
     st = d['streams']
     video = [s for s in st if s['codec_type'] == 'video' and not s.get('disposition', {}).get('attached_pic')]
     audio = [s for s in st if s['codec_type'] == 'audio']
     # un sous-titre au codec inconnu ne peut pas etre ecrit par ffmpeg : l'agent l'ignore, il ne compte donc pas
-    subs = [s for s in st if s['codec_type'] == 'subtitle' and s.get('codec_name') not in ('unknown', 'none', '', None)]
+    # ni un sous-titre que le MKV ne peut pas contenir (ARIB des .ts japonais, teletexte DVB) : meme regle que l'agent
+    subs = [s for s in st if s['codec_type'] == 'subtitle'
+            and s.get('codec_name') not in ('unknown', 'none', '', None) + NON_MKV_SUBS]
     dur = float(d.get('format', {}).get('duration') or 0)
     v = video[0] if video else {}
     m = re.search(r'p(\d+)', str(v.get('pix_fmt') or ''))

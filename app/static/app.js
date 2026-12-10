@@ -627,6 +627,10 @@ function agoText(t) {
 // Etat du host en un mot, comme une pastille de couleur : hors ligne (gris), au travail (bleu), disponible (vert),
 // en pause ou sans GPU utilisable (orange)
 function hostState(hs) {
+  const w = hs.wake;
+  if (!hs.online && w && w.etat === 'veille') return { cls: 'off', label: 'En veille', title: 'PC endormi par le service de réveil : il est réveillé dès qu\'un fichier l\'attend' };
+  if (!hs.online && w && w.etat === 'reveil') return { cls: 'work', label: 'Réveil en cours', title: 'le service de réveil allume le PC' + (w.why ? ' (' + w.why + ')' : '') };
+  if (!hs.online && w && w.etat === 'echec') return { cls: 'warn', label: 'Réveil en échec', title: 'le PC n\'a pas répondu au réveil après 3 min' };
   if (!hs.online) return { cls: 'off', label: 'Hors ligne', title: 'aucun signe de vie de l\'agent' + (hs.last_seen ? ' depuis ' + new Date(hs.last_seen * 1000).toLocaleString('fr-FR') : '') };
   if (hs.update.updating || hs.update.draining) return { cls: 'work', label: 'Mise à jour', title: hs.update.updating ? 'mise à jour de l\'agent en cours' : 'finit ses fichiers, puis se met à jour (' + hs.update.latest + ')' };
   if (hs.running.length && /^jeu en cours/.test(hs.waiting || '')) return { cls: 'warn', label: 'En pause (jeu)', title: hs.waiting + ' : encodage suspendu, il reprend après le jeu' };
@@ -650,6 +654,7 @@ function policyText(p) {
 function limitsText(p) {
   const t = [];
   if (p.remote) t.push('à distance');
+  if (p.wake) t.push('réveillé à la demande');
   if (p.max_source_gb) t.push(`fichiers de ${p.max_source_gb} Go maximum`);
   if (p.max_height) t.push(`définition ${p.max_height}p maximum`);
   return t.length ? `<div class="muted">${esc(t.join(' · '))}</div>` : '';
@@ -694,6 +699,7 @@ async function editPolicy(hs) {
     <label>Taille maximale d'une source en Go (0 = pas de limite) <input id="p_maxgb" type="number" min="0" max="1000" step="0.5" value="${esc(p.max_source_gb || 0)}"></label>
     <label>Définition maximale <select id="p_maxh">${[[0, 'pas de limite'], [1080, '1080p (pas de 4K)'], [1440, '1440p'], [720, '720p']].map(([v, l]) => `<option value="${v}" ${(p.max_height || 0) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <label class="sort"><input type="checkbox" id="p_auto" ${p.auto_update !== false ? 'checked' : ''}> Mise à jour automatique de l'agent, quand il ne traite aucun fichier</label>
+    <label class="sort"><input type="checkbox" id="p_wake" ${p.wake ? 'checked' : ''}> PC réveillé à la demande : le hub demande au service de réveil (Paramètres) de l'allumer quand un fichier l'attend, et dit quand il a fini ; le service l'endort quand plus personne n'en a besoin</label>
     <label class="sort"><input type="checkbox" id="p_remote" ${p.remote ? 'checked' : ''}> Host à distance : il joint le hub par l'adresse « hosts à distance » (Paramètres), jamais par l'adresse locale</label>
     </div>
     <h4>Accès direct aux médias (facultatif)</h4>
@@ -709,7 +715,7 @@ async function editPolicy(hs) {
       ac_only: $('#p_ac').checked, idle_only: $('#p_idle').checked, idle_minutes: parseInt($('#p_idle_min').value, 10) || 10,
       hours: $('#p_hours').value.trim(), weekend_all_day: $('#p_we').checked, max_temp: parseInt($('#p_temp').value, 10) || 0,
       interrupt: $('#p_int').checked, low_priority: $('#p_low').checked, game_pause: $('#p_game').checked, games: $('#p_games').value.trim(),
-      max_source_gb: parseFloat($('#p_maxgb').value) || 0, max_height: parseInt($('#p_maxh').value, 10) || 0, remote: $('#p_remote').checked, auto_update: $('#p_auto').checked,
+      max_source_gb: parseFloat($('#p_maxgb').value) || 0, max_height: parseInt($('#p_maxh').value, 10) || 0, remote: $('#p_remote').checked, wake: $('#p_wake').checked, auto_update: $('#p_auto').checked,
       series_root: $('#p_sroot').value.trim(), movies_root: $('#p_mroot').value.trim() } });
     toast('Réglages enregistrés : le host les applique dans les 15 secondes.');
   } catch (err) { toast(err.message, 6000); }
@@ -937,6 +943,8 @@ async function loadSettings() {
     <label>URL publique du hub (jointe par les agents) <input id="pub" placeholder="http://adresse-du-hub:8095" value="${esc(s.public_url)}"></label>
     <label>Adresse pour les hosts à distance (amis, famille) <input id="rem_url" placeholder="https://reencodearr.mondomaine.fr" value="${esc(s.remote_url || '')}"></label>
     <p class="hint">Adresse HTTPS d'un relais qui n'expose que <code>/api/agent/</code>, <code>/enroll/</code> et <code>/agent/agent.py</code> (voir le guide). Les hosts installés « à distance » l'utilisent ; ceux du réseau local gardent l'URL publique. Vide : pas d'installation à distance.</p>
+    <label>Adresse du service de réveil du PC GPU (vide = aucun) <input id="wk_url" placeholder="http://192.168.1.121:18106" value="${esc((s.wake || {}).url || '')}"></label>
+    <p class="hint">Service partagé qui allume et endort un PC GPU selon les besoins de chaque programme (Wake-on-LAN). Cochez « PC réveillé à la demande » dans les réglages du host concerné : le hub demande le PC quand un fichier l'attend, le garde allumé jusqu'à la fin du dernier envoi, puis dit qu'il a fini. Il ne l'endort jamais lui-même.</p>
     <label>Bail d'un agent sans nouvelles (secondes) <input id="lease" type="number" min="60" max="86400" value="${s.lease_s}"></label>
     <p class="hint">Si un agent ne donne plus de nouvelles pendant ce délai, son fichier repart en file pour un autre GPU. Les agents récents envoient un signe de vie toutes les 15 s, même pendant un long contrôle ; 300 s suffit en général.</p></div>
   <div class="card"><h3>Alertes sur le téléphone</h3>
@@ -1002,7 +1010,7 @@ $('#settingsForm').onclick = async e => {
         audio_compat: { enabled: $('#ac_en').checked, bitrate_kbps: +$('#ac_kbps').value || 384 },
         pretest: $('#pre_on').checked, queue_order: $('#q_order').value, high_delta: +$('#hi_delta').value || 4, space: { label: $('#sp_label').value.trim() || 'DATA2', alert_pct: +$('#sp_pct').value || 0 }, metrics: { enabled: $('#met_on').checked },
         vmaf: { every: +$('#vm_every').value || 0, seconds: +$('#vm_sec').value || 20, min_score: +$('#vm_min').value || 0, keep_below: $('#vm_keep').checked },
-        scan: { level: $('#scan_level').value, concurrency: +$('#scan_conc').value }, lease_s: +$('#lease').value, sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked, protect: $('#sn_prot').checked, rescan: $('#sn_rescan').checked }, radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked, protect: $('#ra_prot').checked, rescan: $('#ra_rescan').checked }, posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value }, public_url: $('#pub').value.trim(), remote_url: $('#rem_url').value.trim(), notify: { url: $('#nt_url').value.trim(), recipient: $('#nt_to').value.trim() || 'admin', finished: $('#nt_fin').checked }, transfer: transferForm(), backup_copy: { dir: $('#bc_dir').value.trim(), keep: +$('#bc_keep').value || 4 }, quarantine_alert_gb: +$('#q_alert').value || 0
+        scan: { level: $('#scan_level').value, concurrency: +$('#scan_conc').value }, lease_s: +$('#lease').value, sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked, protect: $('#sn_prot').checked, rescan: $('#sn_rescan').checked }, radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked, protect: $('#ra_prot').checked, rescan: $('#ra_rescan').checked }, posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value }, public_url: $('#pub').value.trim(), remote_url: $('#rem_url').value.trim(), notify: { url: $('#nt_url').value.trim(), recipient: $('#nt_to').value.trim() || 'admin', finished: $('#nt_fin').checked }, wake: { url: $('#wk_url').value.trim() }, transfer: transferForm(), backup_copy: { dir: $('#bc_dir').value.trim(), keep: +$('#bc_keep').value || 4 }, quarantine_alert_gb: +$('#q_alert').value || 0
       });
       toast('Paramètres enregistrés.'); loadSettings();
     }

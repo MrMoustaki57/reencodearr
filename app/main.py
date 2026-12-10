@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import agents, arrguard, backup, bandwidth, config, db, jobs, journal, library, metrics, notify, posters, pretest, radarr, retry, security, sonarr, space, vmaf
+from . import agents, arrguard, backup, bandwidth, config, db, jobs, journal, library, metrics, notify, posters, pretest, radarr, retry, security, sonarr, space, vmaf, wake
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AGENT_FILE = os.path.join(os.path.dirname(HERE), 'agent', 'agent.py')
@@ -60,6 +60,7 @@ async def lifespan(app):
     arrguard.start_background()
     retry.start_background()
     pretest.start_background()
+    wake.start_background()
     yield
     try:                    # arret du hub : les annonces Jellyfin groupees en attente partent quand meme
         await asyncio.wait_for(asyncio.to_thread(bandwidth.flush_refresh, None, True), 30)
@@ -983,6 +984,14 @@ def _clean_settings(b):
         if 'relay_ips' in tr:
             tr['relay_ips'] = ','.join(x for x in re.split(r'[\s,;]+', str(tr['relay_ips'] or ''))
                                        if re.fullmatch(r'[0-9a-fA-F:.]{2,45}', x))[:300]
+    wk = b.get('wake')
+    if isinstance(wk, dict):
+        if 'url' in wk:
+            wk['url'] = _check_url(wk['url'], 'Adresse du service de reveil')
+        if 'client' in wk:
+            wk['client'] = str(wk['client'] or '').strip().lower()
+            if not re.fullmatch(r'[a-z0-9-]{1,40}', wk['client']):
+                raise HTTPException(400, 'nom aupres du service de reveil : minuscules, chiffres et tirets')
     nt = b.get('notify')
     if isinstance(nt, dict):
         if 'url' in nt:
@@ -1185,7 +1194,7 @@ def _host_view(h, hub_url):
             'ffmpeg': info.get('ffmpeg'), 'nvenc': info.get('nvenc'), 'nvenc_error': info.get('nvenc_error'),
             'qsv': bool(info.get('qsv')), 'vaapi': bool(info.get('vaapi')), 'amf': bool(info.get('amf')),
             'policy': agents.policy(h), 'waiting': info.get('waiting') or '', 'conditions': info.get('conditions') or {},
-            'direct': info.get('direct') or {},
+            'direct': info.get('direct') or {}, 'wake': wake.view(h),
             'token_pending': bool(h['token_next']), 'token_rotated': h['token_rotated'],
             'policy_supported': agents.vtuple(info.get('version')) >= (1, 8, 0),
             'reusable_key': bool(db.one('SELECT 1 FROM enroll_codes WHERE host_id=?', (h['id'],))),

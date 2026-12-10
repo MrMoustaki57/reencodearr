@@ -74,6 +74,9 @@ DEFAULTS = {
     # adresse du hub pour les hosts « a distance » (amis, famille : relais HTTPS) ; les hosts du reseau local
     # gardent public_url. Vide : pas d'installation a distance.
     'remote_url': '',
+    # PC reveille a la demande (hub 1.43.0) : service de reveil partage (niaflyx-reveil, POST /besoin et /fini),
+    # vide = pas de reveil ; client = nom du hub aupres du service (minuscules, chiffres, tirets)
+    'wake': {'url': '', 'client': 'reencodearr'},
     'max_attempts': 2,
     'lease_s': 300,
     'paused': False,

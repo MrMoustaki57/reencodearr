@@ -3,7 +3,8 @@ Niaflyx (POST /events {category, recipient, key, message}). Le notifier dedupliq
 l'instant de l'evenement dans sa cle, pour partir une fois par evenement et non une fois pour toujours.
 
 Surveille chaque minute :
-  - host hors ligne depuis plus de 30 min (et son retour) ;
+  - host hors ligne depuis plus de 30 min (et son retour) ; un PC endormi par le service de reveil n'est pas hors
+    ligne (hub 1.43.0), un PC qui ne se reveille pas est signale (une fois par jour au plus) ;
   - GPU NVIDIA en panne sur un host en ligne (une fois par jour au plus) ;
   - pic d'echecs : 10 echecs ou plus dans l'heure ;
   - dossier de transit indisponible (et son retour) ;
@@ -20,7 +21,7 @@ import threading
 import time
 import urllib.request
 
-from . import config, db, journal, jobs, library, vmaf
+from . import config, db, journal, jobs, library, vmaf, wake
 
 OFFLINE_S = 30 * 60
 FAIL_SPIKE = 10
@@ -206,9 +207,9 @@ def check():
         if send(key, msg):
             sent.append(key)
 
-    for h in db.q('SELECT id,name,enabled,last_seen,info FROM hosts WHERE enabled=1'):
+    for h in db.q('SELECT id,name,enabled,last_seen,info,policy FROM hosts WHERE enabled=1'):
         seen = h['last_seen'] or 0
-        off = seen and now - seen > OFFLINE_S
+        off = seen and now - seen > OFFLINE_S and not wake.asleep(h, now)
         was = _STATE['offline'].get(h['id'])
         if off and not was:
             _STATE['offline'][h['id']] = seen
@@ -221,9 +222,14 @@ def check():
                   'Il reprend des fichiers.'))
         info = json.loads(h['info'] or '{}')
         nvidia = any(str(g.get('id')).isdigit() for g in info.get('gpus', [])) or 'carte' in (info.get('nvenc_error') or '')
-        if not off and info.get('nvenc') is False and nvidia:      # pas d'alerte pour un PC sans carte NVIDIA
+        if not off and not wake.asleep(h, now) and info.get('nvenc') is False and nvidia:      # pas d'alerte pour un PC sans carte NVIDIA
             alert('gpu-%d-%s' % (h['id'], _day()), fmt('🎮', 'GPU', '🟠', 'GPU en panne sur %s' % h['name'],
                   (info.get('nvenc_error') or 'NVENC ne fonctionne pas')[:200]))
+
+    if wake.failed(now):
+        alert('wake-%s' % _day(), fmt('💤', 'Hosts', '🔴', 'Le PC GPU ne se réveille pas',
+              'Le service de réveil n\'a pas eu de réponse du PC après 3 min. Ses fichiers attendent ; '
+              'vérifiez qu\'il est branché, ou le bouton « Réveiller » de l\'onglet Services.'))
 
     hour = int(now // 3600)
     # les sources abimees reperees d'avance (test des sources) ne sont pas une panne : pas d'alerte pour elles

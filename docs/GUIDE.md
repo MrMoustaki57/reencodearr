@@ -437,6 +437,24 @@ E-AC3. Réglage : Paramètres → Remplacement, « Ajouter une piste audio compa
 La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
 fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
 
+### Hub 1.43.0 : PC GPU réveillé à la demande
+
+Pour un PC GPU partagé avec d'autres programmes, qui dort quand personne n'en a besoin (service de réveil
+`niaflyx-reveil`, Wake-on-LAN). C'est le hub qui demande le PC, jamais l'agent : un PC endormi ne peut rien demander.
+
+- Réglage : Paramètres → Réseau et agents, « Adresse du service de réveil » (par exemple `http://192.168.1.121:18106`),
+  puis dans les réglages du host, la case « PC réveillé à la demande ».
+- Toutes les 30 s, le hub regarde s'il a du travail pour ce PC : un fichier en cours (réservé, en encodage ou en
+  envoi), ou un fichier en file qu'il pourrait prendre (file non en pause, host actif avec un GPU coché, dans sa plage
+  horaire, taille acceptée). Si oui : `POST /besoin` (client `reencodearr`, durée 900 s), renouvelé toutes les 5 min,
+  y compris pendant les transferts, qui seuls n'empêchent pas la veille. Si non : `POST /fini`, une fois.
+- L'agent reprend seul au réveil du PC : il redemande du travail au hub.
+- Le hub n'endort jamais le PC et n'envoie pas de Wake-on-LAN : c'est le service qui décide, quand plus aucun
+  programme n'a besoin du PC.
+- L'onglet Hosts affiche « En veille », « Réveil en cours » ou « Réveil en échec » au lieu de « Hors ligne ». Un PC en
+  veille ne déclenche pas d'alerte « hors ligne » ; un PC qui ne se réveille pas (3 min sans réponse) envoie une
+  alerte, une fois par jour au plus.
+
 ### Hub 1.42.1 / agent 1.17.1 : sous-titres ARIB, jaquettes, sources illisibles
 
 - Les sous-titres que le MKV ne peut pas contenir (ARIB des enregistrements TV japonais en .ts, télétexte DVB) sont ignorés par l'agent **et** par le contrôle du hub. Avant, le hub les comptait et refusait un résultat sain (« sous-titres 1 -> 0 », One Piece).

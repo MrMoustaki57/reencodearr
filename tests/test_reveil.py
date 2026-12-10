@@ -119,6 +119,10 @@ assert hv['waking'] is True
 db.run('UPDATE hosts SET last_seen=? WHERE id=?', (time.time() - 3600, gpu))
 wake._STATE['woke'] = time.time() - wake.GRACE_S - 1
 assert any(k.startswith('off-%d-' % gpu) for k in notify.check())
+saved = dict(wake._STATE)
+wake.reset()
+assert wake.asleep(db.one('SELECT * FROM hosts WHERE id=?', (gpu,))), 'hub redemarre, etat pas encore lu : on attend'
+wake._STATE.update(saved)
 print('  ok  : reveil de verification : pas d alerte pendant 10 min, ni « de nouveau en ligne » ; agent muet ensuite : alerte')
 
 SVC['etat'] = 'echec'

@@ -443,6 +443,8 @@ fichiers étaient refusés à la vérification (« langues audio differentes »)
   son agent met un moment à redonner signe de vie. Le hub n'envoie plus « hors ligne » pendant les 10 min qui suivent
   le réveil, ni donc « de nouveau en ligne » juste après. L'onglet Hosts affiche « Réveil en cours ».
 - Un PC allumé depuis plus de 10 min dont l'agent reste muet est toujours signalé : c'est une vraie panne.
+- Juste après un redémarrage du hub, il attend sa première lecture de l'état du PC (30 s au plus) avant de juger un PC
+  réveillé à la demande « hors ligne ».
 
 ### Hub 1.43.0 : PC GPU réveillé à la demande
 

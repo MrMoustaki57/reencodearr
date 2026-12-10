@@ -187,7 +187,12 @@ def asleep(h, now=None):
     """Host endormi par le service, en train de se reveiller, ou reveille depuis moins de GRACE_S : pas une panne.
     Etat recent seulement. Un PC allume depuis plus de GRACE_S dont l'agent reste muet est bien signale."""
     now = now or time.time()
-    if not is_wake_host(h) or now - _STATE['checked'] >= 5 * 60:
+    if not is_wake_host(h):
+        return False
+    if not _STATE['checked']:
+        # hub tout juste redemarre, etat pas encore lu : on attend la premiere lecture (30 s au plus)
+        return bool(conf()[0])
+    if now - _STATE['checked'] >= 5 * 60:
         return False
     return _STATE['etat'] in SLEEPING or waking(now)
 

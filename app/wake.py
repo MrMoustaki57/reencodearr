@@ -14,7 +14,8 @@ C'est le hub qui demande, pas l'agent : un PC endormi ne peut rien demander. Les
   - besoin : POST /besoin tout de suite, puis renouvele toutes les RENEW_S (il expire seul apres DUREE_S) ;
   - plus de besoin : POST /fini, une fois ;
   - GET /api/status : etat du PC (allume, veille, reveil, echec), affiche dans l'onglet Hosts ; un PC en veille
-    n'est pas « hors ligne » pour les alertes.
+    n'est pas « hors ligne » pour les alertes, ni pendant GRACE_S apres son reveil (reveil de verification toutes
+    les 2 h, reveil demande par un autre programme) : l'agent met un moment a redonner signe de vie.
 L'agent reprend seul quand le PC se reveille : il redemande du travail au hub, rien a attendre de ce cote.
 """
 import json
@@ -30,9 +31,13 @@ DUREE_S = 900
 TIMEOUT = 8
 ETATS = ('allume', 'veille', 'reveil', 'echec')
 SLEEPING = ('veille', 'reveil')
+# apres un reveil, l'agent met un moment a redonner signe de vie (reprise du systeme, du conteneur, du reseau) :
+# pas d'alerte « hors ligne » pendant ce delai (hub 1.43.1)
+GRACE_S = 10 * 60
 
 _LOCK = threading.Lock()
-_STATE = {'need': None, 'sent': 0.0, 'why': '', 'etat': None, 'etat_t': 0.0, 'error': '', 'errors': {}, 'checked': 0.0}
+_STATE = {'need': None, 'sent': 0.0, 'why': '', 'etat': None, 'etat_t': 0.0, 'error': '', 'errors': {}, 'checked': 0.0,
+          'woke': 0.0}
 
 
 def conf(s=None):
@@ -160,6 +165,8 @@ def tick(now=None):
             etat = _etat_of(_call('GET', url + '/api/status'))
             if etat != _STATE['etat']:
                 _STATE['etat_t'] = now
+                if etat == 'allume' and _STATE['etat'] in SLEEPING + ('echec',):
+                    _STATE['woke'] = now
                 if _STATE['etat'] is not None:
                     journal.info('wake', 'PC : %s -> %s' % (_STATE['etat'], etat))
             _STATE.update(etat=etat, checked=now)
@@ -170,10 +177,19 @@ def tick(now=None):
     return done
 
 
-def asleep(h, now=None):
-    """Host endormi par le service (ou en train de se reveiller) : pas une panne. Etat recent seulement."""
+def waking(now=None):
+    """PC reveille depuis moins de GRACE_S : son agent n'a peut-etre pas encore redonne signe de vie."""
     now = now or time.time()
-    return is_wake_host(h) and _STATE['etat'] in SLEEPING and now - _STATE['checked'] < 5 * 60
+    return _STATE['etat'] == 'allume' and bool(_STATE['woke']) and now - _STATE['woke'] < GRACE_S
+
+
+def asleep(h, now=None):
+    """Host endormi par le service, en train de se reveiller, ou reveille depuis moins de GRACE_S : pas une panne.
+    Etat recent seulement. Un PC allume depuis plus de GRACE_S dont l'agent reste muet est bien signale."""
+    now = now or time.time()
+    if not is_wake_host(h) or now - _STATE['checked'] >= 5 * 60:
+        return False
+    return _STATE['etat'] in SLEEPING or waking(now)
 
 
 def failed(now=None):
@@ -186,12 +202,12 @@ def view(h):
         return None
     url, _ = conf()
     return {'configured': bool(url), 'etat': _STATE['etat'], 'since': _STATE['etat_t'] or None,
-            'need': bool(_STATE['need']), 'why': _STATE['why'], 'error': _STATE['error']}
+            'waking': waking(), 'need': bool(_STATE['need']), 'why': _STATE['why'], 'error': _STATE['error']}
 
 
 def reset():
     """Etat remis a zero (tests)."""
-    _STATE.update(need=None, sent=0.0, why='', etat=None, etat_t=0.0, error='', errors={}, checked=0.0)
+    _STATE.update(need=None, sent=0.0, why='', etat=None, etat_t=0.0, error='', errors={}, checked=0.0, woke=0.0)
 
 
 def loop():

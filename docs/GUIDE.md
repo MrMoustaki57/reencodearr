@@ -437,6 +437,15 @@ E-AC3. Réglage : Paramètres → Remplacement, « Ajouter une piste audio compa
 La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
 fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
 
+### Hub 1.43.1 : pas d'alerte au réveil du PC GPU
+
+- Quand le PC GPU vient de se réveiller (réveil de vérification toutes les 2 h, ou demandé par un autre programme),
+  son agent met un moment à redonner signe de vie. Le hub n'envoie plus « hors ligne » pendant les 10 min qui suivent
+  le réveil, ni donc « de nouveau en ligne » juste après. L'onglet Hosts affiche « Réveil en cours ».
+- Un PC allumé depuis plus de 10 min dont l'agent reste muet est toujours signalé : c'est une vraie panne.
+- Juste après un redémarrage du hub, il attend sa première lecture de l'état du PC (30 s au plus) avant de juger un PC
+  réveillé à la demande « hors ligne ».
+
 ### Hub 1.43.0 : PC GPU réveillé à la demande
 
 Pour un PC GPU partagé avec d'autres programmes, qui dort quand personne n'en a besoin (service de réveil

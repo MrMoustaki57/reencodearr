@@ -95,8 +95,35 @@ sent = notify.check()
 assert ('off-%d' % gpu) not in ' '.join(sent) and any(k.startswith('off-%d-' % other) for k in sent), sent
 SVC['etat'] = 'allume'
 wake.tick()
+wake._STATE['woke'] = time.time() - wake.GRACE_S - 1      # allume depuis plus de 10 min
 assert any(k.startswith('off-%d-' % gpu) for k in notify.check())
-print('  ok  : PC en veille : pas d alerte hors ligne ; PC allume et muet : alerte')
+print('  ok  : PC en veille : pas d alerte hors ligne ; PC allume depuis 10 min et muet : alerte')
+
+# reveil de verification (toutes les 2 h) : PC allume, agent pas encore revenu ; pas d'alerte pendant 10 min
+# (cas reel du 10/12 23:49 : « hors ligne » puis « de nouveau en ligne » une minute plus tard)
+notify._STATE['offline'].clear()
+SVC['etat'] = 'veille'
+wake.tick()
+assert not [k for k in notify.check() if k.startswith('off-%d-' % gpu)]
+SVC['etat'] = 'allume'
+t0 = time.time()
+wake.tick(t0)
+assert wake.waking(t0) and wake.asleep(db.one('SELECT * FROM hosts WHERE id=?', (gpu,)), t0)
+sent = notify.check()
+assert not [k for k in sent if k.startswith(('off-%d-' % gpu, 'on-%d-' % gpu))], sent
+db.run('UPDATE hosts SET last_seen=? WHERE id=?', (time.time(), gpu))
+assert not [k for k in notify.check() if k.startswith('on-%d-' % gpu)], 'pas de « de nouveau en ligne » apres un reveil normal'
+hv = wake.view(db.one('SELECT * FROM hosts WHERE id=?', (gpu,)))
+assert hv['waking'] is True
+# agent toujours muet 10 min apres le reveil : vraie panne
+db.run('UPDATE hosts SET last_seen=? WHERE id=?', (time.time() - 3600, gpu))
+wake._STATE['woke'] = time.time() - wake.GRACE_S - 1
+assert any(k.startswith('off-%d-' % gpu) for k in notify.check())
+saved = dict(wake._STATE)
+wake.reset()
+assert wake.asleep(db.one('SELECT * FROM hosts WHERE id=?', (gpu,))), 'hub redemarre, etat pas encore lu : on attend'
+wake._STATE.update(saved)
+print('  ok  : reveil de verification : pas d alerte pendant 10 min, ni « de nouveau en ligne » ; agent muet ensuite : alerte')
 
 SVC['etat'] = 'echec'
 wake.tick()

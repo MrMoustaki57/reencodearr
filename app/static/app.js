@@ -629,6 +629,7 @@ function agoText(t) {
 function hostState(hs) {
   const w = hs.wake;
   if (!hs.online && w && w.etat === 'veille') return { cls: 'off', label: 'En veille', title: 'PC endormi par le service de réveil : il est réveillé dès qu\'un fichier l\'attend' };
+  if (!hs.online && w && w.waking) return { cls: 'work', label: 'Réveil en cours', title: 'PC tout juste réveillé : l\'agent reprend contact' };
   if (!hs.online && w && w.etat === 'reveil') return { cls: 'work', label: 'Réveil en cours', title: 'le service de réveil allume le PC' + (w.why ? ' (' + w.why + ')' : '') };
   if (!hs.online && w && w.etat === 'echec') return { cls: 'warn', label: 'Réveil en échec', title: 'le PC n\'a pas répondu au réveil après 3 min' };
   if (!hs.online) return { cls: 'off', label: 'Hors ligne', title: 'aucun signe de vie de l\'agent' + (hs.last_seen ? ' depuis ' + new Date(hs.last_seen * 1000).toLocaleString('fr-FR') : '') };

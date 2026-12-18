@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import agents, arrguard, backup, bandwidth, config, db, jobs, journal, library, metrics, notify, posters, pretest, radarr, retry, security, sonarr, space, vmaf, wake
+from . import agents, arrguard, backup, bandwidth, config, db, jobs, journal, library, metrics, notify, posters, pretest, publicapi, radarr, retry, security, sonarr, space, vmaf, wake
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AGENT_FILE = os.path.join(os.path.dirname(HERE), 'agent', 'agent.py')
@@ -38,6 +38,8 @@ async def lifespan(app):
     # Installation existante (compte deja cree avant l'assistant) : on ne le propose pas.
     if security.has_users() and not db.has_setting('setup_done'):
         db.set_settings({'setup_done': True})
+    if publicapi.ensure_key():
+        journal.info('auth', "cle d'API lecture creee (Parametres > API pour les outils tiers)")
     if security.ensure_admin(config.ADMIN_USER, config.ADMIN_PASSWORD):
         journal.info('auth', 'compte %s cree depuis ADMIN_PASSWORD' % config.ADMIN_USER)
     if not security.has_users():
@@ -61,6 +63,7 @@ async def lifespan(app):
     retry.start_background()
     pretest.start_background()
     wake.start_background()
+    publicapi.start_background()
     yield
     try:                    # arret du hub : les annonces Jellyfin groupees en attente partent quand meme
         await asyncio.wait_for(asyncio.to_thread(bandwidth.flush_refresh, None, True), 30)
@@ -126,6 +129,20 @@ def agent(request: Request):
         journal.info('agent', '%s utilise son nouveau jeton : l ancien sera refuse dans 10 minutes' % row['name'])
     db.run('UPDATE hosts SET last_seen=? WHERE id=?', (time.time(), row['id']))
     return row
+
+
+def reader(request: Request):
+    """API /api/v1 (lecture seule, outils tiers) : cle d'API lecture (en-tete X-Api-Key ou ?apikey=), ou session de
+    l'interface. Seules des routes GET l'utilisent : la cle ne donne acces a aucune action ni aux reglages."""
+    given = publicapi.given_key(request)
+    if given:
+        if publicapi.key_ok(given):
+            return 'apikey'
+        raise HTTPException(401, "cle d'API invalide")
+    user = security.session_user(request.cookies.get(COOKIE))
+    if not user:
+        raise HTTPException(401, "cle d'API manquante (en-tete X-Api-Key ou parametre apikey)")
+    return user
 
 
 MAX_JSON = 2 << 20      # aucun corps JSON legitime (reglages, fichier de configuration importe) n'approche 2 Mo
@@ -850,6 +867,102 @@ def stats(user=Depends(ui)):
                  'eta_s': int(todo['s'] / rate) if rate else None},
         'rate_gb_per_hour': round(rate * 3600 / 1e9, 1) if rate else None,
     }
+
+
+# ------------------------------------------------------------------ API pour les outils tiers (lecture seule)
+def _agent_state(h):
+    """Etat d'un agent en un mot (codes stables pour les outils tiers, meme logique que l'onglet Hosts)."""
+    v = _host_view(h, '')
+    w = v['wake'] or {}
+    if not v['online']:
+        if w.get('etat') == 'veille':
+            return 'sleeping'
+        if w.get('waking') or w.get('etat') == 'reveil':
+            return 'waking'
+        return 'offline'
+    if v['update']['updating'] or v['update']['draining']:
+        return 'updating'
+    if v['running']:
+        return 'paused' if (v['waiting'] or '').startswith('jeu en cours') else 'working'
+    if not v['enabled']:
+        return 'disabled'
+    if v['waiting']:
+        return 'paused'
+    return 'available'
+
+
+@app.get('/api/v1/status')
+def v1_status(who=Depends(reader)):
+    agents_out = []
+    for h in db.q('SELECT * FROM hosts ORDER BY name'):
+        info = json.loads(h['info'] or '{}')
+        n = db.one("SELECT COUNT(*) c FROM jobs WHERE host_id=? AND status IN ('claimed','encoding','uploading')",
+                   (h['id'],))['c']
+        agents_out.append({'name': h['name'], 'state': _agent_state(h), 'enabled': bool(h['enabled']),
+                           'online': bool(h['last_seen'] and time.time() - h['last_seen'] < 45),
+                           'version': info.get('version'), 'running': n,
+                           'lastSeen': publicapi._ts(h['last_seen'])})
+    return {'appName': 'Reencodearr', 'version': config.VERSION, 'paused': db.get_settings()['paused'],
+            'queued': _queued(), 'agents': agents_out}
+
+
+@app.get('/api/v1/items')
+def v1_items(request: Request, who=Depends(reader)):
+    kind = request.query_params.get('type') or None
+    if kind not in (None, 'movie', 'episode'):
+        raise HTTPException(400, 'type : movie ou episode')
+    since = publicapi.parse_since(request.query_params.get('since'))
+    if since is None:
+        raise HTTPException(400, 'since : date ISO 8601 (2026-12-01 ou 2026-12-01T20:00:00Z) ou horodatage Unix')
+    return publicapi.items(kind, since)
+
+
+@app.get('/api/v1/items/{source}/{arr_id}')
+def v1_item(source: str, arr_id: int, who=Depends(reader)):
+    if source not in ('radarr', 'sonarr'):
+        raise HTTPException(400, 'source : radarr ou sonarr')
+    it = publicapi.item(source, arr_id)
+    if not it:
+        raise HTTPException(404, 'pas reencode')
+    return it
+
+
+@app.get('/api/v1/stats')
+def v1_stats(who=Depends(reader)):
+    return publicapi.stats()
+
+
+@app.get('/api/v1/queue')
+def v1_queue(request: Request, who=Depends(reader)):
+    try:
+        limit = max(1, min(int(request.query_params.get('limit') or 200), 5000))
+    except ValueError:
+        raise HTTPException(400, 'limit : nombre entier')
+    names = {h['id']: h['name'] for h in db.q('SELECT id,name FROM hosts')}
+    rows = db.q("SELECT * FROM jobs WHERE status IN ('queued','claimed','encoding','uploading','verifying') "
+                "ORDER BY " + jobs.order_sql() + " LIMIT ?", (limit,))
+    codecs = {r['path']: r['codec'] for r in db.q(
+        "SELECT e.path, e.codec FROM episodes e JOIN jobs j ON j.path=e.path WHERE j.status IN "
+        "('queued','claimed','encoding','uploading','verifying')")}
+    running = db.one("SELECT COUNT(*) c FROM jobs WHERE status IN ('claimed','encoding','uploading','verifying')")['c']
+    return {'paused': db.get_settings()['paused'], 'queued': _queued(), 'running': running,
+            'items': [{'id': r['id'], 'type': 'movie' if library.is_movie(r['path']) else 'episode',
+                       'title': library.display(r['series']), 'path': library.abs_path(r['path']),
+                       'status': r['status'], 'progress': r['progress'], 'phase': r['phase'],
+                       'host': names.get(r['host_id']), 'sizeBefore': r['src_size'],
+                       'codecBefore': codecs.get(r['path']), 'priority': bool(r['urgent']),
+                       'startedAt': publicapi._ts(r['started']) if r['status'] != 'queued' else None}
+                      for r in rows]}
+
+
+@app.get('/api/apikey')
+def apikey_get(user=Depends(ui)):
+    return {'key': publicapi.read_key()}
+
+
+@app.post('/api/apikey/regenerate')
+def apikey_regenerate(user=Depends(ui)):
+    return {'key': publicapi.regenerate()}
 
 
 # ------------------------------------------------------------------ parametres

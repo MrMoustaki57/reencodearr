@@ -1132,8 +1132,10 @@ def finalize(job_id):
     db.run('DELETE FROM episodes WHERE path IN (?,?)', (j['path'], new_rel))
     db.run('INSERT INTO episodes(path,series,size,mtime,probe,codec) VALUES(?,?,?,?,?,?)',
            (new_rel, group, nst.st_size, int(nst.st_mtime), json.dumps(sb), 'hevc'))
-    db.run("UPDATE jobs SET status='done',finished=?,error='',out_size=? WHERE id=?",
-           (time.time(), nst.st_size, job_id))
+    db.run("UPDATE jobs SET status='done',finished=?,error='',out_size=?,out_path=?,src_codec=? WHERE id=?",
+           (time.time(), nst.st_size, new_rel, sa['codec'], job_id))
+    # l'identifiant Sonarr / Radarr du fichier change avec le remplacement : il sera relu (API tiers)
+    db.run('DELETE FROM arr_links WHERE path IN (?,?)', (j['path'], new_rel))
     journal.info('replace', 'job %d OK : %s -> %s (%.2f -> %.2f Go, %+.0f %%), original %s' % (
         job_id, os.path.basename(j['path']), target_name, st.st_size / 1e9, nst.st_size / 1e9, -gain,
         'conserve en quarantaine' if s['replace_mode'] == 'quarantine' else 'supprime'))

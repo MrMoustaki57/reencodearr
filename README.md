@@ -42,6 +42,67 @@ Pour un agent en Docker (machine Linux avec le NVIDIA Container Toolkit), utilis
 Audio, sous-titres et chapitres sont copiés tels quels (sauf les sous-titres dont le codec est inconnu de FFmpeg, qu'il ne sait pas écrire, et les jaquettes intégrées). L'onglet **Statistiques** montre l'espace gagné.
 Plus de détails : [guide complet](docs/GUIDE.md).
 
+## API pour les outils tiers (lecture seule)
+
+Pour Leanarr, Homepage ou un script, le hub (1.44.0 ou plus récent) expose une petite API JSON en lecture seule,
+comme celle de Sonarr et Radarr.
+
+- **Clé d'API** : créée au premier démarrage, visible dans **Paramètres → API pour les outils tiers**, avec un bouton
+  « Régénérer » (l'ancienne clé est alors refusée tout de suite).
+- Elle se passe dans l'en-tête `X-Api-Key` (conseillé) ou en paramètre `?apikey=` (pratique pour un widget, mais elle
+  apparaît alors dans les journaux d'accès).
+- Elle n'ouvre **que** les routes `GET /api/v1/*` ci-dessous : aucune action, aucun réglage, aucune autre route de
+  l'interface. Une session web ouverte (cookie) peut aussi les lire.
+- Ces routes ne passent pas par le relais des hosts à distance : seulement sur le réseau local.
+
+| Route | Réponse |
+| --- | --- |
+| `GET /api/v1/status` | `appName`, `version`, `paused`, `queued`, et `agents` : `name`, `state` (`working`, `available`, `paused`, `disabled`, `updating`, `offline`, `sleeping`, `waking`), `online`, `enabled`, `version`, `running`, `lastSeen` |
+| `GET /api/v1/items?type=movie\|episode&since=<date>` | Liste des fichiers réencodés (du plus ancien au plus récent). `type` et `since` sont facultatifs ; `since` : date ISO 8601 (`2026-12-01`, `2026-12-01T20:00:00Z`) ou horodatage Unix |
+| `GET /api/v1/items/{source}/{arrId}` | La fiche d'un seul titre (`source` = `radarr` ou `sonarr`), ou **404** s'il n'a pas été réencodé |
+| `GET /api/v1/stats` | `items`, `movies`, `episodes`, `sizeBefore`, `sizeAfter`, `saved` (octets), `savedPercent`, `vmafAverage`, `vmafMeasured` |
+| `GET /api/v1/queue?limit=200` | `paused`, `queued`, `running`, et `items` : ce qui est en cours puis en attente, dans l'ordre de passage |
+
+Une fiche de `items` :
+
+```json
+{
+  "source": "sonarr", "arrId": 1001, "type": "episode", "title": "Lost",
+  "path": "/series/Lost/Season 01/Lost - S01E01 - HEVC.mkv",
+  "arrPath": "/tv/Lost/Season 01/Lost - S01E01 - HEVC.mkv",
+  "originalPath": "/series/Lost/Season 01/Lost - S01E01 - x264-GRP.mkv",
+  "sizeBefore": 2147483648, "sizeAfter": 644245094, "savedPercent": 70.0,
+  "codecBefore": "h264", "codecAfter": "hevc",
+  "resolution": "1080p", "width": 1920, "height": 1080,
+  "audioLanguages": ["fre", "eng"], "vmaf": 95.12,
+  "finishedAt": "2026-12-17T21:04:11Z"
+}
+```
+
+- `arrId` : `episodeFileId` pour Sonarr, `movieId` pour Radarr. Le hub relie les fichiers à Sonarr et Radarr toutes les
+  10 min (et revoit chaque lien toutes les 6 h) : un fichier tout juste remplacé reçoit son identifiant dans les
+  15 min environ. Il reste `null` si Sonarr ou Radarr ne connaissent pas le fichier (bonus d'un film, série absente).
+- `path` est le chemin vu par le hub, `arrPath` celui vu par Sonarr ou Radarr.
+- `vmaf` : mesuré sur 1 fichier sur 20 seulement (réglage VMAF), sinon `null`. `codecBefore` est `null` pour les
+  fichiers réencodés avant la version 1.44.0 (le hub ne le gardait pas).
+- Un fichier remplacé depuis par Sonarr ou Radarr (autre version téléchargée) n'apparaît plus.
+
+Exemples :
+
+```bash
+KEY=la-cle-copiee-dans-les-parametres
+curl -s -H "X-Api-Key: $KEY" http://IP-DU-SERVEUR:8095/api/v1/status
+curl -s -H "X-Api-Key: $KEY" "http://IP-DU-SERVEUR:8095/api/v1/items?type=movie&since=2026-12-01"
+curl -s -H "X-Api-Key: $KEY" http://IP-DU-SERVEUR:8095/api/v1/items/radarr/31     # 404 : pas réencodé
+curl -s "http://IP-DU-SERVEUR:8095/api/v1/stats?apikey=$KEY"
+```
+
+Les erreurs répondent `{"detail": "..."}` avec le code HTTP : 401 (clé absente ou fausse), 400 (paramètre invalide),
+404.
+
+Le hub continue de poser l'étiquette `reencodearr` et les profils « … - Reencodage protege » dans Sonarr et Radarr
+(voir le [guide](docs/GUIDE.md)) : un outil comme Leanarr peut s'en servir pour protéger ces titres sans appeler l'API.
+
 ## Prérequis
 
 - **Docker** sur la machine du hub, avec accès en écriture aux dossiers des séries et des films.

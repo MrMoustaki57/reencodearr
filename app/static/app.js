@@ -981,6 +981,10 @@ async function loadSettings() {
     <div id="sessList" class="muted">…</div>
     <div><button class="btn small" id="sess_close">Fermer les autres sessions</button></div>
     <p class="hint">Les connexions, les échecs et toute connexion depuis une adresse jamais vue sont notés dans le Journal (source « auth »).</p></div>
+  <div class="card"><h3>API pour les outils tiers</h3>
+    <label>Clé d'API (lecture seule) <input id="api_key" type="password" readonly autocomplete="off" value=""></label>
+    <div class="presets"><button class="btn small" id="api_show">Afficher</button><button class="btn small" id="api_copy">Copier</button><button class="btn small" id="api_regen">Régénérer</button></div>
+    <p class="hint">Pour Leanarr, Homepage ou un script : routes <code>GET /api/v1/status</code>, <code>/api/v1/items</code>, <code>/api/v1/stats</code> et <code>/api/v1/queue</code>, avec la clé dans l'en-tête <code>X-Api-Key</code> (ou <code>?apikey=</code>). Elle ne permet que de lire : aucune action, aucun réglage. Détails dans le README.</p></div>
   <div class="card"><h3>Copie de la base sur un second support</h3>
     <label>Dossier de copie (dans le conteneur) <input id="bc_dir" placeholder="/backup-copy" value="${esc((s.backup_copy || {}).dir || '')}"></label>
     <label>Copies gardées <input id="bc_keep" type="number" min="1" max="30" value="${(s.backup_copy || {}).keep ?? 4}"></label>
@@ -996,6 +1000,7 @@ async function loadSettings() {
     <div><button class="btn small" id="setup_again">Relancer l'assistant</button></div></div>
   <div class="savebar"><span class="hint">Les réglages d'encodage s'appliquent aux prochains fichiers mis en file.</span><button class="btn primary" id="saveAll">Enregistrer les paramètres</button></div>`;
   loadSessions().catch(() => {});
+  api('GET', '/api/apikey').then(r => { $('#api_key').value = r.key || ''; }).catch(() => {});
 }
 $('#settingsForm').onclick = async e => {
   const id = e.target.id;
@@ -1058,6 +1063,16 @@ $('#settingsForm').onclick = async e => {
       await api('POST', '/api/settings/notify-test'); toast('Message de test envoyé : vérifiez WhatsApp.', 6000);
     }
     if (id === 'po_clear') { const r = await api('DELETE', '/api/posters/cache'); toast(r.removed + ' fichier(s) du cache supprimé(s)'); S.hash.library = ''; }
+    if (id === 'api_show') { const k = $('#api_key'); k.type = k.type === 'password' ? 'text' : 'password'; e.target.textContent = k.type === 'password' ? 'Afficher' : 'Masquer'; }
+    if (id === 'api_copy') {
+      const k = $('#api_key').value;
+      try { await navigator.clipboard.writeText(k); toast('Clé copiée'); }
+      catch (err) { const el = $('#api_key'); el.type = 'text'; el.select(); toast('Copie impossible ici : la clé est sélectionnée, faites Ctrl+C', 6000); }
+    }
+    if (id === 'api_regen') {
+      if (!await ask('Régénérer la clé d\'API', 'Une nouvelle clé est créée et <b>l\'ancienne est refusée tout de suite</b> : les outils qui l\'utilisent (Leanarr, Homepage…) devront recevoir la nouvelle.', 'Régénérer', true)) return;
+      const r = await api('POST', '/api/apikey/regenerate'); $('#api_key').value = r.key; toast('Nouvelle clé créée');
+    }
     if (id === 'sess_close') {
       const r = await api('POST', '/api/sessions/close-others'); toast(r.closed + ' autre(s) session(s) fermée(s)'); loadSessions();
     }

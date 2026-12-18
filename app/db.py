@@ -111,6 +111,9 @@ CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, batch, id);
 CREATE INDEX IF NOT EXISTS jobs_path ON jobs(path, id);
 CREATE INDEX IF NOT EXISTS jobs_finished ON jobs(finished);
 CREATE INDEX IF NOT EXISTS logs_source ON logs(source);
+CREATE TABLE IF NOT EXISTS arr_links(
+  path TEXT PRIMARY KEY, source TEXT NOT NULL, arr_id INTEGER, arr_path TEXT, checked REAL);
+CREATE INDEX IF NOT EXISTS arr_links_id ON arr_links(source, arr_id);
 """
 
 
@@ -156,6 +159,11 @@ def init(path):
     if 'pretest' not in {r[1] for r in _conn.execute('PRAGMA table_info(jobs)')}:     # hub 1.40.0 : test source
         # NULL : pas encore teste ; 1 : source lisible ou sans risque ; 0 : abimee ; 2 : relance, pas de test
         _conn.execute('ALTER TABLE jobs ADD COLUMN pretest INTEGER')
+    if 'out_path' not in {r[1] for r in _conn.execute('PRAGMA table_info(jobs)')}:    # hub 1.44.0 : API tiers
+        # out_path : fichier reencode (chemin relatif, apres renommage) ; src_codec : codec video d'origine
+        _conn.execute('ALTER TABLE jobs ADD COLUMN out_path TEXT')
+        _conn.execute('ALTER TABLE jobs ADD COLUMN src_codec TEXT')
+    _conn.execute('CREATE INDEX IF NOT EXISTS jobs_out ON jobs(out_path) WHERE out_path IS NOT NULL')
     if 'ip' not in {r[1] for r in _conn.execute('PRAGMA table_info(sessions)')}:   # hub 1.21.0 : sessions ouvertes
         for col in ('ip TEXT', 'agent TEXT', 'created REAL', 'last_seen REAL'):
             _conn.execute('ALTER TABLE sessions ADD COLUMN ' + col)

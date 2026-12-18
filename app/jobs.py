@@ -134,6 +134,32 @@ def _enqueue_group(name, kept, retry_bad, rep):
             rep['already_queued'] += 1
 
 
+def enqueue_file(path):
+    """Met un seul fichier en file (demande d'un outil tiers acceptee, hub 1.44.0). Renvoie (id du job, '') ou
+    (None, raison). Une demande validee a la main passe outre un ancien refus « deja compact »."""
+    e = db.one('SELECT path,series,size,mtime,codec,bad,probe FROM episodes WHERE path=?', (path,))
+    if not e:
+        return None, 'fichier introuvable dans la bibliotheque'
+    if group_mode(e['series']) == 'never':
+        return None, 'serie / film marque « ne jamais reencoder »'
+    if e['probe'] is None:
+        return None, 'fichier pas encore analyse, reessayez dans quelques minutes'
+    if e['codec'] in config.HEVC_CODECS:
+        return None, 'deja en HEVC'
+    if e['codec'] in config.kept_codecs(db.get_settings()):
+        return None, 'codec deja compact (%s) : laisse tel quel' % e['codec']
+    if not e['codec'] or e['bad']:
+        return None, 'fichier marque defectueux'
+    try:
+        with db.tx():
+            batch = _batch_for(e['series'])
+            jid = db.run('INSERT INTO jobs(path,series,batch,status,created,src_size,src_mtime) VALUES(?,?,?,?,?,?,?)',
+                         (e['path'], e['series'], batch, 'queued', time.time(), e['size'], e['mtime']))
+    except sqlite3.IntegrityError:
+        return None, 'deja en file'
+    return jid, ''
+
+
 def cancel_series(series_names):
     n = 0
     for name in series_names:
@@ -1132,8 +1158,10 @@ def finalize(job_id):
     db.run('DELETE FROM episodes WHERE path IN (?,?)', (j['path'], new_rel))
     db.run('INSERT INTO episodes(path,series,size,mtime,probe,codec) VALUES(?,?,?,?,?,?)',
            (new_rel, group, nst.st_size, int(nst.st_mtime), json.dumps(sb), 'hevc'))
-    db.run("UPDATE jobs SET status='done',finished=?,error='',out_size=? WHERE id=?",
-           (time.time(), nst.st_size, job_id))
+    db.run("UPDATE jobs SET status='done',finished=?,error='',out_size=?,out_path=?,src_codec=? WHERE id=?",
+           (time.time(), nst.st_size, new_rel, sa['codec'], job_id))
+    # l'identifiant Sonarr / Radarr du fichier change avec le remplacement : il sera relu (API tiers)
+    db.run('DELETE FROM arr_links WHERE path IN (?,?)', (j['path'], new_rel))
     journal.info('replace', 'job %d OK : %s -> %s (%.2f -> %.2f Go, %+.0f %%), original %s' % (
         job_id, os.path.basename(j['path']), target_name, st.st_size / 1e9, nst.st_size / 1e9, -gain,
         'conserve en quarantaine' if s['replace_mode'] == 'quarantine' else 'supprime'))

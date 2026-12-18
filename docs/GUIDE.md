@@ -437,6 +437,21 @@ E-AC3. Réglage : Paramètres → Remplacement, « Ajouter une piste audio compa
 La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
 fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
 
+### Hub 1.44.0 : API en lecture pour les outils tiers
+
+- Clé d'API « lecture » créée au premier démarrage (Paramètres → API pour les outils tiers, bouton « Régénérer »),
+  acceptée dans l'en-tête `X-Api-Key` ou en `?apikey=`, seulement sur `GET /api/v1/status`, `/items`,
+  `/items/{source}/{arrId}`, `/stats` et `/queue`. Elle ne donne accès à aucune action ni aux réglages. Détails et
+  exemples `curl` : [README](../README.md#api-pour-les-outils-tiers-lecture-seule).
+- Le hub garde maintenant le nom du fichier réencodé et le codec d'origine de chaque encodage. Les fichiers réencodés
+  avant 1.44.0 sont retrouvés au démarrage (codec d'origine inconnu).
+- Toutes les 10 min, il relie les fichiers réencodés à Sonarr (`episodeFileId`) et Radarr (`movieId`) : un seul
+  appel par série à relier, et chaque lien est revu toutes les 6 h.
+- Clé « écriture » séparée : un outil tiers propose un réencodage (`POST /api/v1/requests {source, arrId}`) au lieu
+  d'un téléchargement. La demande attend dans l'onglet File (« Accepter » / « Refuser ») et une alerte s'affiche
+  dans l'en-tête : rien n'est lancé sans accord. Une session web ne peut pas créer de demande.
+- L'étiquette `reencodearr` et les profils « … - Reencodage protege » ne changent pas.
+
 ### Hub 1.43.1 : pas d'alerte au réveil du PC GPU
 
 - Quand le PC GPU vient de se réveiller (réveil de vérification toutes les 2 h, ou demandé par un autre programme),

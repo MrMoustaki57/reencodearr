@@ -134,6 +134,32 @@ def _enqueue_group(name, kept, retry_bad, rep):
             rep['already_queued'] += 1
 
 
+def enqueue_file(path):
+    """Met un seul fichier en file (demande d'un outil tiers acceptee, hub 1.44.0). Renvoie (id du job, '') ou
+    (None, raison). Une demande validee a la main passe outre un ancien refus « deja compact »."""
+    e = db.one('SELECT path,series,size,mtime,codec,bad,probe FROM episodes WHERE path=?', (path,))
+    if not e:
+        return None, 'fichier introuvable dans la bibliotheque'
+    if group_mode(e['series']) == 'never':
+        return None, 'serie / film marque « ne jamais reencoder »'
+    if e['probe'] is None:
+        return None, 'fichier pas encore analyse, reessayez dans quelques minutes'
+    if e['codec'] in config.HEVC_CODECS:
+        return None, 'deja en HEVC'
+    if e['codec'] in config.kept_codecs(db.get_settings()):
+        return None, 'codec deja compact (%s) : laisse tel quel' % e['codec']
+    if not e['codec'] or e['bad']:
+        return None, 'fichier marque defectueux'
+    try:
+        with db.tx():
+            batch = _batch_for(e['series'])
+            jid = db.run('INSERT INTO jobs(path,series,batch,status,created,src_size,src_mtime) VALUES(?,?,?,?,?,?,?)',
+                         (e['path'], e['series'], batch, 'queued', time.time(), e['size'], e['mtime']))
+    except sqlite3.IntegrityError:
+        return None, 'deja en file'
+    return jid, ''
+
+
 def cancel_series(series_names):
     n = 0
     for name in series_names:

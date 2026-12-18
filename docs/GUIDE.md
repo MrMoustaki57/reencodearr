@@ -447,6 +447,9 @@ fichiers étaient refusés à la vérification (« langues audio differentes »)
   avant 1.44.0 sont retrouvés au démarrage (codec d'origine inconnu).
 - Toutes les 10 min, il relie les fichiers réencodés à Sonarr (`episodeFileId`) et Radarr (`movieId`) : un seul
   appel par série à relier, et chaque lien est revu toutes les 6 h.
+- Clé « écriture » séparée : un outil tiers propose un réencodage (`POST /api/v1/requests {source, arrId}`) au lieu
+  d'un téléchargement. La demande attend dans l'onglet File (« Accepter » / « Refuser ») et une alerte s'affiche
+  dans l'en-tête : rien n'est lancé sans accord. Une session web ne peut pas créer de demande.
 - L'étiquette `reencodearr` et les profils « … - Reencodage protege » ne changent pas.
 
 ### Hub 1.43.1 : pas d'alerte au réveil du PC GPU

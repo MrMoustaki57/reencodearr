@@ -8,6 +8,10 @@ Les fichiers reencodes sont relies a leur fiche Sonarr (episodeFileId) ou Radarr
 (table arr_links) : un outil tiers peut ainsi demander « ce fichier a-t-il ete reencode ? » avec l'identifiant qu'il
 connait. Le lien est relu apres chaque remplacement (Sonarr donne un nouvel episodeFileId au fichier reencode) et
 toutes les 6 h. Une erreur de Sonarr / Radarr n'arrete jamais rien : le fichier reste liste, sans identifiant.
+
+Une seconde cle, « ecriture », permet a un outil tiers de PROPOSER un reencodage (POST /api/v1/requests
+{source, arrId}) au lieu d'un telechargement : la demande attend dans l'onglet File, le hub ne lance rien tant que
+personne ne l'a acceptee.
 """
 import hmac
 import json
@@ -19,7 +23,8 @@ from datetime import datetime, timezone
 
 from . import config, db, journal, library, naming, radarr, sonarr
 
-KEY_READ = 'api_read_key'       # rangee dans la table settings, hors DEFAULTS : ni exportee ni importee
+KEY_READ = 'api_read_key'       # rangees dans la table settings, hors DEFAULTS : ni exportees ni importees
+KEY_WRITE = 'api_write_key'     # demandes de reencodage (POST /api/v1/requests), jamais lancees sans validation
 PASS_S = 600                    # passe de liaison Sonarr / Radarr
 FIRST_PASS_S = 60
 RECHECK_S = 6 * 3600            # un lien deja connu est revu au bout de 6 h
@@ -29,32 +34,42 @@ STATUS = {'last': 0, 'linked': 0, 'errors': 0, 'msg': ''}
 _lock = threading.Lock()
 
 
-# ------------------------------------------------------------------ cle d'API
-def read_key():
-    r = db.one('SELECT value FROM settings WHERE key=?', (KEY_READ,))
+# ------------------------------------------------------------------ cles d'API
+def _key(name):
+    r = db.one('SELECT value FROM settings WHERE key=?', (name,))
     try:
         return json.loads(r['value']) if r else ''
     except ValueError:
         return ''
 
 
-def _store(key):
+def read_key():
+    return _key(KEY_READ)
+
+
+def write_key():
+    return _key(KEY_WRITE)
+
+
+def _store(name, key):
     db.run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-           (KEY_READ, json.dumps(key)))
+           (name, json.dumps(key)))
 
 
 def ensure_key():
-    """Cle creee au premier demarrage (et apres une base vide). Renvoie True si elle vient d'etre creee."""
-    if read_key():
-        return False
-    _store(secrets.token_hex(16))
-    return True
+    """Cles creees au premier demarrage (et apres une base vide). Renvoie True si la cle lecture vient d'etre creee."""
+    created = False
+    for name in (KEY_READ, KEY_WRITE):
+        if not _key(name):
+            _store(name, secrets.token_hex(16))
+            created = created or name == KEY_READ
+    return created
 
 
-def regenerate():
+def regenerate(kind='read'):
     key = secrets.token_hex(16)
-    _store(key)
-    journal.info('auth', "cle d'API lecture regeneree : l'ancienne est refusee")
+    _store(KEY_WRITE if kind == 'write' else KEY_READ, key)
+    journal.info('auth', "cle d'API %s regeneree : l'ancienne est refusee" % ('ecriture' if kind == 'write' else 'lecture'))
     return key
 
 
@@ -62,9 +77,21 @@ def given_key(request):
     return request.headers.get('x-api-key') or request.query_params.get('apikey') or ''
 
 
-def key_ok(given):
-    key = read_key()
+def _same(given, key):
     return bool(key and given) and hmac.compare_digest(given.encode(), key.encode())
+
+
+def key_kind(given):
+    """'write', 'read' ou None. La cle ecriture permet aussi de lire."""
+    if _same(given, write_key()):
+        return 'write'
+    if _same(given, read_key()):
+        return 'read'
+    return None
+
+
+def key_ok(given):
+    return key_kind(given) is not None
 
 
 # ------------------------------------------------------------------ fichiers reencodes
@@ -277,6 +304,133 @@ def link_pass(now=None):
             STATUS['msg'] = '%s : %s' % (library.display(g), e)
     STATUS.update(last=now, linked=linked, errors=errors)
     return linked, errors
+
+
+# ------------------------------------------------------------------ demandes de reencodage (cle ecriture)
+class RequestError(Exception):
+    def __init__(self, status, msg):
+        super().__init__(msg)
+        self.status = status
+
+
+def _hub_path(rel_candidates, basename, movie):
+    for c in rel_candidates:
+        if db.one('SELECT 1 FROM episodes WHERE path=?', (c,)):
+            return c
+    # dossier nomme autrement : par le nom du fichier, s'il est unique dans la bibliotheque concernee
+    if not basename:
+        return None
+    rows = [r['path'] for r in db.q('SELECT path FROM episodes WHERE substr(path, -?)=?', (len(basename), basename))
+            if r['path'].rsplit('/', 1)[-1] == basename and library.is_movie(r['path']) == movie]
+    return rows[0] if len(rows) == 1 else None
+
+
+def resolve(source, arr_id):
+    """Fichier du hub (chemin relatif) d'un episodeFileId Sonarr ou d'un movieId Radarr."""
+    if source == 'sonarr':
+        if not sonarr.configured():
+            raise RequestError(503, 'Sonarr non configure sur le hub')
+        try:
+            ef = sonarr._req('/api/v3/episodefile/%d' % arr_id)
+        except Exception:
+            raise RequestError(404, 'episodeFileId %d inconnu de Sonarr' % arr_id)
+        try:
+            folder = _norm_base(sonarr._req('/api/v3/series/%d' % ef['seriesId']).get('path'))
+        except Exception:
+            folder = ''
+        rel = (ef.get('relativePath') or '').replace('\\', '/').strip('/')
+        name = rel.rsplit('/', 1)[-1]
+        path = _hub_path([folder + '/' + rel] if folder else [], name, False)
+    elif source == 'radarr':
+        if not radarr.configured():
+            raise RequestError(503, 'Radarr non configure sur le hub')
+        try:
+            m = radarr._req('/api/v3/movie/%d' % arr_id)
+        except Exception:
+            raise RequestError(404, 'movieId %d inconnu de Radarr' % arr_id)
+        mf = (m or {}).get('movieFile') or {}
+        rel = (mf.get('relativePath') or '').replace('\\', '/').strip('/')
+        if not rel:
+            raise RequestError(404, 'ce film n a pas de fichier dans Radarr')
+        folder = _norm_base(m.get('path'))
+        name = rel.rsplit('/', 1)[-1]
+        path = _hub_path([config.MOVIE_PREFIX + folder + '/' + rel] if folder else [], name, True)
+    else:
+        raise RequestError(400, 'source : radarr ou sonarr')
+    if not path:
+        raise RequestError(404, 'fichier introuvable dans la bibliotheque du hub')
+    return path
+
+
+def _norm_base(p):
+    return (p or '').replace('\\', '/').rstrip('/').rsplit('/', 1)[-1]
+
+
+def request_view(r):
+    j = db.one('SELECT status, progress FROM jobs WHERE id=?', (r['job_id'],)) if r['job_id'] else None
+    return {'id': r['id'], 'source': r['source'], 'arrId': r['arr_id'], 'title': r['title'],
+            'path': library.abs_path(r['path']), 'status': r['status'], 'note': r['note'] or '',
+            'createdAt': _ts(r['created']), 'decidedAt': _ts(r['decided']),
+            'job': {'id': r['job_id'], 'status': j['status'], 'progress': j['progress']} if j else None}
+
+
+def create_request(source, arr_id):
+    """Demande en attente de validation. Renvoie (vue, creee ?). Rien n'est mis en file ici."""
+    path = resolve(source, arr_id)
+    old = db.one("SELECT * FROM api_requests WHERE path=? AND status='pending'", (path,))
+    if old:
+        return request_view(old), False
+    e = db.one('SELECT codec, series FROM episodes WHERE path=?', (path,))
+    if e['codec'] in config.HEVC_CODECS:
+        raise RequestError(409, 'deja en HEVC (reencode ou telecharge ainsi)')
+    if db.one('SELECT 1 FROM jobs WHERE path=? AND status IN %s' % ACTIVE_SQL, (path,)):
+        raise RequestError(409, 'deja en file ou en cours d encodage')
+    from . import jobs
+    if jobs.group_mode(e['series']) == 'never':
+        raise RequestError(409, 'serie / film marque « ne jamais reencoder » sur le hub')
+    title = library.display(e['series'])
+    rid = db.run("INSERT INTO api_requests(source,arr_id,path,title,status,created) VALUES(?,?,?,?,'pending',?)",
+                 (source, arr_id, path, title, time.time()))
+    journal.info('api', 'demande de reencodage (%s %d) : %s, en attente de validation' % (
+        source, arr_id, path.rsplit('/', 1)[-1]))
+    return request_view(db.one('SELECT * FROM api_requests WHERE id=?', (rid,))), True
+
+
+ACTIVE_SQL = "('queued','claimed','encoding','uploading','verifying')"
+
+
+def pending_count():
+    return db.one("SELECT COUNT(*) c FROM api_requests WHERE status='pending'")['c']
+
+
+def list_requests(status=None, limit=200):
+    if status:
+        rows = db.q('SELECT * FROM api_requests WHERE status=? ORDER BY id DESC LIMIT ?', (status, limit))
+    else:
+        rows = db.q('SELECT * FROM api_requests ORDER BY id DESC LIMIT ?', (limit,))
+    return [request_view(r) for r in rows]
+
+
+def decide(rid, accept, user=''):
+    r = db.one('SELECT * FROM api_requests WHERE id=?', (rid,))
+    if not r:
+        raise RequestError(404, 'demande inconnue')
+    if r['status'] != 'pending':
+        raise RequestError(409, 'demande deja traitee')
+    from . import jobs
+    if accept:
+        jid, why = jobs.enqueue_file(r['path'])
+        if not jid:
+            db.run("UPDATE api_requests SET status='rejected',decided=?,note=? WHERE id=?",
+                   (time.time(), 'impossible : ' + why, rid))
+            raise RequestError(409, why)
+        db.run("UPDATE api_requests SET status='accepted',decided=?,job_id=? WHERE id=?", (time.time(), jid, rid))
+        journal.info('api', 'demande %d acceptee par %s : %s mis en file' % (rid, user, r['path'].rsplit('/', 1)[-1]))
+    else:
+        db.run("UPDATE api_requests SET status='rejected',decided=?,note=? WHERE id=?",
+               (time.time(), 'refusee par %s' % user if user else 'refusee', rid))
+        journal.info('api', 'demande %d refusee par %s' % (rid, user))
+    return request_view(db.one('SELECT * FROM api_requests WHERE id=?', (rid,)))
 
 
 def loop():

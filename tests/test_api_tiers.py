@@ -222,4 +222,92 @@ r = client.post('/api/login', json={'username': 'admin', 'password': 'motdepasse
 assert r.status_code == 200, r.text
 assert client.get('/api/v1/stats').status_code == 200
 ok('session web : routes v1 lisibles aussi')
+
+# ------------------------------------------------------------------ demandes de reencodage (cle ecriture)
+main.app.dependency_overrides.clear()
+client = TestClient(main.app)          # sans cookie de session
+WKEY = publicapi.write_key()
+assert len(WKEY) == 32 and WKEY not in (KEY, new)
+W = {'X-Api-Key': WKEY}
+episode('Lost/Season 02/Lost - S02E01 - x264.mkv', 2400, 'h264')
+episode(M + 'Brazil (1985)/Brazil (1985) x264.mkv', 9000, 'h264')
+
+
+def fake_sonarr2(path, *a, **k):
+    if path == '/api/v3/episodefile/2001':
+        return {'id': 2001, 'seriesId': 7, 'relativePath': 'Season 02/Lost - S02E01 - x264.mkv'}
+    if path == '/api/v3/episodefile/2002':       # dossier de saison nomme autrement chez Sonarr : trouve par le nom
+        return {'id': 2002, 'seriesId': 7, 'relativePath': 'Saison 1/Lost - S01E01 - HEVC.mkv'}
+    if path == '/api/v3/series/7':
+        return {'id': 7, 'path': '/tv/Lost'}
+    raise sonarr.SonarrError('404')
+
+
+def fake_radarr(path, *a, **k):
+    if path == '/api/v3/movie/40':
+        return {'id': 40, 'path': '/movies/Brazil (1985)', 'movieFile': {'relativePath': 'Brazil (1985) x264.mkv'}}
+    if path == '/api/v3/movie/41':
+        return {'id': 41, 'path': '/movies/Sans fichier'}
+    raise radarr.RadarrError('404')
+
+
+sonarr._req, radarr._req = fake_sonarr2, fake_radarr
+body = {'source': 'sonarr', 'arrId': 2001}
+assert client.post('/api/v1/requests', json=body).status_code == 401
+assert client.post('/api/v1/requests', json=body, headers=H).status_code == 403, 'cle lecture : refusee'
+assert client.post('/api/v1/requests?apikey=' + new, json=body).status_code == 403
+login = client.post('/api/login', json={'username': 'admin', 'password': 'motdepasse-long'},
+                    headers={'X-Requested-With': 'reencode'})
+assert client.post('/api/v1/requests', json=body).status_code == 401, 'session web seule : refusee (pas de CSRF)'
+client.cookies.clear()
+before_jobs = db.one('SELECT COUNT(*) c FROM jobs')['c']
+r = client.post('/api/v1/requests', json=body, headers=W)
+assert r.status_code == 202, r.text
+req = r.json()
+assert req['status'] == 'pending' and req['arrId'] == 2001 and req['title'] == 'Lost' and req['job'] is None
+assert req['path'].endswith('Lost/Season 02/Lost - S02E01 - x264.mkv')
+assert db.one('SELECT COUNT(*) c FROM jobs')['c'] == before_jobs, 'rien n est mis en file sans validation'
+r2 = client.post('/api/v1/requests', json=body, headers=W)
+assert r2.status_code == 200 and r2.json()['id'] == req['id'], 'deja demandee : meme demande'
+assert client.post('/api/v1/requests', json={'source': 'sonarr', 'arrId': 2002}, headers=W).status_code == 409, \
+    'deja en HEVC (trouve par le nom du fichier)'
+assert client.post('/api/v1/requests', json={'source': 'sonarr', 'arrId': 9}, headers=W).status_code == 404
+assert client.post('/api/v1/requests', json={'source': 'radarr', 'arrId': 41}, headers=W).status_code == 404
+assert client.post('/api/v1/requests', json={'source': 'lidarr', 'arrId': 1}, headers=W).status_code == 400
+assert client.post('/api/v1/requests', json={'source': 'radarr', 'arrId': 'x'}, headers=W).status_code == 400
+assert client.post('/api/v1/requests', json={'source': 'sonarr', 'arrId': 4}, headers=W).status_code in (404, 409)
+rm = client.post('/api/v1/requests', json={'source': 'radarr', 'arrId': 40}, headers=W)
+assert rm.status_code == 202 and rm.json()['title'] == 'Brazil (1985)'
+assert client.get('/api/v1/requests?status=pending', headers=H).json()[0]['id'] == rm.json()['id']
+assert len(client.get('/api/v1/requests', headers=W).json()) == 2, 'la cle ecriture permet aussi de lire'
+assert client.get('/api/v1/requests/%d' % req['id'], headers=H).json()['status'] == 'pending'
+assert client.get('/api/v1/requests/999', headers=H).status_code == 404
+for path in ('/api/settings', '/api/requests', '/api/apikey'):
+    assert client.get(path, headers=W).status_code == 401, path
+assert client.post('/api/requests/%d/accept' % req['id'], headers=dict(W, **{'X-Requested-With': 'reencode'})).status_code == 401
+ok('demande : cle ecriture seulement (ni lecture, ni session web), en attente, rien en file, 404 / 409 / doublon')
+
+main.app.dependency_overrides[main.ui] = lambda: 'admin'
+st = client.get('/api/status').json()
+assert any('2 demande(s)' in a for a in st['alerts']), st['alerts']
+assert client.get('/api/requests').json()['pending'] == 2
+acc = client.post('/api/requests/%d/accept' % req['id']).json()
+assert acc['status'] == 'accepted' and acc['job']['status'] == 'queued'
+j = db.one('SELECT * FROM jobs WHERE id=?', (acc['job']['id'],))
+assert j['path'] == 'Lost/Season 02/Lost - S02E01 - x264.mkv' and j['status'] == 'queued' and j['src_size'] == 2400
+assert client.post('/api/requests/%d/accept' % req['id']).status_code == 409, 'deja traitee'
+rej = client.post('/api/requests/%d/reject' % rm.json()['id']).json()
+assert rej['status'] == 'rejected' and 'refusee' in rej['note']
+assert db.one("SELECT COUNT(*) c FROM jobs WHERE path LIKE ?", (M + 'Brazil%',))['c'] == 0
+assert client.get('/api/v1/requests/%d' % req['id'], headers=H).json()['job']['status'] == 'queued'
+assert not any('demande(s)' in a for a in client.get('/api/status').json()['alerts'])
+ok('validation : « Accepter » met le fichier en file, « Refuser » rien ; statut lisible par l outil')
+
+keys = client.get('/api/apikey').json()
+assert keys['key'] == new and keys['write_key'] == WKEY
+nw = client.post('/api/apikey/regenerate', json={'kind': 'write'}).json()['key']
+assert publicapi.write_key() == nw and publicapi.read_key() == new
+main.app.dependency_overrides.clear()
+assert client.post('/api/v1/requests', json=body, headers=W).status_code == 401, 'ancienne cle ecriture refusee'
+ok('cle ecriture regenerable a part, sans toucher a la cle lecture')
 print('tests API tiers : OK')

@@ -52,7 +52,8 @@ comme celle de Sonarr et Radarr.
 - Elle se passe dans l'en-tête `X-Api-Key` (conseillé) ou en paramètre `?apikey=` (pratique pour un widget, mais elle
   apparaît alors dans les journaux d'accès).
 - Elle n'ouvre **que** les routes `GET /api/v1/*` ci-dessous : aucune action, aucun réglage, aucune autre route de
-  l'interface. Une session web ouverte (cookie) peut aussi les lire.
+  l'interface. Une session web ouverte (cookie) peut aussi les lire. Pour proposer un réencodage, voir la clé
+  écriture plus bas.
 - Ces routes ne passent pas par le relais des hosts à distance : seulement sur le réseau local.
 
 | Route | Réponse |
@@ -97,8 +98,32 @@ curl -s -H "X-Api-Key: $KEY" http://IP-DU-SERVEUR:8095/api/v1/items/radarr/31   
 curl -s "http://IP-DU-SERVEUR:8095/api/v1/stats?apikey=$KEY"
 ```
 
-Les erreurs répondent `{"detail": "..."}` avec le code HTTP : 401 (clé absente ou fausse), 400 (paramètre invalide),
-404.
+### Proposer un réencodage (clé écriture)
+
+Une seconde clé, **écriture**, est affichée au même endroit (avec son propre bouton « Régénérer »). Elle permet à un
+outil de **proposer** le réencodage d'un fichier au lieu de le retélécharger. Le hub ne lance rien seul : la demande
+attend dans l'onglet **File** (bloc « Demandes des outils tiers », et une alerte dans l'en-tête) jusqu'à ce que
+quelqu'un clique « Accepter » (le fichier part en file comme d'habitude) ou « Refuser ».
+
+| Route | Clé | Réponse |
+| --- | --- | --- |
+| `POST /api/v1/requests` corps `{"source": "sonarr", "arrId": 1234}` | écriture | **202** demande créée (`status: "pending"`), **200** si ce fichier a déjà une demande en attente, **404** fichier inconnu de Sonarr/Radarr ou du hub, **409** déjà en HEVC, déjà en file ou série marquée « ne jamais réencoder », **403** avec la clé lecture |
+| `GET /api/v1/requests?status=pending\|accepted\|rejected` | lecture ou écriture | Les 200 dernières demandes |
+| `GET /api/v1/requests/{id}` | lecture ou écriture | Une demande : `id`, `source`, `arrId`, `title`, `path`, `status`, `note`, `createdAt`, `decidedAt`, `job` (`id`, `status`, `progress` une fois acceptée) |
+
+`arrId` est l'`episodeFileId` (Sonarr) ou le `movieId` (Radarr) du fichier **actuel**. La clé écriture n'est acceptée
+que sur `POST /api/v1/requests` et ne donne accès à aucun réglage ni à aucune autre action. Une session web ne peut pas
+créer de demande (protection contre une page piégée) ; la clé écriture permet aussi de lire les routes `GET /api/v1/*`.
+
+```bash
+WKEY=la-cle-ecriture
+curl -s -X POST -H "X-Api-Key: $WKEY" -H "Content-Type: application/json" \
+  -d '{"source": "radarr", "arrId": 31}' http://IP-DU-SERVEUR:8095/api/v1/requests
+curl -s -H "X-Api-Key: $KEY" http://IP-DU-SERVEUR:8095/api/v1/requests/1      # pending, accepted ou rejected
+```
+
+Les erreurs répondent `{"detail": "..."}` avec le code HTTP : 401 (clé absente ou fausse), 403 (clé lecture sur une
+route d'écriture), 400 (paramètre invalide), 404, 409.
 
 Le hub continue de poser l'étiquette `reencodearr` et les profils « … - Reencodage protege » dans Sonarr et Radarr
 (voir le [guide](docs/GUIDE.md)) : un outil comme Leanarr peut s'en servir pour protéger ces titres sans appeler l'API.

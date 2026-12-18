@@ -114,6 +114,10 @@ CREATE INDEX IF NOT EXISTS logs_source ON logs(source);
 CREATE TABLE IF NOT EXISTS arr_links(
   path TEXT PRIMARY KEY, source TEXT NOT NULL, arr_id INTEGER, arr_path TEXT, checked REAL);
 CREATE INDEX IF NOT EXISTS arr_links_id ON arr_links(source, arr_id);
+CREATE TABLE IF NOT EXISTS api_requests(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, arr_id INTEGER NOT NULL, path TEXT NOT NULL, title TEXT,
+  status TEXT NOT NULL, created REAL, decided REAL, note TEXT DEFAULT '', job_id INTEGER);
+CREATE INDEX IF NOT EXISTS api_requests_status ON api_requests(status, id);
 """
 
 

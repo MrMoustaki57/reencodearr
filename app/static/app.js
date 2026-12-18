@@ -494,6 +494,7 @@ async function loadQueue() {
   $('#queueInfo').classList.toggle('ok-txt', S.paused && !busy);
   $('#queueInfo').textContent = S.paused ? (busy ? `File en pause : ${busy} fichier(s) encore en cours, attendez leur fin avant une maintenance.`
     : 'File en pause et plus rien en cours : maintenance possible (sauvegarde, mise à jour, redémarrage).') : act + ' fichier(s) en cours ou en attente' + (act && d.eta_s ? ` · fin estimée dans ${fmtEta(d.eta_s)} au rythme des 6 dernières heures` : '');
+  loadRequests().catch(() => {});
   const bs = d.by_series || [];
   $('#queueSeries').innerHTML = bs.length > 1 || (bs.length && bs[0].n > 1) ? `<details><summary>Par série et film : ${fmtSize(d.gain_est)} à gagner environ (−${Math.round(100 * (1 - d.ratio))} % mesuré)</summary><table class="tbl"><tr><th>Série / film</th><th>Fichiers</th><th>Reste</th><th>À gagner (estimé)</th><th>Terminé dans</th></tr>${bs.map(x => `<tr><td>${x.movie ? '🎬 ' : ''}${esc(x.series)}</td><td>${x.n}</td><td>${fmtSize(x.remaining)}</td><td>${fmtSize(x.gain_est)}</td><td>${x.eta_s ? fmtEta(x.eta_s) : '—'}</td></tr>`).join('')}</table></details>` : '';
   const h = JSON.stringify(d.jobs); if (S.hash.queue === h) return; S.hash.queue = h;
@@ -506,6 +507,28 @@ async function loadQueue() {
       <td>${fmtSize(j.in_size)}${j.out_size ? ' → ' + fmtSize(j.out_size) : ''}</td>
       <td><div class="row-acts">${j.status === 'queued' ? `<button class="btn small" data-prio="${j.id}" title="Passe ce fichier en tête de la file d'attente">Prioriser</button><button class="btn small" data-force="${j.id}" title="Le lance tout de suite : si aucun GPU n'est libre, l'encodage le moins avancé est interrompu et remis en file juste derrière">Forcer</button>` : ''}${['queued', 'claimed', 'encoding', 'uploading'].includes(j.status) ? `<button class="btn small" data-cancel="${j.id}">Annuler</button>` : ''}${['failed', 'canceled', 'skipped'].includes(j.status) ? `<button class="btn small" data-retry="${j.id}">Relancer</button>` : ''}</div></td></tr>`).join('');
 }
+// Demandes de réencodage des outils tiers (cle ecriture) : rien ne part en file sans « Accepter »
+async function loadRequests() {
+  const d = await api('GET', '/api/requests');
+  const h = JSON.stringify(d); if (S.hash.requests === h) return; S.hash.requests = h;
+  const pend = d.requests.filter(r => r.status === 'pending');
+  const done = d.requests.filter(r => r.status !== 'pending').slice(0, 10);
+  const when = t => t ? new Date(t).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+  const file = p => esc(p.split('/').pop());
+  $('#queueRequests').innerHTML = !d.requests.length ? '' : `<div class="card"><h3>Demandes des outils tiers${pend.length ? ` : ${pend.length} en attente` : ''}</h3>
+    ${pend.length ? `<table class="tbl"><tr><th>Série / film</th><th>Fichier</th><th>Source</th><th>Reçue</th><th></th></tr>${pend.map(r => `<tr><td>${esc(r.title || '')}</td><td>${file(r.path)}</td><td>${esc(r.source)} ${r.arrId}</td><td>${when(r.createdAt)}</td><td><div class="row-acts"><button class="btn small primary" data-req-ok="${r.id}">Accepter</button><button class="btn small" data-req-no="${r.id}">Refuser</button></div></td></tr>`).join('')}</table>` : '<p class="muted">Aucune demande en attente.</p>'}
+    ${done.length ? `<details><summary>Dernières demandes traitées</summary><table class="tbl">${done.map(r => `<tr><td>${esc(r.title || '')}</td><td>${file(r.path)}</td><td>${r.status === 'accepted' ? 'acceptée' + (r.job ? ' · ' + esc(stLabel(r.job.status)) : '') : 'refusée'}${r.note ? ` <small class="muted">${esc(r.note)}</small>` : ''}</td><td>${when(r.decidedAt)}</td></tr>`).join('')}</table></details>` : ''}
+    <p class="hint">Un outil tiers (clé d'API écriture) propose de réencoder ces fichiers au lieu de les retélécharger. « Accepter » les met en file comme d'habitude.</p></div>`;
+}
+$('#queueRequests').onclick = async e => {
+  const { reqOk: a, reqNo: n } = e.target.dataset;
+  if (!a && !n) return;
+  try {
+    await api('POST', `/api/requests/${a || n}/${a ? 'accept' : 'reject'}`);
+    toast(a ? 'Demande acceptée : fichier mis en file' : 'Demande refusée');
+  } catch (err) { toast('Erreur : ' + err.message, 6000); }
+  S.hash.requests = ''; S.hash.queue = ''; loadQueue();
+};
 $('#queueTbl').onclick = async e => {
   const { cancel: c, retry: r, prio: p, force: f } = e.target.dataset;
   try {
@@ -982,9 +1005,12 @@ async function loadSettings() {
     <div><button class="btn small" id="sess_close">Fermer les autres sessions</button></div>
     <p class="hint">Les connexions, les échecs et toute connexion depuis une adresse jamais vue sont notés dans le Journal (source « auth »).</p></div>
   <div class="card"><h3>API pour les outils tiers</h3>
-    <label>Clé d'API (lecture seule) <input id="api_key" type="password" readonly autocomplete="off" value=""></label>
-    <div class="presets"><button class="btn small" id="api_show">Afficher</button><button class="btn small" id="api_copy">Copier</button><button class="btn small" id="api_regen">Régénérer</button></div>
-    <p class="hint">Pour Leanarr, Homepage ou un script : routes <code>GET /api/v1/status</code>, <code>/api/v1/items</code>, <code>/api/v1/stats</code> et <code>/api/v1/queue</code>, avec la clé dans l'en-tête <code>X-Api-Key</code> (ou <code>?apikey=</code>). Elle ne permet que de lire : aucune action, aucun réglage. Détails dans le README.</p></div>
+    <label>Clé d'API lecture <input id="api_key" type="password" readonly autocomplete="off" value=""></label>
+    <div class="presets"><button class="btn small" data-akshow="api_key">Afficher</button><button class="btn small" data-akcopy="api_key">Copier</button><button class="btn small" data-akregen="read">Régénérer</button></div>
+    <p class="hint">Pour Leanarr, Homepage ou un script : routes <code>GET /api/v1/status</code>, <code>/api/v1/items</code>, <code>/api/v1/stats</code> et <code>/api/v1/queue</code>, avec la clé dans l'en-tête <code>X-Api-Key</code> (ou <code>?apikey=</code>). Elle ne permet que de lire : aucune action, aucun réglage. Détails dans le README.</p>
+    <label>Clé d'API écriture (demandes de réencodage) <input id="api_wkey" type="password" readonly autocomplete="off" value=""></label>
+    <div class="presets"><button class="btn small" data-akshow="api_wkey">Afficher</button><button class="btn small" data-akcopy="api_wkey">Copier</button><button class="btn small" data-akregen="write">Régénérer</button></div>
+    <p class="hint">Permet seulement à un outil de <b>proposer</b> un réencodage (<code>POST /api/v1/requests</code>) au lieu d'un téléchargement. La demande attend dans l'onglet File : rien n'est lancé tant que vous ne l'avez pas acceptée. Ne la donnez qu'aux outils qui en ont besoin.</p></div>
   <div class="card"><h3>Copie de la base sur un second support</h3>
     <label>Dossier de copie (dans le conteneur) <input id="bc_dir" placeholder="/backup-copy" value="${esc((s.backup_copy || {}).dir || '')}"></label>
     <label>Copies gardées <input id="bc_keep" type="number" min="1" max="30" value="${(s.backup_copy || {}).keep ?? 4}"></label>
@@ -1000,7 +1026,7 @@ async function loadSettings() {
     <div><button class="btn small" id="setup_again">Relancer l'assistant</button></div></div>
   <div class="savebar"><span class="hint">Les réglages d'encodage s'appliquent aux prochains fichiers mis en file.</span><button class="btn primary" id="saveAll">Enregistrer les paramètres</button></div>`;
   loadSessions().catch(() => {});
-  api('GET', '/api/apikey').then(r => { $('#api_key').value = r.key || ''; }).catch(() => {});
+  api('GET', '/api/apikey').then(r => { $('#api_key').value = r.key || ''; $('#api_wkey').value = r.write_key || ''; }).catch(() => {});
 }
 $('#settingsForm').onclick = async e => {
   const id = e.target.id;
@@ -1063,15 +1089,17 @@ $('#settingsForm').onclick = async e => {
       await api('POST', '/api/settings/notify-test'); toast('Message de test envoyé : vérifiez WhatsApp.', 6000);
     }
     if (id === 'po_clear') { const r = await api('DELETE', '/api/posters/cache'); toast(r.removed + ' fichier(s) du cache supprimé(s)'); S.hash.library = ''; }
-    if (id === 'api_show') { const k = $('#api_key'); k.type = k.type === 'password' ? 'text' : 'password'; e.target.textContent = k.type === 'password' ? 'Afficher' : 'Masquer'; }
-    if (id === 'api_copy') {
-      const k = $('#api_key').value;
-      try { await navigator.clipboard.writeText(k); toast('Clé copiée'); }
-      catch (err) { const el = $('#api_key'); el.type = 'text'; el.select(); toast('Copie impossible ici : la clé est sélectionnée, faites Ctrl+C', 6000); }
+    const ak = e.target.dataset;
+    if (ak.akshow) { const k = $('#' + ak.akshow); k.type = k.type === 'password' ? 'text' : 'password'; e.target.textContent = k.type === 'password' ? 'Afficher' : 'Masquer'; }
+    if (ak.akcopy) {
+      const el = $('#' + ak.akcopy);
+      try { await navigator.clipboard.writeText(el.value); toast('Clé copiée'); }
+      catch (err) { el.type = 'text'; el.select(); toast('Copie impossible ici : la clé est sélectionnée, faites Ctrl+C', 6000); }
     }
-    if (id === 'api_regen') {
-      if (!await ask('Régénérer la clé d\'API', 'Une nouvelle clé est créée et <b>l\'ancienne est refusée tout de suite</b> : les outils qui l\'utilisent (Leanarr, Homepage…) devront recevoir la nouvelle.', 'Régénérer', true)) return;
-      const r = await api('POST', '/api/apikey/regenerate'); $('#api_key').value = r.key; toast('Nouvelle clé créée');
+    if (ak.akregen) {
+      const w = ak.akregen === 'write';
+      if (!await ask('Régénérer la clé d\'API ' + (w ? 'écriture' : 'lecture'), 'Une nouvelle clé est créée et <b>l\'ancienne est refusée tout de suite</b> : les outils qui l\'utilisent (Leanarr, Homepage…) devront recevoir la nouvelle.', 'Régénérer', true)) return;
+      const r = await api('POST', '/api/apikey/regenerate', { kind: ak.akregen }); $(w ? '#api_wkey' : '#api_key').value = r.key; toast('Nouvelle clé créée');
     }
     if (id === 'sess_close') {
       const r = await api('POST', '/api/sessions/close-others'); toast(r.closed + ' autre(s) session(s) fermée(s)'); loadSessions();

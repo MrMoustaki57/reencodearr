@@ -136,13 +136,24 @@ def reader(request: Request):
     l'interface. Seules des routes GET l'utilisent : la cle ne donne acces a aucune action ni aux reglages."""
     given = publicapi.given_key(request)
     if given:
-        if publicapi.key_ok(given):
+        if publicapi.key_ok(given):     # cle lecture, ou cle ecriture (qui permet aussi de lire)
             return 'apikey'
         raise HTTPException(401, "cle d'API invalide")
     user = security.session_user(request.cookies.get(COOKIE))
     if not user:
         raise HTTPException(401, "cle d'API manquante (en-tete X-Api-Key ou parametre apikey)")
     return user
+
+
+def writer(request: Request):
+    """POST /api/v1/requests : cle d'API ecriture seulement (pas la cle lecture, pas la session web : une page
+    piegee ne peut pas deposer de demande au nom de l'utilisateur connecte)."""
+    kind = publicapi.key_kind(publicapi.given_key(request))
+    if kind == 'write':
+        return 'apikey-write'
+    if kind == 'read':
+        raise HTTPException(403, "cle d'API lecture : cette route demande la cle ecriture")
+    raise HTTPException(401, "cle d'API ecriture manquante ou invalide (en-tete X-Api-Key)")
 
 
 MAX_JSON = 2 << 20      # aucun corps JSON legitime (reglages, fichier de configuration importe) n'approche 2 Mo
@@ -391,6 +402,9 @@ def status(user=Depends(ui)):
     sp = space.alert()
     if sp:
         alerts.append(sp)
+    n = publicapi.pending_count()
+    if n:
+        alerts.append("%d demande(s) de réencodage d'un outil tiers en attente de validation : onglet File" % n)
     n = jobs.held()
     if n:
         alerts.append('%d fichier(s) en attente de leur torrent (lien physique) : encodés quand le torrent sera retiré' % n)
@@ -955,14 +969,71 @@ def v1_queue(request: Request, who=Depends(reader)):
                       for r in rows]}
 
 
+def _req_error(e):
+    return HTTPException(e.status, str(e))
+
+
+@app.post('/api/v1/requests')
+async def v1_request_create(request: Request, who=Depends(writer)):
+    """Un outil tiers propose un reencodage (au lieu d'un telechargement). Le hub le met en attente de validation
+    dans l'onglet File : rien n'est lance sans accord."""
+    b = await _json(request)
+    source = str(b.get('source') or '').lower()
+    try:
+        arr_id = int(b.get('arrId'))
+    except (TypeError, ValueError):
+        raise HTTPException(400, 'arrId : nombre entier (episodeFileId Sonarr ou movieId Radarr)')
+    if source not in ('radarr', 'sonarr'):
+        raise HTTPException(400, 'source : radarr ou sonarr')
+    try:
+        view, created = await run_in_threadpool(publicapi.create_request, source, arr_id)
+    except publicapi.RequestError as e:
+        raise _req_error(e)
+    return JSONResponse(view, status_code=202 if created else 200)
+
+
+@app.get('/api/v1/requests')
+def v1_requests(request: Request, who=Depends(reader)):
+    st = request.query_params.get('status') or None
+    if st not in (None, 'pending', 'accepted', 'rejected'):
+        raise HTTPException(400, 'status : pending, accepted ou rejected')
+    return publicapi.list_requests(st)
+
+
+@app.get('/api/v1/requests/{rid}')
+def v1_request(rid: int, who=Depends(reader)):
+    r = db.one('SELECT * FROM api_requests WHERE id=?', (rid,))
+    if not r:
+        raise HTTPException(404, 'demande inconnue')
+    return publicapi.request_view(r)
+
+
+@app.get('/api/requests')
+def requests_list(user=Depends(ui)):
+    return {'requests': publicapi.list_requests(limit=50), 'pending': publicapi.pending_count()}
+
+
+@app.post('/api/requests/{rid}/{decision}')
+def requests_decide(rid: int, decision: str, user=Depends(ui)):
+    if decision not in ('accept', 'reject'):
+        raise HTTPException(404)
+    try:
+        return publicapi.decide(rid, decision == 'accept', user)
+    except publicapi.RequestError as e:
+        raise _req_error(e)
+
+
 @app.get('/api/apikey')
 def apikey_get(user=Depends(ui)):
-    return {'key': publicapi.read_key()}
+    return {'key': publicapi.read_key(), 'write_key': publicapi.write_key()}
 
 
 @app.post('/api/apikey/regenerate')
-def apikey_regenerate(user=Depends(ui)):
-    return {'key': publicapi.regenerate()}
+async def apikey_regenerate(request: Request, user=Depends(ui)):
+    kind = (await _json(request, strict=False)).get('kind') or 'read'
+    if kind not in ('read', 'write'):
+        raise HTTPException(400, 'kind : read ou write')
+    return {'key': publicapi.regenerate(kind), 'kind': kind}
 
 
 # ------------------------------------------------------------------ parametres

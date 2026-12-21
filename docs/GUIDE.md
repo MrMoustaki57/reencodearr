@@ -437,6 +437,12 @@ E-AC3. Réglage : Paramètres → Remplacement, « Ajouter une piste audio compa
 La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
 fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
 
+### Hub 1.44.1 / agent 1.17.2 : plus de fenêtre noire sous Windows
+
+- L'icône de l'agent (zone de notification) était lancée par `powershell -WindowStyle Hidden`, qui ouvre quand même une fenêtre noire : brève sous Windows 10, permanente sous Windows 11 quand le Terminal est la console par défaut. La fermer arrêtait l'icône, qui revenait au démarrage suivant de l'agent.
+- L'icône et le raccourci « Reencodearr » du menu Démarrer passent désormais par `pythonw.exe` (fourni avec l'agent) et le petit lanceur `icone.pyw` : aucune fenêtre, ni console ni Terminal. L'agent lui-même tourne toujours en compte SYSTEM, invisible.
+- À la mise à jour de l'agent, l'icône déjà ouverte (et sa fenêtre noire) est fermée puis relancée une fois, sans fenêtre. Rien à réinstaller.
+
 ### Hub 1.44.0 : API en lecture pour les outils tiers
 
 - Clé d'API « lecture » créée au premier démarrage (Paramètres → API pour les outils tiers, bouton « Régénérer »),

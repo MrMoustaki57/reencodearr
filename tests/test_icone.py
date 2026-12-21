@@ -141,5 +141,34 @@ for call in _re.findall(r"= New-Label (?:'[^']*'|\"[^\"]*\") ([^\n]+)", script):
 assert script.count('{') == script.count('}') and script.count('(') == script.count(')'), 'accolades/parentheses'
 ok('Windows : tray.ps1 (avec BOM), dossier control ouvert aux utilisateurs, tache planifiee, raccourci ; Linux : rien')
 
+# agent 1.17.2 : sans pythonw.exe, ancien lanceur PowerShell ; avec, lanceur icone.pyw sans aucune fenetre noire
+# (« powershell -WindowStyle Hidden » restait affiche sous Windows 11 avec le Terminal comme console par defaut)
+assert "-WindowStyle Hidden -File" in ps and not os.path.exists(os.path.join(TMP, 'icone.pyw')), 'repli sans pythonw'
+os.makedirs(os.path.join(TMP, 'python'), exist_ok=True)
+pyw = os.path.join(TMP, 'python', 'pythonw.exe')
+open(pyw, 'wb').close()
+runs = []
+agent.subprocess.run = lambda cmd, **k: runs.append(cmd) or P()
+agent.os.name = 'nt'
+try:
+    agent.ensure_tray()
+    agent.ensure_tray()
+finally:
+    agent.os.name = real_name
+    agent.subprocess.run = real_run
+launcher = os.path.join(TMP, 'icone.pyw')
+with open(launcher, encoding='utf-8') as f:
+    assert f.read() == agent.TRAY_LAUNCHER
+assert 'creationflags=0x08000000' in agent.TRAY_LAUNCHER and "'tray.ps1'" in agent.TRAY_LAUNCHER
+compile(agent.TRAY_LAUNCHER, 'icone.pyw', 'exec')
+runs = [r for r in runs if r[0] == 'powershell.exe']
+ps = runs[0][-1]
+assert "New-ScheduledTaskAction -Execute '%s' -Argument '\"%s\"'" % (pyw, launcher) in ps, ps
+assert "$l.TargetPath = '%s'; $l.Arguments = '\"%s\" -Afficher'" % (pyw, launcher) in ps, 'raccourci sans fenetre'
+assert 'WindowStyle' not in ps
+assert 'Terminate' in runs[0][-1], 'nouveau lanceur : l icone ouverte (et sa fenetre noire) est arretee puis relancee'
+assert 'Terminate' not in runs[1][-1], 'lanceur inchange : l icone ouverte n est pas touchee'
+ok('Windows : icone lancee par pythonw.exe (icone.pyw), sans fenetre noire ; ancienne icone relancee une fois')
+
 shutil.rmtree(TMP, ignore_errors=True)
 print('tests icone de l agent : OK')

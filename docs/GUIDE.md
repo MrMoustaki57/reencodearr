@@ -437,6 +437,13 @@ E-AC3. Réglage : Paramètres → Remplacement, « Ajouter une piste audio compa
 La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
 fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
 
+### Hub 1.44.2 / agent 1.17.3 : un pilote NVIDIA planté ne rend plus le PC « hors ligne »
+
+- Quand le pilote NVIDIA plante, `nvidia-smi` peut rester bloqué. L'agent attendait sa réponse avant chaque signe de vie au hub. Il ne donnait donc plus aucune nouvelle : le PC apparaissait hors ligne dans l'onglet Hosts et ne recevait plus de mise à jour.
+- La détection de la carte graphique tourne maintenant à part. Le signe de vie part toutes les 15 s quoi qu'il arrive. Si la détection reste bloquée plus de 20 s, le PC reste en ligne et l'onglet Hosts affiche « GPU en panne » avec la raison. La mise à jour automatique de l'agent continue de fonctionner.
+- Sous Windows, après 2 min de blocage, l'agent consulte le Gestionnaire de périphériques et relance la carte en erreur (au plus une fois par heure, jamais pendant un encodage NVIDIA).
+- Dès que le pilote répond de nouveau, l'agent reprend seul le travail. Il ne faut redémarrer le PC que si le pilote ne revient jamais.
+
 ### Hub 1.44.1 / agent 1.17.2 : plus de fenêtre noire sous Windows
 
 - L'icône de l'agent (zone de notification) était lancée par `powershell -WindowStyle Hidden`, qui ouvre quand même une fenêtre noire : brève sous Windows 10, permanente sous Windows 11 quand le Terminal est la console par défaut. La fermer arrêtait l'icône, qui revenait au démarrage suivant de l'agent.

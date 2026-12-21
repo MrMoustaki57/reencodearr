@@ -48,7 +48,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.17.2'
+VERSION = '1.17.3'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -336,6 +336,66 @@ def host_info():
         # pas de NVIDIA mais Quick Sync qui marche : rien a signaler cote NVENC
         ok, err = nvenc_status()
         info.update(nvenc=ok, nvenc_error=err)
+    return info
+
+
+# Detection du materiel a part du heartbeat (agent 1.17.3). Un pilote NVIDIA plante peut bloquer nvidia-smi dans le
+# noyau : sous Windows, subprocess.run attend alors sans fin apres le kill du timeout. Le heartbeat appelait
+# host_info() lui-meme : il restait bloque, le hub voyait le PC hors ligne et ne pouvait plus le mettre a jour
+# (PC-JORDAN, 9/12). Desormais la detection tourne dans son propre thread : le heartbeat l'attend PROBE_WAIT s au
+# plus, puis envoie la derniere detection connue avec « GPU en panne ». Une seule detection a la fois (pas
+# d'empilement de nvidia-smi bloques) ; des qu'elle se termine (pilote revenu), la suivante repart normalement.
+PROBE_WAIT = 20
+PROBE_RESCUE = 120      # detection bloquee depuis 2 min : sous Windows, diagnostic et relance du pilote plante
+_PROBE = {'info': None, 'thread': None, 'since': 0.0, 'stuck': False, 'rescue': None}
+
+
+def _probe():
+    try:
+        _PROBE['info'] = host_info()
+    except Exception as e:
+        log('detection du materiel en echec : %s' % e)
+
+
+def current_info(wait=PROBE_WAIT):
+    """host_info() pour le heartbeat, sans jamais bloquer plus de `wait` secondes."""
+    th = _PROBE['thread']
+    if th is None or not th.is_alive():
+        th = threading.Thread(target=_probe, daemon=True, name='probe')
+        _PROBE.update(thread=th, since=time.time())
+        th.start()
+    th.join(wait)
+    if not th.is_alive() and _PROBE['info'] is not None:
+        if _PROBE['stuck']:
+            _PROBE['stuck'] = False
+            log('detection du GPU de nouveau normale (pilote revenu) : reprise du travail')
+        return _PROBE['info']
+    return stuck_info(time.time() - _PROBE['since'])
+
+
+def stuck_info(age):
+    """Derniere detection connue, marquee « GPU en panne » : le PC reste visible et peut toujours etre mis a jour."""
+    info = dict(_PROBE['info'] or {'gpus': [{'id': 'cpu', 'name': 'Processeur (libx265, lent)', 'mem_total': 0,
+                                             'mem_used': 0}], 'ffmpeg': CFG.get('ffmpeg'), 'qsv': False,
+                                   'vaapi': False, 'amf': False})
+    info.update(platform='%s %s' % (platform.system(), platform.release()), version=VERSION, self_update=True,
+                waiting=waiting_reason() or '', conditions=STATE.get('conditions') or {}, direct=DIRECT)
+    if not _PROBE['stuck']:
+        _PROBE['stuck'] = True
+        log('detection du GPU bloquee (nvidia-smi ne repond plus) : pilote NVIDIA plante ?')
+    msg = ('detection du GPU bloquee depuis %d min (nvidia-smi ne repond plus : pilote NVIDIA plante) ; '
+           'reprise automatique quand le pilote revient' % max(1, int(age // 60)))
+    if os.name == 'nt' and age >= PROBE_RESCUE:
+        r = _PROBE['rescue']
+        if r is None or not r.is_alive():
+            # nvidia_lost() lit le Gestionnaire de peripheriques (sans passer par le pilote NVIDIA) et relance une
+            # carte en erreur, au plus une fois par heure et jamais pendant un encodage NVIDIA
+            r = threading.Thread(target=nvidia_lost, daemon=True, name='nv-rescue')
+            _PROBE['rescue'] = r
+            r.start()
+        if _NV_LOST['msg']:
+            msg += ' ; ' + _NV_LOST['msg']
+    info.update(nvenc=False, nvenc_error=msg[:200])
     return info
 
 
@@ -2720,7 +2780,7 @@ _MIGRATE = {'t': 0.0}
 
 def check_hub(url):
     """None si le hub a cette adresse repond et reconnait le jeton de l'agent, sinon la raison."""
-    req = urllib.request.Request(url + '/api/agent/heartbeat', data=json.dumps({'info': host_info()}).encode(),
+    req = urllib.request.Request(url + '/api/agent/heartbeat', data=json.dumps({'info': current_info()}).encode(),
                                  method='POST', headers=headers(**{'Content-Type': 'application/json'}))
     try:
         with urllib.request.urlopen(req, timeout=15) as r:
@@ -2798,7 +2858,7 @@ def maybe_migrate(url):
 def heartbeat_loop():
     while not STOP.is_set():
         try:
-            r = call('POST', '/api/agent/heartbeat', {'info': host_info()})
+            r = call('POST', '/api/agent/heartbeat', {'info': current_info()})
             pol = r.get('policy') or {}
             if pol != STATE.get('policy'):     # nouvelles conditions : appliquees avant qu'un worker prenne un fichier
                 STATE['policy'] = pol

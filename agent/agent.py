@@ -48,7 +48,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.17.2'
+VERSION = '1.17.3'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -82,6 +82,55 @@ QSV = 'qsv'          # identifiant du slot Intel Quick Sync
 VAAPI = 'vaapi'      # GPU AMD ou Intel sous Linux (VAAPI), quand Quick Sync n'est pas disponible
 AMF = 'amf'          # GPU AMD sous Windows (AMF)
 RENDER = os.environ.get('VAAPI_DEVICE') or '/dev/dri/renderD128'
+# Appels au pilote NVIDIA (nvidia-smi, pnputil, Gestionnaire de peripheriques) : quand le pilote plante, ces
+# programmes peuvent rester bloques dans le noyau, et subprocess.run attend alors sans fin malgre son timeout (le
+# processus ne meurt pas). Avant 1.17.3, tout l'agent se figeait ainsi : plus de battement de coeur, hote « hors
+# ligne », icone « Agent arrete ». run_bounded rend la main a l'appelant quoi qu'il arrive ; un appel encore bloque
+# n'est pas relance par-dessus (pas d'empilement), et l'agent reprend tout seul quand le pilote revient.
+_STUCK = {}                         # cle -> (thread encore bloque, depuis quand)
+_STUCK_LOCK = threading.Lock()
+RUN_GRACE = 10                      # secondes laissees en plus du timeout avant de declarer l'appel bloque
+
+
+class StuckError(TimeoutError):
+    pass
+
+
+def run_bounded(cmd, timeout, key=None, **kw):
+    key = key or os.path.basename(str(cmd[0])).lower()
+    with _STUCK_LOCK:
+        th, since = _STUCK.get(key, (None, 0))
+        if th is not None:
+            if th.is_alive():
+                raise StuckError('%s bloque depuis %d min' % (key, (time.time() - since) // 60))
+            del _STUCK[key]
+            log('%s ne bloque plus' % key)
+    box = {}
+
+    def go():
+        try:
+            box['p'] = subprocess.run(cmd, timeout=timeout, **kw)
+        except BaseException as e:      # noqa: B902 (rendu a l'appelant tel quel)
+            box['e'] = e
+    th = threading.Thread(target=go, daemon=True, name='run-' + key)
+    th.start()
+    th.join(timeout + RUN_GRACE)
+    if th.is_alive():
+        with _STUCK_LOCK:
+            _STUCK[key] = (th, time.time())
+        log('%s ne repond plus depuis %d s (pilote plante ?) : l agent continue sans' % (key, timeout + RUN_GRACE))
+        raise StuckError('%s bloque' % key)
+    if 'e' in box:
+        raise box['e']
+    return box['p']
+
+
+def stuck(key):
+    with _STUCK_LOCK:
+        th = _STUCK.get(key, (None, 0))[0]
+    return bool(th and th.is_alive())
+
+
 _HAS_NVIDIA = {'v': None}
 _NV_SEEN = {'v': False}            # une carte NVIDIA a deja ete vue depuis le demarrage de l'agent
 _NV_LOST = {'t': 0, 'msg': '', 'restart': 0}   # diagnostic de la carte disparue (garde 2 min), derniere relance
@@ -91,8 +140,9 @@ NV_RESTART_EVERY = 3600            # au plus une relance du pilote par heure
 def gpu_info():
     gpus = []
     try:
-        out = subprocess.run(['nvidia-smi', '--query-gpu=index,name,memory.total,memory.used',
-                              '--format=csv,noheader,nounits'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=15).stdout
+        out = run_bounded(['nvidia-smi', '--query-gpu=index,name,memory.total,memory.used',
+                           '--format=csv,noheader,nounits'], 15, capture_output=True, text=True, encoding='utf-8',
+                          errors='replace').stdout
         for line in out.strip().splitlines():
             i, name, tot, used = [x.strip() for x in line.split(',')]
             gpus.append({'id': i, 'name': name, 'mem_total': int(tot), 'mem_used': int(used)})
@@ -140,10 +190,10 @@ def encoder_status(encoder, pre=(), vf=()):
     ok, err = False, ''
     if ffmpeg_has(encoder):
         try:
-            p = subprocess.run([CFG['ffmpeg'], '-v', 'error', '-nostdin'] + list(pre) + [
-                                '-f', 'lavfi', '-i', 'color=c=black:s=256x256'] + list(vf) + [
-                                '-frames:v', '1', '-c:v', encoder, '-f', 'null', '-'],
-                               capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+            p = run_bounded([CFG['ffmpeg'], '-v', 'error', '-nostdin'] + list(pre) + [
+                             '-f', 'lavfi', '-i', 'color=c=black:s=256x256'] + list(vf) + [
+                             '-frames:v', '1', '-c:v', encoder, '-f', 'null', '-'], 60, key='test-' + encoder,
+                            capture_output=True, text=True, encoding='utf-8', errors='replace')
             ok = p.returncode == 0
             err = '' if ok else (p.stderr.strip().splitlines() or ['echec'])[-1:][0][:200]
             for line in p.stderr.splitlines():
@@ -162,8 +212,8 @@ def encoder_status(encoder, pre=(), vf=()):
 def nvidia_driver():
     """Version du pilote NVIDIA (« 550.163.01 »), '' si inconnue."""
     try:
-        out = subprocess.run(['nvidia-smi', '--query-gpu=driver_version', '--format=csv,noheader'], capture_output=True,
-                             text=True, encoding='utf-8', errors='replace', timeout=15).stdout
+        out = run_bounded(['nvidia-smi', '--query-gpu=driver_version', '--format=csv,noheader'], 15, capture_output=True,
+                          text=True, encoding='utf-8', errors='replace').stdout
         return (out.strip().splitlines() or [''])[0].strip()
     except Exception:
         return ''
@@ -193,11 +243,11 @@ def nvidia_pnp():
     if os.name != 'nt':
         return []
     try:
-        out = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+        out = run_bounded(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
                               "Get-CimInstance Win32_PnPEntity -Filter \"PNPClass='Display'\" | "
                               "Where-Object { $_.Name -like '*NVIDIA*' } | ForEach-Object { "
                               "$_.PNPDeviceID + '|' + $_.Name + '|' + $_.Status + '|' + $_.ConfigManagerErrorCode }"],
-                             capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60).stdout
+                          60, key='pnp', capture_output=True, text=True, encoding='utf-8', errors='replace').stdout
     except Exception:
         return []
     cards = []
@@ -217,8 +267,8 @@ def nvidia_restart(card):
     _NV_LOST['restart'] = time.time()
     log('carte NVIDIA %s en erreur (code %s) : relance du pilote' % (card['name'], card['code']))
     try:
-        p = subprocess.run(['pnputil', '/restart-device', card['id']], capture_output=True, text=True,
-                           encoding='utf-8', errors='replace', timeout=120)
+        p = run_bounded(['pnputil', '/restart-device', card['id']], 120, capture_output=True, text=True,
+                        encoding='utf-8', errors='replace')
         log('relance du pilote NVIDIA : %s' % ((p.stdout + p.stderr).strip().splitlines() or ['terminee'])[-1][:200])
         return p.returncode == 0
     except Exception as e:
@@ -231,6 +281,11 @@ def nvidia_lost():
     (au plus une fois par heure, jamais pendant un encodage NVIDIA). '' si aucune carte NVIDIA n'est attendue."""
     now = time.time()
     if _NV_LOST['t'] and now - _NV_LOST['t'] < 120:
+        return _NV_LOST['msg']
+    if stuck('nvidia-smi'):
+        msg = ('pilote NVIDIA bloque (nvidia-smi ne repond plus) : l agent reprend seul quand il revient, '
+               'sinon redemarrer le PC')
+        _NV_LOST.update(t=now, msg=msg[:200])
         return _NV_LOST['msg']
     cards = nvidia_pnp()
     msg = ''
@@ -475,8 +530,8 @@ def temperature():
         return _TEMP['v']
     temps = []
     try:
-        p = subprocess.run(['nvidia-smi', '--query-gpu=temperature.gpu', '--format=csv,noheader,nounits'],
-                           capture_output=True, text=True, timeout=15)
+        p = run_bounded(['nvidia-smi', '--query-gpu=temperature.gpu', '--format=csv,noheader,nounits'], 15,
+                        capture_output=True, text=True)
         temps += [float(x) for x in p.stdout.split() if x.replace('.', '', 1).isdigit()]
     except Exception:
         pass
@@ -1531,6 +1586,8 @@ def local_state():
         return 'travail', ''
     if STATE.get('local_pause'):
         return 'pause', LOCAL_PAUSE
+    if STATE.get('hub_error'):
+        return 'attente', 'hub injoignable (%s) : nouvel essai toutes les 15 s' % STATE['hub_error']
     if not STATE.get('enabled'):
         return 'arret', 'host désactivé dans le hub'
     if STATE.get('paused'):
@@ -2779,6 +2836,47 @@ def set_hub(new):
     CFG['hub'] = new
 
 
+BOOT_PS1 = r"""$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
+$ReencodearrBoot = $true
+# hub injoignable (relais coupe, hub arrete...) : apres 3 essais, l'agent deja installe demarre quand meme ; il
+# rejoint le hub tout seul des qu'il revient (avant hub 1.44.2, il ne demarrait jamais et l'icone disait 'Agent arrete')
+$fails = 0
+while ($true) {
+  try { Invoke-Expression (Invoke-RestMethod -UseBasicParsing -Uri '__URL__') }
+  catch {
+    Write-Host $_
+    $fails++
+    if ($fails -ge 3 -and (Test-Path (Join-Path $PSScriptRoot 'run.ps1'))) { & (Join-Path $PSScriptRoot 'run.ps1') }
+    Start-Sleep -Seconds 30
+  }
+}
+"""
+
+
+def ensure_boot_fallback():
+    """Windows, cle reutilisable : boot.ps1 (ecrit a l'installation, jamais remplace ensuite) redemandait le script
+    au hub sans fin avant de lancer l'agent. Les anciennes versions sont reecrites pour demarrer l'agent installe
+    quand le hub ne repond pas (agent 1.17.3), avec la meme adresse."""
+    p = os.path.join(CFG.get('dir') or '.', 'boot.ps1')
+    try:
+        with open(p, encoding='ascii', errors='replace') as f:
+            text = f.read()
+    except OSError:
+        return False
+    m = re.search(r"-Uri '([^']+/enroll/[^'/]+/windows)'", text)
+    if not m or 'PSScriptRoot' in text:
+        return False
+    try:
+        with open(p, 'w', encoding='ascii', errors='replace') as f:
+            f.write(BOOT_PS1.replace('__URL__', m.group(1)))
+    except OSError as e:
+        log('boot.ps1 non mis a jour : %s' % e)
+        return False
+    log('boot.ps1 mis a jour : l agent demarre meme si le hub est injoignable')
+    return True
+
+
 def maybe_migrate(url):
     """Le hub annonce une autre adresse publique : on bascule si elle repond (essai toutes les 10 minutes au plus)."""
     url = str(url or '').rstrip('/')
@@ -2799,6 +2897,9 @@ def heartbeat_loop():
     while not STOP.is_set():
         try:
             r = call('POST', '/api/agent/heartbeat', {'info': host_info()})
+            if STATE.get('hub_error'):
+                log('hub de nouveau joignable')
+            STATE['hub_error'] = ''
             pol = r.get('policy') or {}
             if pol != STATE.get('policy'):     # nouvelles conditions : appliquees avant qu'un worker prenne un fichier
                 STATE['policy'] = pol
@@ -2816,7 +2917,10 @@ def heartbeat_loop():
                 log('jeton refuse par le hub (hote supprime ?) : arret.')
                 STOP.set()
         except Exception as e:
-            log('hub injoignable : %s' % e)
+            err = str(e)[:120]
+            if err != STATE.get('hub_error'):       # une ligne par panne, pas une toutes les 15 s
+                log('hub injoignable : %s' % err)
+            STATE['hub_error'] = err
         STOP.wait(15)
 
 
@@ -2950,6 +3054,8 @@ def cmd_run(a):
     threading.Thread(target=conditions_loop, daemon=True).start()
     threading.Thread(target=status_loop, daemon=True).start()
     threading.Thread(target=ensure_tray, daemon=True).start()
+    if os.name == 'nt':
+        ensure_boot_fallback()
     started = set()
     while not STOP.is_set():
         for g in gpu_info():

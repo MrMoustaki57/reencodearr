@@ -1635,9 +1635,17 @@ $boot = @'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
 $ReencodearrBoot = $true
+# hub injoignable (relais coupe, hub arrete...) : apres 3 essais, l'agent deja installe demarre quand meme ; il
+# rejoint le hub tout seul des qu'il revient (avant hub 1.44.2, il ne demarrait jamais et l'icone disait 'Agent arrete')
+$fails = 0
 while ($true) {
   try { Invoke-Expression (Invoke-RestMethod -UseBasicParsing -Uri '__HUB__/enroll/__CODE__/windows') }
-  catch { Write-Host $_; Start-Sleep -Seconds 30 }
+  catch {
+    Write-Host $_
+    $fails++
+    if ($fails -ge 3 -and (Test-Path (Join-Path $PSScriptRoot 'run.ps1'))) { & (Join-Path $PSScriptRoot 'run.ps1') }
+    Start-Sleep -Seconds 30
+  }
 }
 '@
 

@@ -437,6 +437,12 @@ E-AC3. Réglage : Paramètres → Remplacement, « Ajouter une piste audio compa
 La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
 fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
 
+### Hub 1.44.2 / agent 1.17.3 : un agent ne reste plus « arrêté » sans raison
+
+- **Pilote NVIDIA planté.** Quand le pilote plante, `nvidia-smi` peut rester bloqué sans fin, et l'agent entier se figeait avec lui : plus de nouvelles au hub (« hors ligne »), icône « Agent arrêté ». Désormais l'agent n'attend jamais plus de quelques secondes ces appels. Il continue sans la carte, l'onglet Hosts dit « pilote NVIDIA bloqué » et la carte reprend toute seule quand le pilote revient, sans redémarrer le PC.
+- **Hub injoignable.** L'icône affiche « hub injoignable » au lieu de « host désactivé », et le journal n'écrit qu'une ligne par panne.
+- **Clé réutilisable (Windows).** Au démarrage du PC, `boot.ps1` redemandait le script au hub sans fin avant de lancer l'agent : si le hub ou le relais était coupé, l'agent ne démarrait jamais (PC-JORDAN, relais perdu du 15 au 21/12). Après 3 essais ratés, il lance maintenant l'agent déjà installé, qui rejoint le hub dès qu'il revient. L'agent 1.17.3 réécrit une fois les anciens `boot.ps1`, rien à réinstaller.
+
 ### Hub 1.44.1 / agent 1.17.2 : plus de fenêtre noire sous Windows
 
 - L'icône de l'agent (zone de notification) était lancée par `powershell -WindowStyle Hidden`, qui ouvre quand même une fenêtre noire : brève sous Windows 10, permanente sous Windows 11 quand le Terminal est la console par défaut. La fermer arrêtait l'icône, qui revenait au démarrage suivant de l'agent.

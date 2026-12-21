@@ -48,7 +48,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.17.1'
+VERSION = '1.17.2'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -1922,13 +1922,37 @@ def ensure_tray():
     if not same:
         with open(path, 'w', encoding='utf-8-sig') as f:      # BOM : PowerShell 5.1 lit alors les accents
             f.write(TRAY_PS1)
-    # icone deja ouverte avec l'ancien script (elle garde le verrou et la nouvelle s'effacerait) : on l'arrete,
-    # la tache relancee juste apres ouvre la nouvelle version dans chaque session
+    # lanceur sans fenetre (agent 1.17.2) : « powershell -WindowStyle Hidden » ouvre quand meme une fenetre noire,
+    # breve sous Windows 10, permanente sous Windows 11 quand le Terminal est la console par defaut (et la fermer
+    # tuait l'icone, rouverte au demarrage suivant de l'agent). pythonw.exe n'a pas de console et lance PowerShell
+    # avec CREATE_NO_WINDOW : aucune fenetre, ni Terminal. Sans pythonw.exe (installation inattendue) : l'ancien lanceur.
+    launcher = os.path.join(CFG['dir'], 'icone.pyw')
+    pyw = next((c for c in (os.path.join(CFG['dir'], 'python', 'pythonw.exe'),
+                            os.path.join(os.path.dirname(sys.executable or ''), 'pythonw.exe')) if os.path.isfile(c)), None)
+    same_launcher = True
+    if pyw:
+        try:
+            with open(launcher, encoding='utf-8') as f:
+                same_launcher = f.read() == TRAY_LAUNCHER
+        except OSError:
+            same_launcher = False
+        if not same_launcher:
+            with open(launcher, 'w', encoding='utf-8') as f:
+                f.write(TRAY_LAUNCHER)
+        exe, args = pyw, '"%s"' % launcher
+    else:
+        exe = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'WindowsPowerShell', 'v1.0',
+                           'powershell.exe')
+        args = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%s"' % path
+    # icone deja ouverte avec l'ancien script ou l'ancien lanceur (elle garde le verrou et la nouvelle s'effacerait ;
+    # l'ancien lanceur laissait sa fenetre noire) : on l'arrete, la tache relancee juste apres ouvre la nouvelle
+    # version dans chaque session
     stop_old = ("Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | "
                 # sans exclure $PID, ce PowerShell (dont la ligne de commande contient aussi « tray.ps1 ») se tuait
                 # lui-meme ici, en silence (code 0) : ni raccourci, ni tache, ni icone relancee (agent 1.14.1 a 1.14.3)
                 "Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*\\tray.ps1*' } | "
-                "ForEach-Object { Invoke-CimMethod -InputObject $_ -MethodName Terminate | Out-Null }; ") if not same else ''
+                "ForEach-Object { Invoke-CimMethod -InputObject $_ -MethodName Terminate | Out-Null }; ") \
+        if not (same and same_launcher) else ''
     ico = os.path.join(CFG['dir'], 'reencodearr.ico')
     try:
         with open(ico, 'rb') as f:
@@ -1944,8 +1968,7 @@ def ensure_tray():
         subprocess.run(['icacls', control, '/grant', '*S-1-5-32-545:(OI)(CI)M'], capture_output=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as e:
         log('icone : droits du dossier control : %s' % e)
-    ps = stop_old + ("$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass "
-          "-WindowStyle Hidden -File \"%s\"'; "
+    ps = stop_old + ("$a = New-ScheduledTaskAction -Execute '%s' -Argument '%s'; "
           "$t = New-ScheduledTaskTrigger -AtLogOn; "
           "$p = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited; "
           "$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries "
@@ -1968,10 +1991,10 @@ def ensure_tray():
           # raccourci « Reencodearr » dans le menu Demarrer (tous les utilisateurs) : ouvre la fenetre de l'icone
           "$l = (New-Object -ComObject WScript.Shell).CreateShortcut("
           "(Join-Path $env:ProgramData 'Microsoft\\Windows\\Start Menu\\Programs\\Reencodearr.lnk')); "
-          "$l.TargetPath = (Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'); "
-          "$l.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"%s\" -Afficher'; "
+          "$l.TargetPath = '%s'; $l.Arguments = '%s -Afficher'; "
           "$l.Description = 'Etat et historique de l agent Reencodearr'; $l.IconLocation = '%s,0'; $l.Save()"
-          ) % (path.replace("'", "''"), TRAY_TASK, TRAY_TASK, path.replace("'", "''"), ico.replace("'", "''"))
+          ) % (exe.replace("'", "''"), args.replace("'", "''"), TRAY_TASK, TRAY_TASK,
+               exe.replace("'", "''"), args.replace("'", "''"), ico.replace("'", "''"))
     try:
         p = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', ps], capture_output=True,
                            text=True, encoding='utf-8', errors='replace', timeout=120)
@@ -1979,6 +2002,15 @@ def ensure_tray():
             log('icone : tache planifiee non creee : %s' % (p.stderr.strip()[-200:] or p.returncode))
     except (OSError, subprocess.SubprocessError) as e:
         log('icone : %s' % e)
+
+
+TRAY_LAUNCHER = r'''# Lance l'icone Reencodearr (tray.ps1) sans fenetre noire : pythonw.exe n'a pas de console, et PowerShell
+# demarre avec CREATE_NO_WINDOW (ni console, ni Windows Terminal). Ecrit par l'agent ; ne pas modifier.
+import os, subprocess, sys
+d = os.path.dirname(os.path.abspath(__file__))
+subprocess.Popen(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+                  '-File', os.path.join(d, 'tray.ps1')] + sys.argv[1:], cwd=d, creationflags=0x08000000, close_fds=True)
+'''
 
 
 TRAY_PS1 = r'''# Icone Reencodearr (zone de notification). Lit status.json et history.json ecrits par l'agent ; les demandes

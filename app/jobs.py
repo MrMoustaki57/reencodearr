@@ -1099,6 +1099,12 @@ def _audio_check(sa, sb):
     return None
 
 
+def _subs_out(sa, sb):
+    """Sous-titres du resultat. Une piste sans nom de codec y compte, dans la limite des sous-titres ARIB de la source
+    qui manquent : le ffprobe du hub ne sait pas les nommer dans un MKV."""
+    return sb['subs'] + min(sb.get('unnamed_subs') or 0, max(0, (sa.get('arib') or 0) - (sb.get('arib') or 0)))
+
+
 def same_lang(code):
     """Langue d'une piste, pour comparer la source et le resultat : sans langue, « und » (indeterminee) et « zxx »
     se valent (un MP4 dit « und », le Matroska ecrit par ffmpeg n'ecrit alors aucune langue), et « fre » vaut « fra »."""
@@ -1128,9 +1134,9 @@ def finalize(job_id):
         why = sb['duration'] < sa['duration'] and pretest.truncated(src, sa['duration'], sb['duration'],
                                                                      s['tolerance_s'])
         return _fail_final(job_id, why or 'duree differente (%.1f s -> %.1f s)' % (sa['duration'], sb['duration']))
-    for k, label in (('video', 'video'), ('subs', 'sous-titres')):
-        if sa[k] != sb[k]:
-            return _fail_final(job_id, 'nombre de pistes %s different (%d -> %d)' % (label, sa[k], sb[k]))
+    for label, na, nb in (('video', sa['video'], sb['video']), ('sous-titres', sa['subs'], _subs_out(sa, sb))):
+        if na != nb:
+            return _fail_final(job_id, 'nombre de pistes %s different (%d -> %d)' % (label, na, nb))
     bad = _audio_check(sa, sb)
     if bad:
         return _fail_final(job_id, bad)

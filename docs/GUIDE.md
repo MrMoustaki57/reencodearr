@@ -444,6 +444,11 @@ fichiers étaient refusés à la vérification (« langues audio differentes »)
 - Une seule barre d'enregistrement pour toute la page : elle nomme les rubriques modifiées, marquées aussi d'un point dans le menu. « Annuler » revient aux valeurs enregistrées. Changer d'onglet ne perd plus une saisie en cours.
 - « Enregistrer et tester » n'enregistre que sa carte.
 
+### Hub 1.45.1 / agent 1.18.1 : sous-titres des enregistrements TV gardés
+
+- Les sous-titres ARIB (TV japonaise) et DVB des fichiers .ts sont copiés tels quels dans le MKV. Depuis la version 1.42.1 ils étaient retirés, à tort : le format MKV les accepte (ffmpeg 6.1 ou plus pour l'ARIB).
+- Un résultat auquel il manque un de ces sous-titres est refusé et l'original est conservé. Seul le télétexte DVB, que ffmpeg ne sait pas écrire dans un MKV, reste ignoré.
+
 ### Hub 1.45.0 / agent 1.18.0 : ménager les disques, partager la carte
 
 - **Carte partagée** (réglages du host, « Laisser la carte NVIDIA à un autre programme », en Mo, 0 par défaut). Quand un autre programme occupe plus que ce seuil, l'agent ne prend plus de fichier et arrête ffmpeg pour libérer la mémoire. La source reste sur place : l'encodage repart du début quand la carte est libre depuis 15 s, sans relire le NAS. Au-delà de 30 min, le fichier est rendu au hub sans tentative perdue. La mémoire prise par ffmpeg lui-même n'est pas comptée. Le contrôle du résultat passe sur le processeur.
@@ -508,7 +513,7 @@ Pour un PC GPU partagé avec d'autres programmes, qui dort quand personne n'en a
 
 ### Hub 1.42.1 / agent 1.17.1 : sous-titres ARIB, jaquettes, sources illisibles
 
-- Les sous-titres que le MKV ne peut pas contenir (ARIB des enregistrements TV japonais en .ts, télétexte DVB) sont ignorés par l'agent **et** par le contrôle du hub. Avant, le hub les comptait et refusait un résultat sain (« sous-titres 1 -> 0 », One Piece).
+- Les sous-titres que le MKV ne peut pas contenir (télétexte DVB) sont ignorés par l'agent **et** par le contrôle du hub. Les sous-titres ARIB et DVB l'étaient aussi, à tort, jusqu'à la version 1.45.1. Avant, le hub les comptait et refusait un résultat sain (« sous-titres 1 -> 0 », One Piece).
 - La jaquette (cover.png) n'est jamais encodée comme une seconde piste vidéo, même quand l'analyse des pistes échoue sur l'agent (« vidéo 1 -> 2 », Inspecteur Barnaby sur le portable). L'analyse est retentée une fois avec un délai plus long.
 - Une image d'origine illisible (« Invalid NAL unit », « broken header », « Invalid frame dimensions 0x0 ») classe l'échec en « Source abîmée : à retélécharger ».
 

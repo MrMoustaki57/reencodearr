@@ -48,7 +48,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.18.0'
+VERSION = '1.18.1'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -946,9 +946,10 @@ def popen_priority():
 
 # ------------------------------------------------------------------ encodage d'un episode
 UNKNOWN_CODECS = ('unknown', 'none', '', None)
-# sous-titres que le MKV ne sait pas contenir et qu'aucune conversion ne rattrape : sous-titres ARIB de la TV
-# japonaise (.ts), teletexte DVB, sous-titres DVB. Ignores, comme cote hub (app/library.py NON_MKV_SUBS).
-NON_MKV_SUBS = ('arib_caption', 'dvb_teletext', 'dvb_subtitle', 'eia_608', 'scte_35')
+# sous-titres que ffmpeg ne sait pas ecrire dans un MKV et qu'aucune conversion ne rattrape (teletexte DVB...).
+# Ignores, comme cote hub (app/library.py NON_MKV_SUBS). Les sous-titres ARIB de la TV japonaise (ffmpeg 6.1 ou plus)
+# et DVB n'en font pas partie : ils sont copies tels quels (agent 1.18.1).
+NON_MKV_SUBS = ('dvb_teletext', 'eia_608', 'scte_35')
 # sous-titres que le format MKV ne sait pas contenir tels quels : convertis vers un format equivalent
 # (le mov_text des MP4 fait sinon echouer tout l'encodage : « Subtitle codec 94213 is not supported »)
 MKV_SUB_CONVERT = {'mov_text': 'srt'}

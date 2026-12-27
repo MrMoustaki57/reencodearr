@@ -1,5 +1,6 @@
 """Hub 1.42.1 / agent 1.17.1 (echecs du 08/12) :
-  - sous-titres ARIB des .ts japonais (One Piece) : ignores par l'agent ET par le controle du hub ;
+  - sous-titres qu'un MKV ne peut pas contenir (teletexte) : ignores par l'agent ET par le controle du hub
+    (les ARIB des .ts japonais sont gardes depuis 1.45.1, voir test_soustitres_1451.py) ;
   - jaquette (cover.png) jamais encodee comme 2e piste video, meme quand ffprobe echoue sur l'agent (Barnaby) ;
   - image d'origine illisible (« Invalid NAL unit », « broken header ») : categorie « source abimee ».
 
@@ -24,14 +25,14 @@ from app import jobs, library  # noqa: E402
 agent.log = lambda *a: None
 agent.CFG['ffmpeg'] = 'ffmpeg'
 
-# One Piece .ts : epg, mpeg2video, aac, arib_caption
+# enregistrement TV .ts : epg, mpeg2video, aac, teletexte
 TS = [{'index': 0, 'codec_type': 'data', 'codec_name': 'epg'},
       {'index': 1, 'codec_type': 'video', 'codec_name': 'mpeg2video', 'avg_frame_rate': '30000/1001'},
       {'index': 2, 'codec_type': 'audio', 'codec_name': 'aac'},
-      {'index': 3, 'codec_type': 'subtitle', 'codec_name': 'arib_caption'}]
+      {'index': 3, 'codec_type': 'subtitle', 'codec_name': 'dvb_teletext'}]
 src = library.summarize({'streams': TS, 'format': {'duration': '1400'}})
 out = library.summarize({'streams': TS[1:3], 'format': {'duration': '1400'}})
-assert src['subs'] == 0 == out['subs'], 'ARIB non compte par le hub'
+assert src['subs'] == 0 == out['subs'], 'teletexte non compte par le hub'
 agent.subprocess.run = lambda cmd, **k: types.SimpleNamespace(returncode=0, stdout=json.dumps({'streams': TS}),
                                                               stderr='')
 maps = agent.stream_maps('x.ts', {})
@@ -40,7 +41,7 @@ srt = dict(TS[3], codec_name='subrip')
 agent.subprocess.run = lambda cmd, **k: types.SimpleNamespace(returncode=0, stdout=json.dumps({'streams': TS[:3] + [srt]}),
                                                               stderr='')
 assert agent.stream_maps('x.ts', {}) == ['-map', '0:1', '-map', '0:2', '-map', '0:3'], 'un vrai sous-titre reste'
-print('  ok  : sous-titres ARIB ignores par l agent et par le controle du hub, les autres gardes')
+print('  ok  : teletexte ignore par l agent et par le controle du hub, les autres gardes')
 
 
 def boom(cmd, **k):

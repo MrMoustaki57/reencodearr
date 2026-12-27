@@ -166,7 +166,7 @@ def ffprobe(path):
     return json.loads(p.stdout) if p.stdout.strip() else None
 
 
-NON_MKV_SUBS = ('arib_caption', 'dvb_teletext', 'dvb_subtitle', 'eia_608', 'scte_35')     # = agent/agent.py
+NON_MKV_SUBS = ('dvb_teletext', 'eia_608', 'scte_35')     # = agent/agent.py
 
 
 def summarize(d):
@@ -175,7 +175,7 @@ def summarize(d):
     video = [s for s in st if s['codec_type'] == 'video' and not s.get('disposition', {}).get('attached_pic')]
     audio = [s for s in st if s['codec_type'] == 'audio']
     # un sous-titre au codec inconnu ne peut pas etre ecrit par ffmpeg : l'agent l'ignore, il ne compte donc pas
-    # ni un sous-titre que le MKV ne peut pas contenir (ARIB des .ts japonais, teletexte DVB) : meme regle que l'agent
+    # ni un sous-titre que ffmpeg ne sait pas ecrire dans un MKV (teletexte DVB) : meme regle que l'agent
     subs = [s for s in st if s['codec_type'] == 'subtitle'
             and s.get('codec_name') not in ('unknown', 'none', '', None) + NON_MKV_SUBS]
     dur = float(d.get('format', {}).get('duration') or 0)
@@ -188,6 +188,10 @@ def summarize(d):
             'width': video[0].get('width') if video else None,
             'height': video[0].get('height') if video else None,
             'duration': dur, 'video': len(video), 'audio': len(audio), 'subs': len(subs),
+            # le ffprobe du hub (5.1) nomme les sous-titres ARIB dans un .ts, mais les dit « unknown » dans un MKV
+            'arib': len([s for s in subs if s.get('codec_name') == 'arib_caption']),
+            'unnamed_subs': len([s for s in st if s['codec_type'] == 'subtitle'
+                                 and s.get('codec_name') in ('unknown', 'none', '', None)]),
             'alangs': [stream_lang(s) for s in audio],
             'acodecs': [s.get('codec_name') for s in audio], 'compat': compat_plan(audio)}
 

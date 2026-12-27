@@ -33,6 +33,7 @@ def case(name):
     return src, staged, os.path.join(LIB, 'S', name + '.mkv')
 
 
+db.init(os.path.join(TMP, 'data', 'hub.db'))
 src, staged, target = case('a')
 ino = os.stat(staged).st_ino
 jobs.replace_file(src, staged, target, 'replace', None)

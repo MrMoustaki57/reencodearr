@@ -10,7 +10,7 @@ import sqlite3
 import threading
 import time
 
-from . import bandwidth, config, db, journal, library, naming, vmaf
+from . import bandwidth, config, db, disks, journal, library, naming, vmaf
 
 _verify_q = queue.Queue()
 ACTIVE_SQL = "('" + "','".join(config.ACTIVE) + "')"
@@ -244,6 +244,17 @@ def retry_job(job_id, front=False):
             return c.execute("UPDATE jobs SET batch=?,urgent=1 WHERE path=? AND status='queued'",
                              (batch, j['path'])).rowcount > 0
     return True
+
+
+def trials():
+    """Essais en attente : fichiers a encoder meme si la file est en pause (hub 1.45.0)."""
+    return db.one("SELECT COUNT(*) n FROM jobs WHERE status='queued' AND trial=1")['n']
+
+
+def try_job(job_id):
+    """Encode ce seul fichier en attente sans relancer la file : elle reste en pause pour tous les autres."""
+    with db.tx() as c:
+        return c.execute("UPDATE jobs SET trial=1,urgent=1 WHERE id=? AND status='queued'", (job_id,)).rowcount > 0
 
 
 # ------------------------------------------------------------------ cote agent
@@ -640,11 +651,20 @@ def claim(host, gpu, ahead=False):
     ahead (agent >= 1.15.0) : l'agent telecharge le fichier suivant et envoie le precedent pendant qu'il encode ;
     jusqu'a AHEAD_MAX jobs par GPU au lieu d'un seul."""
     s = db.get_settings()
-    if s['paused'] or not host['enabled'] or not STAGING['ok']:
+    if not host['enabled'] or not STAGING['ok']:
+        return None
+    # file en pause ou hors des horaires « disques fragiles » : seuls les essais demandes a la main passent ; pool en
+    # reconstruction : rien
+    if disks.pool_hold(s):
+        return None
+    only_trial = bool(s['paused'] or disks.hold(s))
+    if only_trial and not trials():
         return None
     if str(gpu) not in json.loads(host['gpus_enabled'] or '[]'):
         return None
     with db.tx() as c:
+        if disks.fragile(s) and disks.reading(c):      # disques fragiles : un seul fichier lu a la fois
+            return None
         busy = c.execute("SELECT COUNT(*) FROM jobs WHERE host_id=? AND gpu=? AND status IN %s" % RUNNING_SQL,
                          (host['id'], str(gpu))).fetchone()[0]
         if busy >= (AHEAD_MAX if ahead else 1):
@@ -659,6 +679,8 @@ def claim(host, gpu, ahead=False):
         if others:
             sql += ' AND NOT (avoid_host IS ? AND avoid_until > ?)'
             args += [host['id'], now]
+        if only_trial:
+            sql += ' AND trial=1'
         if max_bytes:       # host limite (PC a distance...) : les fichiers trop gros restent aux autres hosts
             sql += ' AND src_size <= ?'
             args.append(max_bytes)
@@ -702,7 +724,8 @@ def claim(host, gpu, ahead=False):
                 # chemin relatif a la racine des films ou des series : un agent qui voit le partage des medias
                 # lit la source directement au lieu de la telecharger (agent >= 1.10.0)
                 'kind': 'movie' if movie else 'series',
-                'rel': j['path'][len(config.MOVIE_PREFIX):] if movie else j['path'],
+                # disques fragiles : pas de lecture directe, elle durerait tout l'encodage et echapperait au plafond
+                'rel': '' if disks.fragile(s) else j['path'][len(config.MOVIE_PREFIX):] if movie else j['path'],
                 'duration': probe.get('duration', 0), 'quality': quality_for(j['series'], s), 'video_kbps': kbps, 'token': token,
                 'audio_compat': s.get('audio_compat') or {}}
 
@@ -979,6 +1002,7 @@ def verify_loop():
         job_id = _verify_q.get()
         later = False
         try:
+            disks.wait_turn()
             later = finalize(job_id) == 'later'
         except Exception as e:
             _fail_final(job_id, 'erreur interne a la verification : %s' % e)
@@ -1178,7 +1202,7 @@ def _place(staged, tmp):
         return 'renomme'
     except OSError:
         pass
-    shutil.copyfile(staged, tmp)
+    disks.copy(staged, tmp)
     if os.path.getsize(tmp) != os.path.getsize(staged):
         raise IOError('copie incomplete')
     return 'copie'

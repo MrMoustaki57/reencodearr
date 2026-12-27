@@ -85,7 +85,7 @@ ok('commande Quick Sync (decodage materiel ou logiciel) ; NVENC sans B-frames ni
 
 seen = []
 real_guarded = agent.run_guarded
-agent.run_guarded = lambda cmd: seen.append(cmd) or types.SimpleNamespace(returncode=0, stderr='')
+agent.run_guarded = lambda cmd, gpu='': seen.append(cmd) or types.SimpleNamespace(returncode=0, stderr='')
 assert agent.check_decode('out.mkv', 'qsv') is None
 assert seen[0][seen[0].index('-hwaccel') + 1] == 'qsv' and '-hwaccel_device' not in seen[0], seen
 agent.run_guarded = real_guarded

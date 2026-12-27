@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import agents, arrguard, backup, bandwidth, config, db, jobs, journal, library, metrics, notify, posters, pretest, publicapi, radarr, retry, security, sonarr, space, vmaf, wake
+from . import agents, arrguard, backup, bandwidth, config, db, disks, jobs, journal, library, metrics, notify, posters, pretest, publicapi, radarr, retry, security, sonarr, space, truenas, vmaf, wake
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AGENT_FILE = os.path.join(os.path.dirname(HERE), 'agent', 'agent.py')
@@ -59,6 +59,7 @@ async def lifespan(app):
     library.start_background()
     notify.start_background()
     bandwidth.start_background()
+    disks.start_background()
     arrguard.start_background()
     retry.start_background()
     pretest.start_background()
@@ -402,6 +403,7 @@ def status(user=Depends(ui)):
     sp = space.alert()
     if sp:
         alerts.append(sp)
+    alerts += disks.alerts()
     n = publicapi.pending_count()
     if n:
         alerts.append("%d demande(s) de réencodage d'un outil tiers en attente de validation : onglet File" % n)
@@ -409,7 +411,7 @@ def status(user=Depends(ui)):
     if n:
         alerts.append('%d fichier(s) en attente de leur torrent (lien physique) : encodés quand le torrent sera retiré' % n)
     return {'queued': _queued(), 'paused': db.get_settings()['paused'], 'failures': jobs.failures_count(),
-            'alerts': alerts, 'transfer': bandwidth.status()}
+            'alerts': alerts, 'transfer': bandwidth.status(), 'disks': disks.status()}
 
 
 @app.get('/api/series')
@@ -657,7 +659,7 @@ def queue(user=Depends(ui)):
     rows += db.q("SELECT * FROM jobs WHERE status IN ('done','failed','canceled','skipped') ORDER BY finished DESC LIMIT 80")
     rate = jobs.throughput()
     by_series, ratio = jobs.queue_by_series(rate)
-    return {'paused': db.get_settings()['paused'], 'queued': _queued(),
+    return {'paused': db.get_settings()['paused'], 'queued': _queued(), 'disks': disks.status(), 'trials': jobs.trials(),
             'eta_s': int(jobs.queue_remaining() / rate) if rate else None,
             'gain_est': sum(x['gain_est'] for x in by_series), 'ratio': round(ratio, 3),
             'by_series': [dict(x, series=library.display(x['series']), movie=library.is_movie(x['series']))
@@ -707,6 +709,15 @@ async def job_prioritize(job_id: int, request: Request, user=Depends(ui)):
                  ' (job %d interrompu)' % r['preempted'] if r['preempted'] else ''))
     r['paused'] = db.get_settings()['paused']
     return r
+
+
+@app.post('/api/jobs/{job_id}/try')
+def job_try(job_id: int, user=Depends(ui)):
+    """Essai : ce seul fichier est encode, la file reste en pause pour les autres."""
+    if not jobs.try_job(job_id):
+        raise HTTPException(409, "ce fichier n'est plus en attente")
+    journal.info('queue', '%s essaie le job %d (la file reste en pause)' % (user, job_id))
+    return {'ok': True}
 
 
 @app.post('/api/jobs/{job_id}/retry')
@@ -897,7 +908,7 @@ def _agent_state(h):
     if v['update']['updating'] or v['update']['draining']:
         return 'updating'
     if v['running']:
-        return 'paused' if (v['waiting'] or '').startswith('jeu en cours') else 'working'
+        return 'paused' if (v['waiting'] or '').startswith(('jeu en cours', 'carte utilisee')) else 'working'
     if not v['enabled']:
         return 'disabled'
     if v['waiting']:
@@ -1048,6 +1059,8 @@ def _mask(s):
     for k in ('jellyfin_key', 'jellyfin2_key', 'jellyfin_refresh_key', 'jellyfin2_refresh_key'):
         if s['transfer'].get(k):
             s['transfer'][k] = '********'
+    if s['pool']['api_key']:
+        s['pool']['api_key'] = '********'
     return s
 
 
@@ -1168,6 +1181,29 @@ def _clean_settings(b):
         if 'relay_ips' in tr:
             tr['relay_ips'] = ','.join(x for x in re.split(r'[\s,;]+', str(tr['relay_ips'] or ''))
                                        if re.fullmatch(r'[0-9a-fA-F:.]{2,45}', x))[:300]
+    fr = b.get('fragile')
+    if isinstance(fr, dict):
+        fr.pop('renewed', None)         # date du clic « nouveaux disques » : reservee au hub
+        if 'max_mbs' in fr:             # en dessous de 5 Mo/s, un gros film mettrait des heures a partir
+            fr['max_mbs'] = 0 if fr['max_mbs'] <= 0 else max(5, min(10000, fr['max_mbs']))
+        if 'hours' in fr:
+            fr['hours'] = fr['hours'].replace(' ', '')
+            if fr['hours'] and (not disks.HOURS.match(fr['hours']) or fr['hours'][:5] == fr['hours'][6:]):
+                raise HTTPException(400, 'Disques fragiles, horaires : format HH:MM-HH:MM, par exemple 01:00-09:00')
+    pl = b.get('pool')
+    if isinstance(pl, dict):
+        if 'url' in pl:
+            pl['url'] = _check_url(pl['url'], 'Adresse du TrueNAS')
+            if pl['url'] and not pl['url'].startswith('https://'):
+                raise HTTPException(400, 'Adresse du TrueNAS : https:// obligatoire (le TrueNAS revoque une cle envoyee en clair)')
+        if 'name' in pl:
+            pl['name'] = re.sub(r'[^\w.-]', '', pl['name'])[:60] or 'DATA2'
+        if 'user' in pl:
+            pl['user'] = re.sub(r'[^\w.@-]', '', pl['user'])[:60]
+        if pl.get('api_key') == '********':
+            pl['api_key'] = db.get_settings()['pool']['api_key']
+        elif 'api_key' in pl:
+            pl['api_key'] = re.sub(r'[^\w.-]', '', pl['api_key'])[:200]
     wk = b.get('wake')
     if isinstance(wk, dict):
         if 'url' in wk:
@@ -1279,6 +1315,31 @@ def notify_test(user=Depends(ui)):
     if not ok:
         raise HTTPException(502, 'envoi refuse ou service injoignable (voir le Journal, source notify)')
     return {'ok': True}
+
+
+@app.post('/api/settings/pool-test')
+async def pool_test(user=Depends(ui)):
+    """Lit l'etat du pool avec les reglages enregistres."""
+    p = db.get_settings()['pool']
+    if not truenas.configured(p):
+        raise HTTPException(400, 'adresse, utilisateur ou cle du TrueNAS manquants')
+    truenas.forget_pin()        # test demande a la main : le certificat actuel est accepte
+    try:
+        d = await asyncio.to_thread(truenas.pool, p, p['name'])
+    except Exception as e:
+        raise HTTPException(502, 'etat du pool illisible : %s' % str(e)[:200])
+    op, pct = disks.operation(d)
+    return {'name': p['name'], 'status': d.get('status'), 'operation': disks.LABEL.get(op, op), 'pct': pct}
+
+
+@app.post('/api/disks/renewed')
+def disks_renewed(user=Depends(ui)):
+    """Bouton « Nouveaux disques installes » : coupe le mode fragile et remet les annonces Jellyfin fichier par
+    fichier. Ne touche pas a la pause de la file."""
+    db.set_settings({'fragile': {'enabled': False, 'renewed': int(time.time())}, 'transfer': {'jellyfin_group': False}})
+    journal.info('action', '%s : nouveaux disques installes, mode « disques fragiles » coupe, annonces Jellyfin '
+                           'episode par episode' % user)
+    return {'ok': True, 'paused': db.get_settings()['paused']}
 
 
 @app.put('/api/settings')
@@ -1779,7 +1840,8 @@ async def agent_heartbeat(request: Request, host=Depends(agent)):
     else:
         hub_url = (db.get_settings()['public_url'] or config.PUBLIC_URL).rstrip('/')
     return {'enabled': bool(host['enabled']), 'gpus_enabled': json.loads(gpus_enabled or '[]'),
-            'paused': db.get_settings()['paused'], 'update': todo == 'update', 'hub_url': hub_url,
+            # un essai attend : l'agent doit demander du travail meme si la file est en pause
+            'paused': db.get_settings()['paused'] and not jobs.trials(), 'update': todo == 'update', 'hub_url': hub_url,
             'policy': agents.policy(host),
             # jeton renouvele (bouton de l'onglet Hosts, agent >= 1.11.0) : l'agent l'enregistre puis s'en sert
             **({'new_token': host['token_next']} if host['token_next'] else {})}
@@ -1828,9 +1890,14 @@ def _own_job(job_id, host, request, statuses=('claimed', 'encoding', 'uploading'
 async def agent_source(job_id: int, request: Request, host=Depends(agent)):
     j = _own_job(job_id, host, request)
     path = library.abs_path(j['path'])
-    if not agents.policy(host).get('remote') or not bandwidth.rate():
+    limits = []
+    if agents.policy(host).get('remote') and bandwidth.rate():
+        limits.append(bandwidth.throttle)
+    if disks.fragile():
+        limits.append(disks.throttle)
+    if not limits:
         return FileResponse(path, media_type='application/octet-stream')
-    # host a distance : envoi au debit permis (ligne montante de la maison partagee avec Jellyfin)
+    # envoi au debit permis : ligne montante de la maison partagee avec Jellyfin (host a distance), disques fragiles
     size = os.path.getsize(path)
     try:
         rng = bandwidth.parse_range(request.headers.get('range'), size)
@@ -1840,7 +1907,7 @@ async def agent_source(job_id: int, request: Request, host=Depends(agent)):
     headers = {'Accept-Ranges': 'bytes', 'Content-Length': str(end - start + 1)}
     if rng:
         headers['Content-Range'] = 'bytes %d-%d/%d' % (start, end, size)
-    return StreamingResponse(bandwidth.stream_file(path, start, end), status_code=206 if rng else 200,
+    return StreamingResponse(bandwidth.stream_file(path, start, end, limits=limits), status_code=206 if rng else 200,
                              media_type='application/octet-stream', headers=headers)
 
 
@@ -1897,6 +1964,7 @@ async def _result_chunk(j, request, host, offset):
                 received += len(chunk)
                 if received > CHUNK_MAX or offset + received > total:
                     raise IOError('morceau trop volumineux')
+                await disks.throttle(len(chunk))
                 f.write(chunk)
     except IOError as e:
         if 'volumineux' in str(e):
@@ -1934,6 +2002,7 @@ async def agent_result(job_id: int, request: Request, host=Depends(agent)):
                 received += len(chunk)
                 if received > limit:
                     raise IOError('resultat trop volumineux')
+                await disks.throttle(len(chunk))
                 f.write(chunk)
         if expected and expected.isdigit() and received != int(expected):
             raise IOError('%d octets recus sur %s' % (received, expected))

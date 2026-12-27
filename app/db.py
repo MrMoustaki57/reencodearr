@@ -77,6 +77,11 @@ DEFAULTS = {
     # PC reveille a la demande (hub 1.43.0) : service de reveil partage (niaflyx-reveil, POST /besoin et /fini),
     # vide = pas de reveil ; client = nom du hub aupres du service (minuscules, chiffres, tirets)
     'wake': {'url': '', 'client': 'reencodearr'},
+    # menager des disques fatigues (hub 1.45.0, voir disks) : un fichier lu a la fois, debit max_mbs (Mo/s, 0 = aucun
+    # plafond), plage horaire HH:MM-HH:MM (vide = toute la journee) ; renewed : date du clic « nouveaux disques »
+    'fragile': {'enabled': False, 'max_mbs': 30, 'hours': '01:00-09:00', 'renewed': 0},
+    # etat du pool ZFS lu sur le TrueNAS (hub 1.45.0) : file retenue pendant une reconstruction ou un controle
+    'pool': {'url': '', 'user': '', 'api_key': '', 'name': 'DATA2', 'hold': True},
     'max_attempts': 2,
     'lease_s': 300,
     'paused': False,
@@ -167,6 +172,8 @@ def init(path):
         # out_path : fichier reencode (chemin relatif, apres renommage) ; src_codec : codec video d'origine
         _conn.execute('ALTER TABLE jobs ADD COLUMN out_path TEXT')
         _conn.execute('ALTER TABLE jobs ADD COLUMN src_codec TEXT')
+    if 'trial' not in {r[1] for r in _conn.execute('PRAGMA table_info(jobs)')}:       # hub 1.45.0 : essai en pause
+        _conn.execute('ALTER TABLE jobs ADD COLUMN trial INTEGER DEFAULT 0')
     _conn.execute('CREATE INDEX IF NOT EXISTS jobs_out ON jobs(out_path) WHERE out_path IS NOT NULL')
     if 'ip' not in {r[1] for r in _conn.execute('PRAGMA table_info(sessions)')}:   # hub 1.21.0 : sessions ouvertes
         for col in ('ip TEXT', 'agent TEXT', 'created REAL', 'last_seen REAL'):

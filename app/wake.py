@@ -23,7 +23,7 @@ import threading
 import time
 import urllib.request
 
-from . import db, jobs, journal
+from . import db, disks, jobs, journal
 
 EVERY = 30
 RENEW_S = 5 * 60
@@ -81,7 +81,8 @@ def host_need(h, s=None, now=None):
         pol = json.loads(h['policy'] or '{}')
     except (ValueError, TypeError):
         pol = {}
-    if s.get('paused') or not h['enabled'] or not jobs.STAGING['ok']:
+    trial = bool(s.get('paused') or disks.hold(s, now))      # file retenue : seuls les essais comptent
+    if disks.pool_hold(s) or not h['enabled'] or not jobs.STAGING['ok']:
         return False, ''
     if not json.loads(h['gpus_enabled'] or '[]') or not _in_hours(pol, now):
         return False, ''
@@ -91,6 +92,8 @@ def host_need(h, s=None, now=None):
     if max_bytes:
         sql += ' AND src_size <= ?'
         args.append(max_bytes)
+    if trial:
+        sql += ' AND trial=1'
     n = db.one(sql, args)['n']
     return (True, '%d vidéo(s) en file' % n) if n else (False, '')
 

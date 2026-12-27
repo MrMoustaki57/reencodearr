@@ -1,6 +1,6 @@
 """Export / import de la configuration du hub (fichier JSON).
 
-Les réglages sont regroupés par catégorie, comme dans l'onglet Paramètres, pour pouvoir
+Les réglages sont regroupés par catégorie, pour pouvoir
 n'exporter ou ne restaurer qu'une partie. Les clés API ne sont incluses que sur demande :
 sans elles, le fichier peut être partagé sans risque, et l'import garde les clés déjà en place.
 """
@@ -19,8 +19,8 @@ SECTIONS = {
     'sonarr': ('Sonarr', ('sonarr',)),
     'radarr': ('Radarr', ('radarr',)),
     'posters': ('Affiches (TMDB / OMDb)', ('posters',)),
-    'network': ('Réseau (adresses du hub, alertes, débit à distance)', ('public_url', 'remote_url', 'notify', 'transfer', 'backup_copy', 'wake')),
-    'advanced': ('Avancé (bail des agents)', ('lease_s', 'space', 'metrics', 'fragile', 'pool')),
+    'network': ('Réseau, Jellyfin, alertes et copie de la base', ('public_url', 'remote_url', 'notify', 'transfer', 'backup_copy', 'wake')),
+    'advanced': ('Disques, métriques et bail des agents', ('lease_s', 'space', 'metrics', 'fragile', 'pool')),
 }
 
 # (cle de reglage, champ secret)

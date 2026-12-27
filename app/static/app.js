@@ -275,7 +275,7 @@ function show(tab) {
   $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   for (const t of ['library', 'queue', 'failures', 'hosts', 'stats', 'logs', 'settings']) $('#tab-' + t).hidden = t !== (isLib(tab) ? 'library' : tab);
   if (isLib(tab)) setKind(tab === 'movies' ? 'movie' : 'series');
-  if (tab === 'settings') loadSettings();
+  if (tab === 'settings') loadSettings(true);
   if (tab === 'stats') loadStats();
   poll(true);
 }
@@ -899,158 +899,224 @@ function transferForm() {
            jellyfin_key: $('#jf_key').value, jellyfin2_url: $('#jf2_url').value.trim(), jellyfin2_key: $('#jf2_key').value, jellyfin_refresh_key: $('#jf_rkey').value, jellyfin_paths: $('#jf_paths').value.trim(), jellyfin2_refresh_key: $('#jf2_rkey').value, jellyfin2_paths: $('#jf2_paths').value.trim(), jellyfin_group: $('#jf_group').checked, night_mbs: +$('#tr_night').value || 0, night_from: +$('#tr_nfrom').value || 0, night_to: +$('#tr_nto').value || 0, relay_ips: $('#tr_relay').value.trim() };
 }
 
-async function loadSettings() {
+// Page rangée par rubriques : une seule est affichée, mais toutes restent dans la page. « Enregistrer » envoie donc
+// toujours l'ensemble des réglages, quelle que soit la rubrique ouverte.
+const PANES = [
+  ['encodage', 'Encodage', "La qualité des fichiers produits. S'applique aux prochains fichiers mis en file."],
+  ['remplacement', 'Contrôle et remplacement', "Ce qui est vérifié avant et après l'encodage, et ce que devient l'original."],
+  ['disques', 'File et disques', "L'ordre de passage des fichiers et le ménagement du disque des médias."],
+  ['machines', 'Machines et réseau', 'Les adresses du hub, les agents et le débit vers les hosts à distance.'],
+  ['arr', 'Sonarr, Radarr, affiches', 'Les connexions à vos gestionnaires de séries et de films.'],
+  ['jellyfin', 'Jellyfin', 'Les serveurs à surveiller et à prévenir après un remplacement.'],
+  ['alertes', 'Alertes et suivi', 'Les messages sur le téléphone et les métriques.'],
+  ['acces', 'Accès et sécurité', "Le mot de passe, les sessions ouvertes et les clés d'API."],
+  ['sauvegardes', 'Sauvegardes', 'La copie de la base et le transfert de la configuration.'],
+];
+const PANE_STORE = 'rr_settings_pane';
+// Une ligne de réglage : libellé et explication à gauche, champ à droite.
+const field = (label, control, help = '') => `<label class="field"><span class="ftext"><span>${label}</span>${help ? `<small>${help}</small>` : ''}</span><span class="fctl">${control}</span></label>`;
+const numIn = (id, v, min, max, unit = '', step = 1) => `<input id="${id}" type="number" min="${min}" max="${max}" step="${step}" value="${esc(v)}">${unit ? `<span class="unit">${unit}</span>` : ''}`;
+const txtIn = (id, v, ph = '') => `<input id="${id}" class="long" autocomplete="off" placeholder="${esc(ph)}" value="${esc(v)}">`;
+const keyIn = (id, v, ph = '') => `<input id="${id}" class="long" type="password" autocomplete="new-password" placeholder="${esc(ph)}" value="${esc(v)}">`;
+const selIn = (id, cur, opts) => `<select id="${id}" class="long">${opts.map(([v, l]) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${l || v}</option>`).join('')}</select>`;
+const check = (id, on, label, help = '') => `<label class="field check"><span class="ftext"><span>${label}</span>${help ? `<small>${help}</small>` : ''}</span><span class="fctl"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}></span></label>`;
+const card = (title, body, intro = '', state = null) => `<div class="card"><div class="card-head"><h3>${title}</h3>${state === null ? '' : `<span class="cstate${state ? ' on' : ''}">${state ? 'Renseigné' : 'Non renseigné'}</span>`}</div>${intro ? `<p class="hint">${intro}</p>` : ''}${body}</div>`;
+
+// Champs qui sont des réglages (ni mot de passe à changer, ni clés d'API affichées, ni choix d'export)
+const settingFields = () => $$('#settingsForm input[id], #settingsForm select[id]').filter(x => !/^(pw_|api_|bk_)/.test(x.id));
+const fieldVal = x => x.type === 'checkbox' ? x.checked : x.value;
+const changedFields = () => settingFields().filter(x => S.base && x.id in S.base && S.base[x.id] !== fieldVal(x));
+function markChanges() {
+  const panes = new Set(changedFields().map(x => x.closest('.pane').dataset.pane));
+  $$('#setNav button').forEach(b => b.classList.toggle('changed', panes.has(b.dataset.pane)));
+  $('#saveAll').disabled = $('#undoAll').disabled = !panes.size;
+  $('#saveInfo').textContent = panes.size
+    ? 'Modifications à enregistrer : ' + PANES.filter(p => panes.has(p[0])).map(p => p[1]).join(' · ')
+    : 'Aucune modification en attente.';
+}
+// Un bouton « Enregistrer et tester » n'enregistre que sa carte : ses champs ne sont plus « à enregistrer ».
+function markSaved(...prefixes) {
+  settingFields().forEach(x => { if (prefixes.some(p => x.id.startsWith(p))) S.base[x.id] = fieldVal(x); });
+  markChanges();
+}
+function openPane(id) {
+  if (!PANES.some(p => p[0] === id)) id = PANES[0][0];
+  S.pane = id; try { localStorage.setItem(PANE_STORE, id); } catch (e) {}
+  $$('#settingsForm .pane').forEach(p => p.hidden = p.dataset.pane !== id);
+  $$('#setNav button').forEach(b => { const on = b.dataset.pane === id; b.classList.toggle('on', on); on ? b.setAttribute('aria-current', 'true') : b.removeAttribute('aria-current'); });
+}
+
+// keep : garde les modifications pas encore enregistrées (retour sur l'onglet, action sans rapport), sauf les champs de except.
+async function loadSettings(keep = false, except = []) {
   const d = await api('GET', '/api/settings');
   if (!S.sections) S.sections = (await api('GET', '/api/settings/sections').catch(() => ({ sections: [] }))).sections;
-  const s = d.settings; S.settings = s; const q = s.quality;
-  const opt = (v, cur, label) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${label || v}</option>`;
+  const s = d.settings; S.settings = s; const q = s.quality, t = s.transfer, fr = s.fragile, pl = s.pool;
+  const pending = keep ? changedFields().filter(x => !except.includes(x.id)).map(x => [x.id, fieldVal(x)]) : [];
+  const opened = $$('#settingsForm details[open]').map(x => x.id);
+  const plain = list => list.map(v => [v]);
+  const CPU = ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'];
+  const body = {
+    encodage:
+      card('Qualité', `
+        <div class="presets">${Object.entries(PRESETS).map(([l, v]) => `<button class="btn small" type="button" data-preset="${v}">${l}</button>`).join('')}</div>
+        ${field('Niveau de qualité (CQ)', numIn('q_cq', q.cq, 0, 51), 'Cartes NVIDIA. Plus bas = meilleure qualité et fichier plus gros. Mesuré sur des sources WEB : CQ 28 ≈ −55 % ; sur du Blu-ray ≈ −40 %.')}
+        ${field('« Qualité haute » : abaisser de', numIn('hi_delta', s.high_delta ?? 4, 1, 10, 'crans'), 'Pour les séries et films marqués ainsi, sur tous les types de carte.')}
+        ${field('Plafond de débit', numIn('q_cap', q.maxrate_pct, 0, 300, '% de la source'), '0 = aucun plafond.')}`,
+        'Les pistes audio, sous-titres, chapitres et pièces jointes d\'origine sont toujours copiés tels quels.')
+      + card('Compatibilité des lecteurs', `
+        ${check('ac_en', s.audio_compat.enabled, 'Ajouter une piste audio compatible (E-AC3)', "Pour les langues qui n'ont que du DTS ou du TrueHD, que beaucoup de TV ne lisent pas : Jellyfin transcode alors tout le fichier. La piste ajoutée (5.1 au plus) n'est pas celle par défaut. Agents 1.16.0 ou plus récents.")}
+        ${field('Débit de cette piste', numIn('ac_kbps', s.audio_compat.bitrate_kbps ?? 384, 192, 1024, 'kbit/s', 64))}
+        ${check('av1_en', s.av1.reencode, 'Réencoder aussi les sources AV1 en HEVC', "Le HEVC est moins efficace que l'AV1 : le fichier peut grossir.")}
+        ${field('AV1 : hausse de taille acceptée', numIn('av1_grow', s.av1.max_growth_pct, 0, 1000, '%'), "Au-delà, l'original est conservé. Le gain minimal exigé ne s'applique pas à ces fichiers.")}`)
+      + `<details class="card" id="det_gpu"><summary>Réglages avancés par type de carte</summary>
+        <h4>NVIDIA (NVENC)</h4>
+        ${field('Preset', selIn('q_preset', q.preset, ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'].map(p => [p, p + (p === 'p1' ? ' (rapide)' : p === 'p7' ? ' (le plus lent / meilleur)' : '')])))}
+        ${field('Réglage (tune)', selIn('q_tune', q.tune, [['hq', 'hq : haute qualité (recommandé)'], ['ll', 'll : faible latence'], ['ull', 'ull : latence minimale']]))}
+        ${field('Lookahead', numIn('q_look', q.lookahead, 0, 64, 'images'))}
+        ${field('Images B', numIn('q_bf', q.bframes, 0, 4))}
+        <h4>Intel (Quick Sync)</h4>
+        ${field('Qualité', numIn('q_qsv', q.qsv_quality, 1, 51), 'Plus bas = meilleure qualité.')}
+        ${field('Preset', selIn('q_qsv_preset', q.qsv_preset, plain(['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'])))}
+        <h4>AMD et VAAPI</h4>
+        ${field('QP', numIn('q_amd', q.amd_qp ?? 24, 1, 51), 'Plus bas = meilleure qualité.')}
+        <h4>Processeur (encodage logiciel x265)</h4>
+        ${field('CRF', numIn('q_crf', q.cpu_crf, 0, 51), 'Plus bas = meilleure qualité.')}
+        ${field('Preset', selIn('q_cpu_preset', q.cpu_preset, plain(CPU)))}</details>`,
+    remplacement:
+      card("Avant l'encodage", `
+        ${check('pre_on', s.pretest !== false, "Tester d'avance les sources à risque", 'Vieux .avi, MPEG-2, son MP3… Une source abîmée passe en échec sans occuper de carte.')}
+        ${field('Niveau de scan par défaut', selIn('scan_level', s.scan.level, [['quick', 'Rapide (relecture du conteneur)'], ['full', 'Complet (décodage vidéo)']]))}
+        ${field('Fichiers scannés en parallèle', numIn('scan_conc', s.scan.concurrency, 1, 16))}`)
+      + card('Conditions pour accepter un fichier encodé', `
+        ${field('Gain minimal exigé', numIn('gain', s.min_gain_pct, 0, 90, '%'))}
+        ${field('Écart de durée toléré', numIn('tol', s.tolerance_s, 0, 3600, 'secondes', 0.5))}
+        ${field('Mesure VMAF : un fichier sur', numIn('vm_every', s.vmaf.every ?? 20, 0, 1000), "0 = jamais. Compare l'image encodée à l'original, de 0 à 100 ; à partir d'environ 93, la différence ne se voit pas. Scores au Journal (source « vmaf ») et dans le bilan du dimanche.")}
+        ${field("Durée de l'extrait mesuré", numIn('vm_sec', s.vmaf.seconds ?? 20, 5, 120, 'secondes'))}
+        ${field('Score VMAF minimal', numIn('vm_min', s.vmaf.min_score ?? 87, 0, 100))}
+        ${check('vm_keep', s.vmaf.keep_below ?? true, "Sous ce score, garder l'original")}`)
+      + card("Devenir de l'original et nom du fichier", `
+        ${field('Après un encodage validé', selIn('replace_mode', s.replace_mode, [['replace', "Supprimer l'original"], ['quarantine', "Garder l'original en quarantaine"]]), 'La quarantaine le range dans <code>.quarantaine/originaux</code>.')}
+        ${check('rn_en', s.rename.enabled, 'Renommer H264 / x264 en HEVC')}
+        ${check('rn_tag', s.rename.strip_tag, 'Retirer le tag de release final', '-TG, -SUPPLY…')}
+        ${check('rn_pad', s.rename.pad3, 'Normaliser E010 en E10')}`)
+      + card('Fichiers défectueux et quarantaine', `
+        ${field('Retrait des fichiers défectueux', selIn('bad_mode', s.bad_delete_mode, [['quarantine', 'Quarantaine (récupérables)'], ['delete', 'Suppression définitive']]))}
+        ${field('Alerte quand la quarantaine dépasse', numIn('q_alert', s.quarantine_alert_gb ?? 200, 0, 100000, 'Go'), '0 = jamais.')}
+        <div class="card-foot"><span class="hint">Quarantaine actuelle : ${d.quarantine.files} fichier(s), ${fmtSize(d.quarantine.size)}.</span><button class="btn small danger" type="button" id="purge" ${d.quarantine.files ? '' : 'disabled'}>Vider la quarantaine (définitif)</button></div>`),
+    disques:
+      card("File d'attente", `
+        ${field('Ordre de la file', selIn('q_order', s.queue_order === 'biggest' ? 'biggest' : 'order', [['order', 'Ordre de mise en file'], ['biggest', "Les plus gros fichiers d'abord"]]), "Les plus gros d'abord libèrent le plus de place vite.")}
+        ${field('Tentatives par fichier', numIn('att', s.max_attempts, 1, 10))}`)
+      + card('Disque des médias', `
+        ${field('Nom affiché', txtIn('sp_label', s.space.label || 'DATA2'))}
+        ${field("Alerte quand il est plein à", numIn('sp_pct', s.space.alert_pct ?? 95, 0, 100, '%'), '0 = jamais.')}`)
+      + card('Mode « disques fragiles »', `
+        ${check('fr_on', fr.enabled, 'Ménager les disques', "Un seul fichier lu à la fois, débit plafonné, horaires choisis. Le test d'avance des sources et la lecture directe du partage sont coupés.")}
+        ${field('Débit maximal', numIn('fr_mbs', fr.max_mbs ?? 30, 0, 10000, 'Mo/s'), '0 = sans limite.')}
+        ${field('Horaires de la file', txtIn('fr_hours', fr.hours || '', '01:00-09:00'), "Vide = toute la journée. Hors de ces horaires, aucun nouveau fichier ne part ; ceux déjà commencés se terminent.")}
+        <div class="card-foot"><span class="hint">${fr.renewed ? `Fait le ${new Date(fr.renewed * 1000).toLocaleDateString('fr-FR')}. ` : ''}Le jour du remplacement : ce bouton coupe le mode et remet les annonces Jellyfin épisode par épisode. Il ne relance pas la file.</span><button class="btn small" type="button" id="disks_new">Nouveaux disques installés</button></div>`)
+      + card('Surveillance du pool TrueNAS', `
+        ${field('Adresse du TrueNAS', txtIn('pl_url', pl.url || '', 'https://192.168.1.121'), 'En https:// obligatoirement.')}
+        ${field('Utilisateur de la clé', txtIn('pl_user', pl.user || ''), "Le nom d'utilisateur TrueNAS auquel la clé est rattachée.")}
+        ${field('Clé API (lecture seule)', keyIn('pl_key', pl.api_key || ''))}
+        ${field('Nom du pool', txtIn('pl_name', pl.name || 'DATA2'))}
+        ${check('pl_hold', pl.hold !== false, 'Retenir la file et prévenir par WhatsApp', "Pendant une reconstruction ou un contrôle du pool. La file repart seule ensuite, sauf si vous l'aviez mise en pause.")}
+        <div class="card-foot"><button class="btn small" type="button" id="pl_test">Enregistrer et tester</button></div>`,
+        "Le hub lit l'état du pool pour ne pas ajouter de travail aux disques pendant une reconstruction.", !!(pl.url && pl.user && pl.api_key)),
+    machines:
+      card('Adresses du hub', `
+        ${field('URL publique du hub', txtIn('pub', s.public_url, 'http://adresse-du-hub:8095'), 'Celle que les agents du réseau local utilisent.')}
+        ${field('Adresse pour les hosts à distance', txtIn('rem_url', s.remote_url || '', 'https://reencodearr.mondomaine.fr'), "Amis, famille. Relais HTTPS qui n'expose que <code>/api/agent/</code>, <code>/enroll/</code> et <code>/agent/agent.py</code> (voir le guide). Vide : pas d'installation à distance.")}`)
+      + card('Débit vers les hosts à distance', `
+        ${field('Débit maximal', numIn('tr_max', t.remote_max_mbs ?? 25, 0, 10000, 'Mo/s'), 'Tous hosts à distance confondus. 0 = sans limite.')}
+        ${field('Heures creuses', `de ${numIn('tr_nfrom', t.night_from ?? 1, 0, 23, 'h')} à ${numIn('tr_nto', t.night_to ?? 7, 0, 23, 'h')}`)}
+        ${field('Débit maximal en heures creuses', numIn('tr_night', t.night_mbs ?? 35, 0, 10000, 'Mo/s'), '0 = comme le jour.')}
+        ${field("Quand quelqu'un regarde de l'extérieur, garder", numIn('tr_pct', t.jellyfin_pct ?? 40, 5, 100, '% du débit'), 'Détecté grâce aux serveurs de la rubrique Jellyfin.')}
+        ${field('Adresses du relais des spectateurs extérieurs', txtIn('tr_relay', t.relay_ips || '', '10.66.0.1'), 'Optionnel.')}`,
+        "Les sources partent par la ligne montante de la maison, qui sert aussi Jellyfin. Les hosts du réseau local et les résultats qui reviennent ne sont pas limités.")
+      + card('Agents', `
+        ${field('Service de réveil du PC GPU', txtIn('wk_url', s.wake.url || '', 'http://192.168.1.121:18106'), "Service partagé qui allume et endort un PC selon les besoins. Cochez aussi « PC réveillé à la demande » sur le host concerné. Le hub ne l'endort jamais lui-même. Vide = aucun.")}
+        ${field("Délai avant de reprendre le fichier d'un agent muet", numIn('lease', s.lease_s, 60, 86400, 'secondes'), 'Le fichier repart alors en file pour une autre carte. 300 s suffisent en général.')}`),
+    arr:
+      card('Sonarr (séries)', `
+        ${field('URL', txtIn('sn_url', s.sonarr.url, 'http://sonarr:8989'))}
+        ${field('Clé API', keyIn('sn_key', s.sonarr.api_key))}
+        ${check('sn_rescan', s.sonarr.rescan !== false, 'Faire relire la série juste après chaque remplacement')}
+        ${check('sn_prot', s.sonarr.protect !== false, 'Protéger les séries réencodées', 'Profil sans mise à niveau (« … - Reencodage protege ») : Sonarr ne remplace plus les fichiers.')}
+        ${check('sn_unmon', s.sonarr.unmonitor_done, "Arrêter le suivi d'une série terminée", "Quand elle n'est plus diffusée et qu'elle est entièrement encodée.")}
+        <div class="card-foot"><button class="btn small" type="button" id="sn_test">Enregistrer et tester</button></div>`,
+        'Sert aux affiches et à relancer la recherche après « Supprimer les défectueux ».', !!(s.sonarr.url && s.sonarr.api_key))
+      + card('Radarr (films)', `
+        ${field('URL', txtIn('ra_url', s.radarr.url, 'http://radarr:7878'))}
+        ${field('Clé API', keyIn('ra_key', s.radarr.api_key))}
+        ${check('ra_rescan', s.radarr.rescan !== false, 'Faire relire le film juste après chaque remplacement')}
+        ${check('ra_prot', s.radarr.protect !== false, 'Protéger les films réencodés', 'Profil sans mise à niveau (« … - Reencodage protege ») : Radarr ne remplace plus les fichiers.')}
+        ${check('ra_unmon', s.radarr.unmonitor_done, "Arrêter le suivi d'un film dès qu'il est encodé")}
+        <div class="card-foot"><button class="btn small" type="button" id="ra_test">Enregistrer et tester</button></div>`,
+        'Sert aux affiches et à relancer la recherche après « Supprimer les défectueux ».', !!(s.radarr.url && s.radarr.api_key))
+      + card('Affiches', `
+        ${field('Clé TMDB', keyIn('tm_key', s.posters.tmdb_key, 'themoviedb.org → Paramètres → API'), 'Clé API v3 ou jeton de lecture v4.')}
+        ${field('Clé OMDb', keyIn('om_key', s.posters.omdb_key, 'omdbapi.com/apikey.aspx'), 'Optionnel : affiches IMDb.')}
+        ${field('Langue des affiches', txtIn('po_lang', s.posters.language, 'fr-FR'))}
+        <div class="card-foot"><button class="btn small" type="button" id="po_clear">Vider le cache des affiches</button><button class="btn small" type="button" id="po_test">Enregistrer et tester</button></div>`,
+        'Cherchées dans cet ordre : cache (30 jours), <code>poster.jpg</code> du dossier, Sonarr ou Radarr, TMDB, OMDb. Le titre vient du nom du dossier : « Titre (2013) » aide à choisir le bon film.'),
+    jellyfin:
+      [['Premier serveur', 'jf', 'jellyfin', 'http://192.168.1.121:8096', '/movies=/movies, /series=/tvshows'],
+       ['Second serveur (optionnel)', 'jf2', 'jellyfin2', 'http://192.168.1.121:18096', '/movies=/media/films, /series=/media/series']].map(([title, p, k, url, paths]) => card(title, `
+        ${field('Adresse', txtIn(p + '_url', t[k + '_url'] || '', url))}
+        ${field('Clé pour voir les lectures en cours', keyIn(p + '_key', t[k + '_key'] || '', 'Tableau de bord → Clés API'), "Réduit le débit vers les hosts à distance quand quelqu'un regarde de l'extérieur.")}
+        ${field('Clé « Reencodearr » pour prévenir Jellyfin', keyIn(p + '_rkey', t[k + '_refresh_key'] || '', 'Tableau de bord → Clés API'), "Clé dédiée. Sans elle, ce serveur n'est pas prévenu des remplacements.")}
+        ${field('Dossiers vus par ce serveur', txtIn(p + '_paths', t[k + '_paths'] || '', paths), 'Dossier du hub=dossier Jellyfin, séparés par des virgules. Vide seulement si ce sont les mêmes (/series et /movies). Le texte gris est un exemple.')}
+        <div class="card-foot"><button class="btn small" type="button" id="${p}_test">Tester la clé des lectures</button><button class="btn small" type="button" id="${p}r_test">Tester la clé « Reencodearr »</button></div>`, '', !!t[k + '_url'])).join('')
+      + card('Annonces après un remplacement', `
+        ${check('jf_group', t.jellyfin_group !== false, 'Grouper les annonces par série ou film', 'Envoyées 2 min après le dernier fichier remplacé : moins de travail pour Jellyfin. Décoché : une annonce par fichier, tout de suite.')}`,
+        "Le hub demande à Jellyfin de relire seulement les fichiers remplacés, sans scan complet. Un fichier renommé est signalé supprimé à l'ancien nom et créé au nouveau."),
+    alertes:
+      card('Alertes sur le téléphone (WhatsApp)', `
+        ${field("Adresse du service d'alertes", txtIn('nt_url', s.notify.url || '', 'http://192.168.1.121:18101'), 'WhatsApp de Niaflyx. Vide : aucune alerte.')}
+        ${field('Destinataire', txtIn('nt_to', s.notify.recipient || 'admin', 'admin'))}
+        ${check('nt_fin', s.notify.finished !== false, 'Message quand une série ou un film est entièrement traité', "Place gagnée et VMAF moyen, regroupés par quart d'heure.")}
+        <div class="card-foot"><button class="btn small" type="button" id="nt_test">Enregistrer et envoyer un test</button></div>`,
+        "Le hub prévient quand un host est hors ligne depuis 30 min et quand il revient, quand une carte NVIDIA tombe en panne, en cas de pic d'échecs (10 dans l'heure), si le dossier de transit est indisponible et quand la quarantaine dépasse son seuil.", !!s.notify.url)
+      + card('Métriques', check('met_on', s.metrics.enabled !== false, 'Métriques Prometheus sur <code>/metrics</code>', 'Réseau local seulement, pour Grafana.')),
+    acces:
+      card('Mot de passe', `
+        ${field('Ancien', '<input id="pw_old" class="long" type="password" autocomplete="current-password">')}
+        ${field('Nouveau', '<input id="pw_new" class="long" type="password" autocomplete="new-password">', '8 caractères minimum.')}
+        <div class="card-foot"><button class="btn small" type="button" id="pw_btn">Changer le mot de passe</button></div>`)
+      + card('Sessions ouvertes', `<div id="sessList" class="muted">…</div>
+        <div class="card-foot"><button class="btn small" type="button" id="sess_close">Fermer les autres sessions</button></div>`,
+        'Les connexions, les échecs et toute connexion depuis une adresse jamais vue sont notés dans le Journal (source « auth »).')
+      + card('API pour les outils tiers', [['api_key', 'read', 'Clé de lecture', "Pour Leanarr, Homepage ou un script. Ne permet que de lire : <code>GET /api/v1/status</code>, <code>/items</code>, <code>/stats</code> et <code>/queue</code>, avec l'en-tête <code>X-Api-Key</code> (ou <code>?apikey=</code>). Détails dans le README."],
+        ['api_wkey', 'write', "Clé d'écriture (demandes de réencodage)", "Permet seulement de <b>proposer</b> un réencodage (<code>POST /api/v1/requests</code>). La demande attend votre accord dans l'onglet File. Ne la donnez qu'aux outils qui en ont besoin."]].map(([id, kind, l, h]) => `
+        ${field(l, `<input id="${id}" class="long" type="password" readonly autocomplete="off" value="">`, h)}
+        <div class="card-foot"><button class="btn small" type="button" data-akshow="${id}">Afficher</button><button class="btn small" type="button" data-akcopy="${id}">Copier</button><button class="btn small" type="button" data-akregen="${kind}">Régénérer</button></div>`).join('')),
+    sauvegardes:
+      card('Copie de la base sur un second support', `
+        ${field('Dossier de copie', txtIn('bc_dir', s.backup_copy.dir || '', '/backup-copy'), 'Dossier du conteneur, par exemple un partage NFS du NAS. Vide : pas de copie.')}
+        ${field('Copies gardées', numIn('bc_keep', s.backup_copy.keep ?? 4, 1, 30))}`,
+        "Chaque jour, la sauvegarde de la base y est copiée, relue et vérifiée ; la plus ancienne n'est effacée qu'ensuite. Après deux jours d'échec, une alerte part sur le téléphone.", !!s.backup_copy.dir)
+      + card('Exporter ou importer la configuration', `
+        <div class="checks">${S.sections.map(x => `<label class="row"><input type="checkbox" class="bk_sec" value="${x.id}" checked> ${esc(x.label)}</label>`).join('')}</div>
+        ${check('bk_secrets', false, 'Inclure les clés API', "Sonarr, Radarr, affiches, Jellyfin et TrueNAS. Sans elles, le fichier peut être partagé sans risque et l'import garde les clés déjà enregistrées. Avec elles, conservez-le en lieu sûr.")}
+        <div class="card-foot"><button class="btn small" type="button" id="bk_import">Importer un fichier…</button><button class="btn small" type="button" id="bk_export">Exporter (.json)</button></div>`,
+        "Fichier JSON à réimporter ici ou dans l'assistant d'une nouvelle installation. Les comptes, les hosts et l'historique des encodages n'en font pas partie.")
+      + card('Assistant de configuration', `<div class="card-foot"><button class="btn small" type="button" id="setup_again">Relancer l'assistant</button></div>`,
+        "Reprend pas à pas Sonarr, Radarr, les affiches et l'adresse du hub. Le compte administrateur n'est pas touché."),
+  };
   $('#settingsForm').innerHTML = `
-  <div class="card"><h3>Qualité d'encodage</h3>
-    <div class="presets">${Object.entries(PRESETS).map(([l, v]) => `<button class="btn small" data-preset="${v}">${l}</button>`).join('')}</div>
-    <label>CQ (plus bas = meilleure qualité, fichier plus gros) <input id="q_cq" type="number" min="0" max="51" value="${q.cq}"></label>
-    <label>Preset NVENC <select id="q_preset">${['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'].map(p => opt(p, q.preset, p + (p === 'p1' ? ' (rapide)' : p === 'p7' ? ' (le plus lent / meilleur)' : ''))).join('')}</select></label>
-    <label>Réglage NVENC (tune) <select id="q_tune">${opt('hq', q.tune, 'hq : haute qualité (recommandé)')}${opt('ll', q.tune, 'll : faible latence')}${opt('ull', q.tune, 'ull : latence minimale')}</select></label>
-    <label>Lookahead (images) <input id="q_look" type="number" min="0" max="64" value="${q.lookahead}"></label>
-    <label>Images B <input id="q_bf" type="number" min="0" max="4" value="${q.bframes}"></label>
-    <label>Plafond de débit (% du débit de la source, 0 = aucun) <input id="q_cap" type="number" min="0" max="300" value="${q.maxrate_pct}"></label>
-    <label>Qualité Quick Sync (GPU Intel, plus bas = meilleure qualité) <input id="q_qsv" type="number" min="1" max="51" value="${q.qsv_quality}"></label>
-    <label>Preset Quick Sync <select id="q_qsv_preset">${['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'].map(p => opt(p, q.qsv_preset)).join('')}</select></label>
-    <label>QP des GPU AMD et VAAPI (plus bas = meilleure qualité) <input id="q_amd" type="number" min="1" max="51" value="${q.amd_qp ?? 24}"></label>
-    <label>CRF si encodage logiciel (CPU) <input id="q_crf" type="number" min="0" max="51" value="${q.cpu_crf}"></label>
-    <label>Preset x265 si encodage logiciel (CPU) <select id="q_cpu_preset">${['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'].map(p => opt(p, q.cpu_preset)).join('')}</select></label>
-    <p class="hint">Audio, sous-titres, chapitres et pièces jointes sont toujours copiés tels quels. Mesure sur des sources WEB : CQ 28 ≈ −55 %, Blu-ray ≈ −40 %.</p></div>
-  <div class="card"><h3>Remplacement</h3>
-    <label>Après un encodage validé <select id="replace_mode">${opt('replace', s.replace_mode, "Remplacer l'original (le supprimer)")}${opt('quarantine', s.replace_mode, "Garder l'original en quarantaine (.quarantaine/originaux)")}</select></label>
-    <label class="row"><input type="checkbox" id="rn_en" ${s.rename.enabled ? 'checked' : ''}> Renommer H264/x264 → HEVC</label>
-    <label class="row"><input type="checkbox" id="rn_tag" ${s.rename.strip_tag ? 'checked' : ''}> Retirer le tag de release final (-TG, -SUPPLY…)</label>
-    <label class="row"><input type="checkbox" id="rn_pad" ${s.rename.pad3 ? 'checked' : ''}> Normaliser E010 → E10</label>
-    <label>Tolérance de durée (secondes) <input id="tol" type="number" step="0.5" min="0" value="${s.tolerance_s}"></label>
-    <label>Gain minimal exigé (%) <input id="gain" type="number" min="0" max="90" value="${s.min_gain_pct}"></label>
-    <label class="row"><input type="checkbox" id="av1_en" ${s.av1.reencode ? 'checked' : ''}> Réencoder aussi les sources AV1 en HEVC (compatibilité)</label>
-    <label>AV1 → HEVC : hausse de taille acceptée (%) <input id="av1_grow" type="number" min="0" max="1000" value="${s.av1.max_growth_pct}"></label>
-    <p class="hint">Le HEVC est moins efficace que l'AV1 : le fichier encodé peut être plus gros que l'original. Il est accepté s'il grossit d'au plus ce pourcentage (0 = il ne doit pas grossir) ; le gain minimal ne s'applique pas à ces fichiers. Sinon, l'original est conservé.</p>
-    <label class="row"><input type="checkbox" id="ac_en" ${(s.audio_compat || {}).enabled ?? true ? 'checked' : ''}> Ajouter une piste audio compatible (E-AC3) aux langues qui n'ont que du DTS ou du TrueHD</label>
-    <label>Débit de la piste compatible (kbit/s) <input id="ac_kbps" type="number" min="192" max="1024" step="64" value="${(s.audio_compat || {}).bitrate_kbps ?? 384}"></label>
-    <p class="hint">Beaucoup de TV et d'applications Jellyfin ne lisent pas le DTS ni le TrueHD, et Jellyfin transcode alors tout le fichier. La piste ajoutée (5.1 au plus) n'est pas la piste par défaut ; toutes les pistes d'origine sont gardées. Il faut des agents 1.16.0 ou plus récents.</p>
-    <label>Contrôle de qualité VMAF : un fichier sur <input id="vm_every" type="number" min="0" max="1000" style="width:5em" value="${(s.vmaf || {}).every ?? 20}"> (0 = jamais), extrait de <input id="vm_sec" type="number" min="5" max="120" style="width:4em" value="${(s.vmaf || {}).seconds ?? 20}"> s</label>
-    <label>Score VMAF minimal <input id="vm_min" type="number" min="0" max="100" value="${(s.vmaf || {}).min_score ?? 87}"></label>
-    <label class="row"><input type="checkbox" id="vm_keep" ${(s.vmaf || {}).keep_below ?? true ? 'checked' : ''}> Sous ce score, garder l'original</label>
-    <p class="hint">VMAF compare l'image encodée à l'original (0 à 100 ; à partir d'environ 93, la différence ne se voit pas). La mesure se fait sur le hub, avant le remplacement. Les scores sont notés au Journal (source « vmaf ») et résumés dans le bilan du dimanche.</p>
-    <label>Ordre de la file <select id="q_order"><option value="order" ${s.queue_order !== 'biggest' ? 'selected' : ''}>dans l'ordre de mise en file (série par série)</option><option value="biggest" ${s.queue_order === 'biggest' ? 'selected' : ''}>les plus gros fichiers d'abord (libère le plus de place vite)</option></select></label>
-    <label class="row"><input type="checkbox" id="pre_on" ${s.pretest !== false ? 'checked' : ''}> Tester d'avance les sources à risque (vieux .avi, MPEG-2, son MP3…) : une source abîmée passe en échec sans occuper de GPU</label>
-    <label>Qualité haute (séries / films marqués ainsi) : réglages abaissés de <input id="hi_delta" type="number" min="1" max="10" style="width:4em" value="${s.high_delta ?? 4}"> crans de CQ / CRF</label>
-    <label>Disque des médias : nom <input id="sp_label" style="width:8em" value="${esc((s.space || {}).label || 'DATA2')}">, alerte à <input id="sp_pct" type="number" min="0" max="100" style="width:4em" value="${(s.space || {}).alert_pct ?? 95}"> % plein (0 = jamais)</label>
-    <label class="row"><input type="checkbox" id="met_on" ${(s.metrics || {}).enabled !== false ? 'checked' : ''}> Métriques Prometheus sur <code>/metrics</code> (réseau local seulement, pour Grafana)</label>
-    <label>Tentatives par fichier <input id="att" type="number" min="1" max="10" value="${s.max_attempts}"></label></div>
-  <div class="card"><h3>Scan et fichiers défectueux</h3>
-    <label>Niveau de scan par défaut <select id="scan_level">${opt('quick', s.scan.level, 'Rapide (relecture du conteneur)')}${opt('full', s.scan.level, 'Complet (décodage vidéo)')}</select></label>
-    <label>Retrait des fichiers défectueux <select id="bad_mode">${opt('quarantine', s.bad_delete_mode, 'Quarantaine (déplacés, récupérables)')}${opt('delete', s.bad_delete_mode, 'Suppression définitive')}</select></label>
-    <label>Fichiers scannés en parallèle <input id="scan_conc" type="number" min="1" max="16" value="${s.scan.concurrency}"></label>
-    <div class="hint">Quarantaine : ${d.quarantine.files} fichier(s), ${fmtSize(d.quarantine.size)}.</div>
-    <label>Alerte quand la quarantaine dépasse (Go, 0 = jamais) <input id="q_alert" type="number" min="0" max="100000" value="${s.quarantine_alert_gb ?? 200}"></label>
-    <div><button class="btn small danger" id="purge" ${d.quarantine.files ? '' : 'disabled'}>Vider la quarantaine (définitif)</button></div></div>
-  <div class="card"><h3>Sonarr</h3>
-    <label>URL <input id="sn_url" placeholder="http://sonarr:8989" value="${esc(s.sonarr.url)}"></label>
-    <label>Clé API <input id="sn_key" type="password" value="${esc(s.sonarr.api_key)}" autocomplete="off"></label>
-    <label class="row"><input type="checkbox" id="sn_unmon" ${s.sonarr.unmonitor_done ? 'checked' : ''}> Désactiver le suivi d'une série terminée (plus diffusée) dès qu'elle est entièrement encodée</label>
-    <label class="row"><input type="checkbox" id="sn_prot" ${s.sonarr.protect !== false ? 'checked' : ''}> Protéger les séries réencodées : profil sans mise à niveau (« … - Reencodage protege »), Sonarr ne remplace plus les fichiers</label>
-    <label class="row"><input type="checkbox" id="sn_rescan" ${s.sonarr.rescan !== false ? 'checked' : ''}> Faire relire la série par Sonarr juste après chaque remplacement</label>
-    <div><button class="btn small" id="sn_test">Tester la connexion</button></div>
-    <p class="hint">Sert aux affiches et, après « Supprimer les défectueux », à rescanner la série puis relancer la recherche.</p></div>
-  <div class="card"><h3>Radarr</h3>
-    <label>URL <input id="ra_url" placeholder="http://radarr:7878" value="${esc(s.radarr.url)}"></label>
-    <label>Clé API <input id="ra_key" type="password" value="${esc(s.radarr.api_key)}" autocomplete="off"></label>
-    <label class="row"><input type="checkbox" id="ra_unmon" ${s.radarr.unmonitor_done ? 'checked' : ''}> Désactiver le suivi d'un film dès qu'il est entièrement encodé</label>
-    <label class="row"><input type="checkbox" id="ra_prot" ${s.radarr.protect !== false ? 'checked' : ''}> Protéger les films réencodés : profil sans mise à niveau (« … - Reencodage protege »), Radarr ne remplace plus les fichiers</label>
-    <label class="row"><input type="checkbox" id="ra_rescan" ${s.radarr.rescan !== false ? 'checked' : ''}> Faire relire le film par Radarr juste après chaque remplacement</label>
-    <div><button class="btn small" id="ra_test">Tester la connexion</button></div>
-    <p class="hint">Sert aux affiches des films et, après « Supprimer les défectueux », à rescanner le film puis relancer sa recherche.</p></div>
-  <div class="card"><h3>Affiches (séries et films)</h3>
-    <label>Clé TMDB (clé API v3 ou jeton de lecture v4) <input id="tm_key" type="password" value="${esc(s.posters.tmdb_key)}" autocomplete="off" placeholder="themoviedb.org → Paramètres → API"></label>
-    <label>Clé OMDb (affiches IMDb, optionnel) <input id="om_key" type="password" value="${esc(s.posters.omdb_key)}" autocomplete="off" placeholder="omdbapi.com/apikey.aspx"></label>
-    <label>Langue des affiches <input id="po_lang" value="${esc(s.posters.language)}" placeholder="fr-FR"></label>
-    <div class="presets"><button class="btn small" id="po_test">Tester les clés</button><button class="btn small" id="po_clear">Vider le cache des affiches</button></div>
-    <p class="hint">Ordre : cache disque (30 jours, échecs 1 jour) → <code>poster.jpg</code> du dossier → Sonarr (séries) ou Radarr (films) → TMDB → OMDb. Les affiches sont téléchargées une seule fois, le titre vient du nom du dossier (« Titre (2013) » aide à choisir le bon film).</p></div>
-  <div class="card"><h3>Réseau et agents</h3>
-    <label>URL publique du hub (jointe par les agents) <input id="pub" placeholder="http://adresse-du-hub:8095" value="${esc(s.public_url)}"></label>
-    <label>Adresse pour les hosts à distance (amis, famille) <input id="rem_url" placeholder="https://reencodearr.mondomaine.fr" value="${esc(s.remote_url || '')}"></label>
-    <p class="hint">Adresse HTTPS d'un relais qui n'expose que <code>/api/agent/</code>, <code>/enroll/</code> et <code>/agent/agent.py</code> (voir le guide). Les hosts installés « à distance » l'utilisent ; ceux du réseau local gardent l'URL publique. Vide : pas d'installation à distance.</p>
-    <label>Adresse du service de réveil du PC GPU (vide = aucun) <input id="wk_url" placeholder="http://192.168.1.121:18106" value="${esc((s.wake || {}).url || '')}"></label>
-    <p class="hint">Service partagé qui allume et endort un PC GPU selon les besoins de chaque programme (Wake-on-LAN). Cochez « PC réveillé à la demande » dans les réglages du host concerné : le hub demande le PC quand un fichier l'attend, le garde allumé jusqu'à la fin du dernier envoi, puis dit qu'il a fini. Il ne l'endort jamais lui-même.</p>
-    <label>Bail d'un agent sans nouvelles (secondes) <input id="lease" type="number" min="60" max="86400" value="${s.lease_s}"></label>
-    <p class="hint">Si un agent ne donne plus de nouvelles pendant ce délai, son fichier repart en file pour un autre GPU. Les agents récents envoient un signe de vie toutes les 15 s, même pendant un long contrôle ; 300 s suffit en général.</p></div>
-  <div class="card"><h3>Alertes sur le téléphone</h3>
-    <label>Adresse du service d'alertes (WhatsApp de Niaflyx) <input id="nt_url" placeholder="http://192.168.1.121:18101" value="${esc((s.notify || {}).url || '')}"></label>
-    <label>Destinataire <input id="nt_to" placeholder="admin" value="${esc((s.notify || {}).recipient || 'admin')}"></label>
-    <label class="row"><input type="checkbox" id="nt_fin" ${(s.notify || {}).finished !== false ? 'checked' : ''}> Message quand une série ou un film est entièrement traité (place gagnée, VMAF moyen ; regroupé par quart d'heure)</label>
-    <div class="presets"><button class="btn small" id="nt_test">Envoyer un message de test</button></div>
-    <p class="hint">Le hub prévient quand un host est hors ligne depuis 30 min (et quand il revient), quand une carte NVIDIA tombe en panne, en cas de pic d'échecs (10 dans l'heure), si le dossier de transit devient indisponible, et quand la quarantaine dépasse son seuil. Vide : aucune alerte.</p></div>
-  <div class="card"><h3>Débit vers les hosts à distance</h3>
-    <label>Débit maximal, tous hosts à distance confondus (Mo/s, 0 = sans limite) <input id="tr_max" type="number" min="0" max="10000" step="1" value="${(s.transfer || {}).remote_max_mbs ?? 25}"></label>
-    <label>Pendant une lecture Jellyfin depuis l'extérieur, garder (% du débit maximal) <input id="tr_pct" type="number" min="5" max="100" value="${(s.transfer || {}).jellyfin_pct ?? 40}"></label>
-    <label>Adresse de Jellyfin <input id="jf_url" placeholder="http://192.168.1.121:8096" value="${esc((s.transfer || {}).jellyfin_url || '')}"></label>
-    <label>Clé API Jellyfin (lecture des sessions) <input id="jf_key" type="password" autocomplete="off" value="${esc((s.transfer || {}).jellyfin_key || '')}" placeholder="Jellyfin → Tableau de bord → Clés API"></label>
-    <label>Second serveur Jellyfin (optionnel) <input id="jf2_url" placeholder="http://192.168.1.121:18096" value="${esc((s.transfer || {}).jellyfin2_url || '')}"></label>
-    <label>Clé API du second serveur <input id="jf2_key" type="password" autocomplete="off" value="${esc((s.transfer || {}).jellyfin2_key || '')}"></label>
-    <label>Heures creuses : de <input id="tr_nfrom" type="number" min="0" max="23" style="width:4em" value="${(s.transfer || {}).night_from ?? 1}"> h à <input id="tr_nto" type="number" min="0" max="23" style="width:4em" value="${(s.transfer || {}).night_to ?? 7}"> h, débit maximal (Mo/s, 0 = comme le jour) <input id="tr_night" type="number" min="0" max="10000" value="${(s.transfer || {}).night_mbs ?? 35}"></label>
-    <label>Adresses du relais des spectateurs extérieurs (optionnel) <input id="tr_relay" placeholder="10.66.0.1" value="${esc((s.transfer || {}).relay_ips || '')}"></label>
-    <div class="presets"><button class="btn small" id="jf_test">Tester Jellyfin</button><button class="btn small" id="jf2_test">Tester le second serveur</button></div>
-    <h4>Prévenir Jellyfin après un remplacement</h4>
-    <label>Clé « Reencodearr » du premier serveur <input id="jf_rkey" type="password" autocomplete="off" value="${esc((s.transfer || {}).jellyfin_refresh_key || '')}" placeholder="clé dédiée, Tableau de bord → Clés API"></label>
-    <label>Dossiers vus par le premier serveur (dossier du hub=dossier Jellyfin) <input id="jf_paths" placeholder="/movies=/movies, /series=/tvshows" value="${esc((s.transfer || {}).jellyfin_paths || '')}"></label>
-    <label>Clé « Reencodearr » du second serveur <input id="jf2_rkey" type="password" autocomplete="off" value="${esc((s.transfer || {}).jellyfin2_refresh_key || '')}"></label>
-    <label>Dossiers vus par le second serveur <input id="jf2_paths" placeholder="/movies=/media/films, /series=/media/series" value="${esc((s.transfer || {}).jellyfin2_paths || '')}"></label>
-    <label class="sort"><input type="checkbox" id="jf_group" ${(s.transfer || {}).jellyfin_group !== false ? 'checked' : ''}> Grouper les annonces par série / film (envoyées 2 min après le dernier fichier remplacé de la série) : moins de travail pour Jellyfin. Décoché : une annonce par fichier, tout de suite.</label>
-    <div class="presets"><button class="btn small" id="jfr_test">Tester la clé du premier</button><button class="btn small" id="jf2r_test">Tester la clé du second</button></div>
-    <p class="hint">Après chaque remplacement, le hub demande à Jellyfin de relire ce seul fichier (pas de scan complet) ; un fichier renommé est signalé comme supprimé à l'ancien nom et créé au nouveau. Sans clé « Reencodearr », Jellyfin n'est pas prévenu. Le texte gris des champs de dossiers n'est qu'un exemple : laissez vide seulement si Jellyfin voit les fichiers sous les mêmes dossiers que le hub (/series et /movies dans l'image Docker).</p>
-    <p class="hint">Les sources partent vers les hosts à distance par la ligne montante de la maison, celle qui sert aussi Jellyfin. Le hub plafonne leur débit total et le réduit tant que quelqu'un regarde de l'extérieur (adresse publique, ou adresse du relais indiquée ci-dessus). Les hosts du réseau local et les résultats qui reviennent ne sont pas limités.</p></div>
-  <div class="card"><h3>Disques</h3>
-    <label class="row"><input type="checkbox" id="fr_on" ${(s.fragile || {}).enabled ? 'checked' : ''}> Mode « disques fragiles » : un seul fichier lu à la fois, débit plafonné, horaires choisis</label>
-    <label>Débit maximal (Mo/s, 0 = sans limite) <input id="fr_mbs" type="number" min="0" max="10000" value="${(s.fragile || {}).max_mbs ?? 30}"></label>
-    <label>Horaires de la file (vide = toute la journée) <input id="fr_hours" placeholder="01:00-09:00" value="${esc((s.fragile || {}).hours || '')}"></label>
-    <p class="hint">Hors de ces horaires, aucun nouveau fichier ne part ; ceux déjà commencés se terminent. Le test d'avance des sources et la lecture directe du partage sont coupés dans ce mode.</p>
-    <div class="presets"><button class="btn small" id="disks_new">Nouveaux disques installés</button></div>
-    <p class="hint">${(s.fragile || {}).renewed ? `Fait le ${new Date(s.fragile.renewed * 1000).toLocaleDateString('fr-FR')}. ` : ''}Ce bouton coupe le mode « disques fragiles » et remet les annonces Jellyfin épisode par épisode. Il ne relance pas la file.</p>
-    <h4>État du pool sur le TrueNAS</h4>
-    <label>Adresse du TrueNAS <input id="pl_url" placeholder="https://192.168.1.121" value="${esc((s.pool || {}).url || '')}"></label>
-    <label>Utilisateur de la clé <input id="pl_user" autocomplete="off" value="${esc((s.pool || {}).user || '')}"></label>
-    <label>Clé API (lecture seule) <input id="pl_key" type="password" autocomplete="off" value="${esc((s.pool || {}).api_key || '')}"></label>
-    <label>Pool <input id="pl_name" value="${esc((s.pool || {}).name || 'DATA2')}"></label>
-    <label class="row"><input type="checkbox" id="pl_hold" ${(s.pool || {}).hold !== false ? 'checked' : ''}> Retenir la file et prévenir par WhatsApp pendant une reconstruction ou un contrôle du pool</label>
-    <div class="presets"><button class="btn small" id="pl_test">Enregistrer et tester</button></div>
-    <p class="hint">La file repart seule quand le pool est redevenu normal, sauf si vous l'aviez mise en pause : dans ce cas elle y reste.</p></div>
-  <div class="card"><h3>Mot de passe</h3>
-    <label>Ancien <input id="pw_old" type="password" autocomplete="current-password"></label>
-    <label>Nouveau (8 caractères minimum) <input id="pw_new" type="password" autocomplete="new-password"></label>
-    <div><button class="btn small" id="pw_btn">Changer le mot de passe</button></div></div>
-  <div class="card"><h3>Sessions ouvertes</h3>
-    <div id="sessList" class="muted">…</div>
-    <div><button class="btn small" id="sess_close">Fermer les autres sessions</button></div>
-    <p class="hint">Les connexions, les échecs et toute connexion depuis une adresse jamais vue sont notés dans le Journal (source « auth »).</p></div>
-  <div class="card"><h3>API pour les outils tiers</h3>
-    <label>Clé d'API lecture <input id="api_key" type="password" readonly autocomplete="off" value=""></label>
-    <div class="presets"><button class="btn small" data-akshow="api_key">Afficher</button><button class="btn small" data-akcopy="api_key">Copier</button><button class="btn small" data-akregen="read">Régénérer</button></div>
-    <p class="hint">Pour Leanarr, Homepage ou un script : routes <code>GET /api/v1/status</code>, <code>/api/v1/items</code>, <code>/api/v1/stats</code> et <code>/api/v1/queue</code>, avec la clé dans l'en-tête <code>X-Api-Key</code> (ou <code>?apikey=</code>). Elle ne permet que de lire : aucune action, aucun réglage. Détails dans le README.</p>
-    <label>Clé d'API écriture (demandes de réencodage) <input id="api_wkey" type="password" readonly autocomplete="off" value=""></label>
-    <div class="presets"><button class="btn small" data-akshow="api_wkey">Afficher</button><button class="btn small" data-akcopy="api_wkey">Copier</button><button class="btn small" data-akregen="write">Régénérer</button></div>
-    <p class="hint">Permet seulement à un outil de <b>proposer</b> un réencodage (<code>POST /api/v1/requests</code>) au lieu d'un téléchargement. La demande attend dans l'onglet File : rien n'est lancé tant que vous ne l'avez pas acceptée. Ne la donnez qu'aux outils qui en ont besoin.</p></div>
-  <div class="card"><h3>Copie de la base sur un second support</h3>
-    <label>Dossier de copie (dans le conteneur) <input id="bc_dir" placeholder="/backup-copy" value="${esc((s.backup_copy || {}).dir || '')}"></label>
-    <label>Copies gardées <input id="bc_keep" type="number" min="1" max="30" value="${(s.backup_copy || {}).keep ?? 4}"></label>
-    <p class="hint">Chaque jour, la sauvegarde de la base est copiée dans ce dossier (un partage NFS du NAS monté dans le conteneur), relue et vérifiée ; la plus ancienne n'est effacée qu'ensuite. Après deux jours d'échec, une alerte part sur le téléphone. Vide : pas de copie.</p></div>
-  <div class="card"><h3>Sauvegarde de la configuration</h3>
-    <p class="hint">Exporte les réglages choisis dans un fichier JSON, à réimporter ici ou dans l'assistant d'une nouvelle installation. Les comptes, les hosts et l'historique des encodages n'en font pas partie.</p>
-    <div class="checks">${S.sections.map(x => `<label class="row"><input type="checkbox" class="bk_sec" value="${x.id}" checked> ${esc(x.label)}</label>`).join('')}</div>
-    <label class="row"><input type="checkbox" id="bk_secrets"> Inclure les clés API (Sonarr, Radarr, TMDB, OMDb)</label>
-    <p class="hint">Sans les clés, le fichier peut être partagé sans risque ; à l'import, les clés déjà enregistrées sont gardées. Avec les clés, conservez le fichier en lieu sûr : il donne accès à Sonarr et Radarr.</p>
-    <div class="presets"><button class="btn small" id="bk_export">Exporter (.json)</button><button class="btn small" id="bk_import">Importer un fichier…</button></div></div>
-  <div class="card"><h3>Assistant de configuration</h3>
-    <p class="hint">Reprend pas à pas Sonarr, Radarr, les affiches et l'adresse du hub. Le compte administrateur n'est pas touché.</p>
-    <div><button class="btn small" id="setup_again">Relancer l'assistant</button></div></div>
-  <div class="savebar"><span class="hint">Les réglages d'encodage s'appliquent aux prochains fichiers mis en file.</span><button class="btn primary" id="saveAll">Enregistrer les paramètres</button></div>`;
+  <nav id="setNav" aria-label="Rubriques des paramètres">${PANES.map(([id, l]) => `<button type="button" data-pane="${id}">${l}</button>`).join('')}</nav>
+  <div class="panes">${PANES.map(([id, l, intro]) => `<section class="pane" data-pane="${id}" hidden><header class="pane-head"><h2>${l}</h2><p class="hint">${intro}</p></header>${body[id]}</section>`).join('')}
+  <div class="savebar"><span class="hint" id="saveInfo" role="status"></span><button class="btn" type="button" id="undoAll">Annuler</button><button class="btn primary" type="button" id="saveAll">Enregistrer</button></div></div>`;
+  S.base = Object.fromEntries(settingFields().map(x => [x.id, fieldVal(x)]));
+  for (const [id, v] of pending) { const x = $('#' + id); if (x) x.type === 'checkbox' ? x.checked = v : x.value = v; }
+  opened.forEach(id => { const x = id && $('#' + id); if (x) x.open = true; });
+  let last = S.pane; try { last = last || localStorage.getItem(PANE_STORE); } catch (e) {}
+  openPane(last); markChanges();
   loadSessions().catch(() => {});
   api('GET', '/api/apikey').then(r => { $('#api_key').value = r.key || ''; $('#api_wkey').value = r.write_key || ''; }).catch(() => {});
 }
+$('#settingsForm').oninput = $('#settingsForm').onchange = markChanges;
 const disksForm = () => ({
   fragile: { enabled: $('#fr_on').checked, max_mbs: +$('#fr_mbs').value || 0, hours: $('#fr_hours').value.trim() },
   pool: { url: $('#pl_url').value.trim(), user: $('#pl_user').value.trim(), api_key: $('#pl_key').value, name: $('#pl_name').value.trim() || 'DATA2', hold: $('#pl_hold').checked },
@@ -1058,7 +1124,9 @@ const disksForm = () => ({
 $('#settingsForm').onclick = async e => {
   const id = e.target.id;
   try {
-    if (e.target.dataset.preset) $('#q_cq').value = e.target.dataset.preset;
+    if (e.target.dataset.pane && e.target.closest('#setNav')) { openPane(e.target.dataset.pane); window.scrollTo(0, 0); }
+    if (e.target.dataset.preset) { $('#q_cq').value = e.target.dataset.preset; markChanges(); }
+    if (id === 'undoAll') loadSettings();
     if (id === 'saveAll') {
       await api('PUT', '/api/settings', {
         quality: { cq: +$('#q_cq').value, preset: $('#q_preset').value, tune: $('#q_tune').value, lookahead: +$('#q_look').value, bframes: +$('#q_bf').value, cpu_crf: +$('#q_crf').value, cpu_preset: $('#q_cpu_preset').value, maxrate_pct: +$('#q_cap').value, qsv_quality: +$('#q_qsv').value, qsv_preset: $('#q_qsv_preset').value, amd_qp: +$('#q_amd').value },
@@ -1075,10 +1143,12 @@ $('#settingsForm').onclick = async e => {
     }
     if (id === 'sn_test') {
       await api('PUT', '/api/settings', { sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked, protect: $('#sn_prot').checked, rescan: $('#sn_rescan').checked } });
+      markSaved('sn_');
       const r = await api('POST', '/api/settings/sonarr-test'); toast(`Sonarr ${r.version} : ${r.series} séries`);
     }
     if (id === 'ra_test') {
       await api('PUT', '/api/settings', { radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked, protect: $('#ra_prot').checked, rescan: $('#ra_rescan').checked } });
+      markSaved('ra_');
       const r = await api('POST', '/api/settings/radarr-test'); toast(`Radarr ${r.version} : ${r.movies} films`);
     }
     if (id === 'bk_export') {
@@ -1096,6 +1166,7 @@ $('#settingsForm').onclick = async e => {
     }
     if (id === 'po_test') {
       await api('PUT', '/api/settings', { posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value } });
+      markSaved('tm_', 'om_', 'po_');
       const r = await api('POST', '/api/settings/posters-test'); toast('Affiches : ' + Object.entries(r).map(([k, v]) => k.toUpperCase() + ' ' + v).join(' · '), 6000);
     }
     if (id === 'jf_test') {
@@ -1113,17 +1184,19 @@ $('#settingsForm').onclick = async e => {
     }
     if (id === 'nt_test') {
       await api('PUT', '/api/settings', { notify: { url: $('#nt_url').value.trim(), recipient: $('#nt_to').value.trim() || 'admin', finished: $('#nt_fin').checked } });
+      markSaved('nt_');
       await api('POST', '/api/settings/notify-test'); toast('Message de test envoyé : vérifiez WhatsApp.', 6000);
     }
     if (id === 'pl_test') {
       await api('PUT', '/api/settings', { pool: disksForm().pool });
+      markSaved('pl_');
       const r = await api('POST', '/api/settings/pool-test');
       toast(`${r.name} : ${r.status}${r.operation ? `, ${r.operation} en cours${r.pct != null ? ` (${r.pct} %)` : ''}` : ', aucune opération en cours'}`, 6000);
     }
     if (id === 'disks_new') {
       if (!await ask('Nouveaux disques installés', 'Le mode « disques fragiles » est coupé et Jellyfin est de nouveau prévenu <b>épisode par épisode</b>. La file n\'est pas relancée.', 'Confirmer')) return;
       const r = await api('POST', '/api/disks/renewed');
-      toast('Réglages normaux rétablis.' + (r.paused ? ' La file est toujours en pause.' : ''), 6000); loadSettings();
+      toast('Réglages normaux rétablis.' + (r.paused ? ' La file est toujours en pause.' : ''), 6000); loadSettings(true, ['fr_on', 'jf_group']);
     }
     if (id === 'po_clear') { const r = await api('DELETE', '/api/posters/cache'); toast(r.removed + ' fichier(s) du cache supprimé(s)'); S.hash.library = ''; }
     const ak = e.target.dataset;
@@ -1144,7 +1217,7 @@ $('#settingsForm').onclick = async e => {
     if (id === 'pw_btn') { await api('POST', '/api/password', { old: $('#pw_old').value, new: $('#pw_new').value }); toast('Mot de passe changé, reconnexion…'); setTimeout(showLogin, 1200); }
     if (id === 'purge') {
       if (!await ask('Vider la quarantaine', '<b>Tout le contenu de la quarantaine est supprimé définitivement.</b>', 'Supprimer définitivement', true)) return;
-      const r = await api('DELETE', '/api/quarantine?confirm=yes'); toast(r.files + ' fichier(s) supprimé(s)'); loadSettings();
+      const r = await api('DELETE', '/api/quarantine?confirm=yes'); toast(r.files + ' fichier(s) supprimé(s)'); loadSettings(true);
     }
   } catch (err) { toast('Erreur : ' + err.message, 6000); }
 };

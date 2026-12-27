@@ -69,7 +69,32 @@ main{padding:18px 20px;max-width:1700px;margin:auto}
 .hstate.on{color:var(--green)}.hstate.work{color:var(--blue)}.hstate.warn{color:var(--amber)}
 .gpu{display:flex;gap:10px;align-items:flex-start;padding:8px 10px;background:var(--panel2);border-radius:8px}
 .gpu small{display:block;color:var(--muted)}
-.settings{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:16px;align-items:start}
+.settings{display:grid;grid-template-columns:230px minmax(0,860px);gap:28px;align-items:start}
+#setNav{position:sticky;top:76px;flex-direction:column;overflow:visible}
+#setNav button{text-align:left;display:flex;justify-content:space-between;align-items:center;gap:8px}
+#setNav button.changed::after{content:"";width:8px;height:8px;border-radius:50%;background:var(--amber);flex:none}
+.panes{min-width:0}
+.pane{display:flex;flex-direction:column;gap:16px;margin-bottom:16px}
+.pane-head h2{margin:0;font-size:1.25rem}
+.pane-head p{margin:2px 0 0}
+header.pane-head{display:block;position:static;padding:0;background:none;border:0}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.settings .card>.hint{margin:0}
+.settings h4{margin:10px 0 0}
+.settings summary{cursor:pointer;font-weight:600;font-size:1.17em}
+.cstate{font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:1px 9px;white-space:nowrap}
+.cstate.on{color:var(--green);border-color:currentColor}
+.card label.field{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:6px 24px;align-items:center;color:var(--txt);font-size:14px;border-top:1px solid var(--line);padding-top:12px}
+.ftext{display:flex;flex-direction:column;gap:2px}
+.ftext small{color:var(--muted);font-size:12.5px}
+.fctl{display:flex;align-items:center;gap:8px}
+.fctl input[type=number]{width:6.5em}
+.fctl .long{width:100%;min-width:0}
+.fctl input[type=checkbox]{width:18px;height:18px;accent-color:var(--red)}
+.unit{color:var(--muted);white-space:nowrap}
+.card label.check{cursor:pointer}
+.card-foot{display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap}
+.card-foot .hint{flex:1 1 260px}
 .card{background:var(--panel);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:12px}
 .card h3{margin:0 0 2px}
 .card label{display:flex;flex-direction:column;gap:4px;color:var(--muted);font-size:12.5px}
@@ -148,7 +173,6 @@ code.cmd{display:block;background:var(--bg);border:1px solid var(--line);padding
   main{padding:12px}
   .grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
   .poster{font-size:40px}
-  .settings{grid-template-columns:1fr}
   .hosts{grid-template-columns:1fr}
   .toolbar input[type=search]{min-width:0;flex:1 1 100%}
   .tbl{display:block;overflow-x:auto;white-space:nowrap}
@@ -173,3 +197,16 @@ code.cmd{display:block;background:var(--bg);border:1px solid var(--line);padding
 .cmp img { width: 100%; height: auto; display: block; border-radius: 6px; }
 .cmp figcaption { font-size: 12px; opacity: .75; text-align: center; margin-top: 2px; }
 @media (max-width: 600px) { .cmp { grid-template-columns: 1fr; } }
+
+/* parametres : rubriques au-dessus du contenu sur petit ecran */
+@media (max-width:900px){
+  .settings{grid-template-columns:minmax(0,1fr);gap:16px}
+  #setNav{position:static;flex-direction:row;flex-wrap:wrap}
+  #setNav button{border:1px solid var(--line);padding:6px 11px}
+}
+@media (max-width:600px){
+  .card label.field{grid-template-columns:minmax(0,1fr)}
+  .card label.check{grid-template-columns:minmax(0,1fr) auto}
+  .savebar .hint{flex:1 1 100%}
+  .savebar{flex-wrap:wrap}
+}

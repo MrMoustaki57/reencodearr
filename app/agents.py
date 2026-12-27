@@ -202,6 +202,9 @@ POLICY_DEFAULT = {'ac_only': False, 'idle_only': False, 'idle_minutes': 10, 'hou
                   'auto_update': True,
                   # pause pendant les jeux (agent >= 1.17.0) ; games : programmes en plus, separes par des virgules
                   'game_pause': True, 'games': '',
+                  # carte partagee (agent >= 1.18.0) : laissee a un autre programme qui y occupe plus de gpu_share_mb Mo
+                  # (Freyja sur gpu-veille) ; 0 = pas de surveillance
+                  'gpu_share_mb': 0,
                   # PC endormi quand personne n'en a besoin, reveille par le service de reveil (hub 1.43.0, voir wake)
                   'wake': False}
 GAME_NAME = re.compile(r'^[\w .+\-()]{1,60}$')
@@ -244,6 +247,11 @@ def check_policy(b):
         if not isinstance(t, int) or (t and not 50 <= t <= 110):
             raise ValueError('temperature maximale : entre 50 et 110 degres, ou 0 pour aucune limite')
         p['max_temp'] = t
+    if 'gpu_share_mb' in b:
+        m = b['gpu_share_mb'] or 0
+        if not isinstance(m, int) or isinstance(m, bool) or (m and not 300 <= m <= 100000):
+            raise ValueError('carte partagee : au moins 300 Mo, ou 0 pour ne pas surveiller')
+        p['gpu_share_mb'] = m
     if 'max_source_gb' in b:
         g = b['max_source_gb'] or 0
         if not isinstance(g, (int, float)) or isinstance(g, bool) or not 0 <= g <= 1000:

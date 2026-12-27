@@ -437,6 +437,14 @@ E-AC3. Réglage : Paramètres → Remplacement, « Ajouter une piste audio compa
 La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
 fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
 
+### Hub 1.45.0 / agent 1.18.0 : ménager les disques, partager la carte
+
+- **Carte partagée** (réglages du host, « Laisser la carte NVIDIA à un autre programme », en Mo, 0 par défaut). Quand un autre programme occupe plus que ce seuil, l'agent ne prend plus de fichier et arrête ffmpeg pour libérer la mémoire. La source reste sur place : l'encodage repart du début quand la carte est libre depuis 15 s, sans relire le NAS. Au-delà de 30 min, le fichier est rendu au hub sans tentative perdue. La mémoire prise par ffmpeg lui-même n'est pas comptée. Le contrôle du résultat passe sur le processeur.
+- **Reconstruction ou contrôle du pool** (Paramètres → Disques). Le hub lit l'état du pool sur le TrueNAS toutes les 5 min. Pendant une reconstruction ou un contrôle, il ne distribue plus de fichier et prévient sur le téléphone ; il reprend quand le pool est ONLINE sans opération en cours. La pause que vous avez mise vous-même n'est jamais modifiée. Il faut TrueNAS 25.04 ou plus récent, une adresse en `https://` et la clé API d'un utilisateur en lecture seule. Le hub retient l'empreinte du certificat ; s'il change, la clé n'est plus envoyée tant que vous n'avez pas cliqué « Enregistrer et tester ».
+- **Mode « disques fragiles »** (même carte). Un seul fichier est lu à la fois, le débit des fichiers entiers qui passent par le hub est plafonné, et la file ne travaille que dans les horaires choisis ; un fichier déjà parti se termine. La lecture directe du partage et le test d'avance des sources sont coupés. L'agent encode toujours depuis sa copie locale.
+- **« Nouveaux disques installés »** coupe ce mode et remet les annonces Jellyfin épisode par épisode. La file n'est pas relancée.
+- **« Essayer »** (onglet File, quand elle est en pause) encode ce seul fichier ; la file reste en pause pour tous les autres.
+
 ### Hub 1.44.2 / agent 1.17.3 : un agent ne reste plus « arrêté » sans raison
 
 - **Pilote NVIDIA planté.** Quand le pilote plante, `nvidia-smi` peut rester bloqué sans fin, et l'agent entier se figeait avec lui : plus de nouvelles au hub (« hors ligne »), icône « Agent arrêté ». Désormais l'agent n'attend jamais plus de quelques secondes ces appels. Il continue sans la carte, l'onglet Hosts dit « pilote NVIDIA bloqué » et la carte reprend toute seule quand le pilote revient, sans redémarrer le PC.

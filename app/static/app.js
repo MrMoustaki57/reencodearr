@@ -494,6 +494,9 @@ async function loadQueue() {
   $('#queueInfo').classList.toggle('ok-txt', S.paused && !busy);
   $('#queueInfo').textContent = S.paused ? (busy ? `File en pause : ${busy} fichier(s) encore en cours, attendez leur fin avant une maintenance.`
     : 'File en pause et plus rien en cours : maintenance possible (sauvegarde, mise à jour, redémarrage).') : act + ' fichier(s) en cours ou en attente' + (act && d.eta_s ? ` · fin estimée dans ${fmtEta(d.eta_s)} au rythme des 6 dernières heures` : '');
+  const hold = d.disks && d.disks.hold;
+  if (hold && !S.paused) $('#queueInfo').textContent += ` · File retenue : ${hold}`;
+  if (S.paused && d.trials) { $('#queueInfo').textContent = `File en pause, sauf ${d.trials} essai(s) demandé(s) qui attend(ent) un GPU libre.`; $('#queueInfo').classList.remove('ok-txt'); }
   loadRequests().catch(() => {});
   const bs = d.by_series || [];
   $('#queueSeries').innerHTML = bs.length > 1 || (bs.length && bs[0].n > 1) ? `<details><summary>Par série et film : ${fmtSize(d.gain_est)} à gagner environ (−${Math.round(100 * (1 - d.ratio))} % mesuré)</summary><table class="tbl"><tr><th>Série / film</th><th>Fichiers</th><th>Reste</th><th>À gagner (estimé)</th><th>Terminé dans</th></tr>${bs.map(x => `<tr><td>${x.movie ? '🎬 ' : ''}${esc(x.series)}</td><td>${x.n}</td><td>${fmtSize(x.remaining)}</td><td>${fmtSize(x.gain_est)}</td><td>${x.eta_s ? fmtEta(x.eta_s) : '—'}</td></tr>`).join('')}</table></details>` : '';
@@ -505,7 +508,7 @@ async function loadQueue() {
       <td>${['encoding', 'uploading', 'claimed', 'verifying'].includes(j.status) ? `<div class="bar run" title="${Math.round(j.progress)} %"><i style="width:${j.progress}%"></i></div>${j.status === 'encoding' && j.started && j.progress > 3 ? `<small class="muted">reste ~${fmtEta((Date.now() / 1000 - j.started) * (100 - j.progress) / j.progress)}</small>` : ''}` : ''}</td>
       <td>${j.host ? esc(j.host) + ' · ' + (j.gpu === 'cpu' ? 'CPU' : 'GPU ' + esc(j.gpu)) : ''}</td>
       <td>${fmtSize(j.in_size)}${j.out_size ? ' → ' + fmtSize(j.out_size) : ''}</td>
-      <td><div class="row-acts">${j.status === 'queued' ? `<button class="btn small" data-prio="${j.id}" title="Passe ce fichier en tête de la file d'attente">Prioriser</button><button class="btn small" data-force="${j.id}" title="Le lance tout de suite : si aucun GPU n'est libre, l'encodage le moins avancé est interrompu et remis en file juste derrière">Forcer</button>` : ''}${['queued', 'claimed', 'encoding', 'uploading'].includes(j.status) ? `<button class="btn small" data-cancel="${j.id}">Annuler</button>` : ''}${['failed', 'canceled', 'skipped'].includes(j.status) ? `<button class="btn small" data-retry="${j.id}">Relancer</button>` : ''}</div></td></tr>`).join('');
+      <td><div class="row-acts">${j.status === 'queued' ? `<button class="btn small" data-prio="${j.id}" title="Passe ce fichier en tête de la file d'attente">Prioriser</button><button class="btn small" data-force="${j.id}" title="Le lance tout de suite : si aucun GPU n'est libre, l'encodage le moins avancé est interrompu et remis en file juste derrière">Forcer</button>${S.paused ? `<button class="btn small" data-try="${j.id}" title="Encode ce seul fichier ; la file reste en pause pour tous les autres">Essayer</button>` : ''}` : ''}${['queued', 'claimed', 'encoding', 'uploading'].includes(j.status) ? `<button class="btn small" data-cancel="${j.id}">Annuler</button>` : ''}${['failed', 'canceled', 'skipped'].includes(j.status) ? `<button class="btn small" data-retry="${j.id}">Relancer</button>` : ''}</div></td></tr>`).join('');
 }
 // Demandes de réencodage des outils tiers (cle ecriture) : rien ne part en file sans « Accepter »
 async function loadRequests() {
@@ -530,8 +533,9 @@ $('#queueRequests').onclick = async e => {
   S.hash.requests = ''; S.hash.queue = ''; loadQueue();
 };
 $('#queueTbl').onclick = async e => {
-  const { cancel: c, retry: r, prio: p, force: f } = e.target.dataset;
+  const { cancel: c, retry: r, prio: p, force: f, try: t } = e.target.dataset;
   try {
+    if (t) { await api('POST', `/api/jobs/${t}/try`); toast('Essai lancé : ce seul fichier sera encodé, la file reste en pause.', 5000); }
     if (c) await api('POST', `/api/jobs/${c}/cancel`);
     if (r) await api('POST', `/api/jobs/${r}/retry`);
     if (p || f) {
@@ -658,6 +662,7 @@ function hostState(hs) {
   if (!hs.online) return { cls: 'off', label: 'Hors ligne', title: 'aucun signe de vie de l\'agent' + (hs.last_seen ? ' depuis ' + new Date(hs.last_seen * 1000).toLocaleString('fr-FR') : '') };
   if (hs.update.updating || hs.update.draining) return { cls: 'work', label: 'Mise à jour', title: hs.update.updating ? 'mise à jour de l\'agent en cours' : 'finit ses fichiers, puis se met à jour (' + hs.update.latest + ')' };
   if (hs.running.length && /^jeu en cours/.test(hs.waiting || '')) return { cls: 'warn', label: 'En pause (jeu)', title: hs.waiting + ' : encodage suspendu, il reprend après le jeu' };
+  if (/^carte utilisee/.test(hs.waiting || '')) return { cls: 'warn', label: 'Carte laissée', title: hs.waiting + ' : l\'agent reprend dès qu\'elle est libre' };
   if (hs.running.length) return { cls: 'work', label: 'Au travail', title: hs.running.length + ' encodage(s) en cours' };
   if (!hs.enabled) return { cls: 'warn', label: 'Désactivé', title: 'case « actif » décochée : aucun épisode envoyé' };
   if (hs.waiting) return { cls: 'warn', label: 'En pause', title: hs.waiting };
@@ -678,6 +683,7 @@ function policyText(p) {
 function limitsText(p) {
   const t = [];
   if (p.remote) t.push('à distance');
+  if (p.gpu_share_mb) t.push(`laisse la carte à un autre programme au-delà de ${p.gpu_share_mb} Mo`);
   if (p.wake) t.push('réveillé à la demande');
   if (p.max_source_gb) t.push(`fichiers de ${p.max_source_gb} Go maximum`);
   if (p.max_height) t.push(`définition ${p.max_height}p maximum`);
@@ -715,6 +721,8 @@ async function editPolicy(hs) {
     <label class="sort"><input type="checkbox" id="p_low" ${p.low_priority ? 'checked' : ''}> ffmpeg en priorité basse (le PC reste fluide pour son utilisateur)</label>
     <label class="sort"><input type="checkbox" id="p_game" ${p.game_pause !== false ? 'checked' : ''}> Pause pendant les jeux : l'encodage en cours est suspendu sur place (carte libérée, rien de perdu) et reprend 1 min 30 après le jeu (agent 1.17.0)</label>
     <label>Autres programmes à traiter comme des jeux <input id="p_games" placeholder="eldenring.exe, cs2.exe" value="${esc(p.games || '')}" style="max-width:24em"></label>
+    <label>Laisser la carte NVIDIA à un autre programme qui y occupe plus de (Mo, 0 = ne pas surveiller) <input id="p_share" type="number" min="0" max="100000" step="100" value="${esc(p.gpu_share_mb || 0)}"></label>
+    <p class="hint">L'encodage en cours est arrêté pour libérer la mémoire, puis refait du début quand la carte est libre (agent 1.18.0).</p>
     </div>
     <p class="hint">La température n'interrompt jamais un encodage : elle retarde seulement le suivant, jusqu'à 5 °C sous la limite.</p>
     <h4>Fichiers pris</h4>
@@ -738,7 +746,7 @@ async function editPolicy(hs) {
     await api('PATCH', '/api/hosts/' + hs.id, { policy: {
       ac_only: $('#p_ac').checked, idle_only: $('#p_idle').checked, idle_minutes: parseInt($('#p_idle_min').value, 10) || 10,
       hours: $('#p_hours').value.trim(), weekend_all_day: $('#p_we').checked, max_temp: parseInt($('#p_temp').value, 10) || 0,
-      interrupt: $('#p_int').checked, low_priority: $('#p_low').checked, game_pause: $('#p_game').checked, games: $('#p_games').value.trim(),
+      interrupt: $('#p_int').checked, low_priority: $('#p_low').checked, game_pause: $('#p_game').checked, games: $('#p_games').value.trim(), gpu_share_mb: parseInt($('#p_share').value, 10) || 0,
       max_source_gb: parseFloat($('#p_maxgb').value) || 0, max_height: parseInt($('#p_maxh').value, 10) || 0, remote: $('#p_remote').checked, wake: $('#p_wake').checked, auto_update: $('#p_auto').checked,
       series_root: $('#p_sroot').value.trim(), movies_root: $('#p_mroot').value.trim() } });
     toast('Réglages enregistrés : le host les applique dans les 15 secondes.');
@@ -996,6 +1004,21 @@ async function loadSettings() {
     <div class="presets"><button class="btn small" id="jfr_test">Tester la clé du premier</button><button class="btn small" id="jf2r_test">Tester la clé du second</button></div>
     <p class="hint">Après chaque remplacement, le hub demande à Jellyfin de relire ce seul fichier (pas de scan complet) ; un fichier renommé est signalé comme supprimé à l'ancien nom et créé au nouveau. Sans clé « Reencodearr », Jellyfin n'est pas prévenu. Le texte gris des champs de dossiers n'est qu'un exemple : laissez vide seulement si Jellyfin voit les fichiers sous les mêmes dossiers que le hub (/series et /movies dans l'image Docker).</p>
     <p class="hint">Les sources partent vers les hosts à distance par la ligne montante de la maison, celle qui sert aussi Jellyfin. Le hub plafonne leur débit total et le réduit tant que quelqu'un regarde de l'extérieur (adresse publique, ou adresse du relais indiquée ci-dessus). Les hosts du réseau local et les résultats qui reviennent ne sont pas limités.</p></div>
+  <div class="card"><h3>Disques</h3>
+    <label class="row"><input type="checkbox" id="fr_on" ${(s.fragile || {}).enabled ? 'checked' : ''}> Mode « disques fragiles » : un seul fichier lu à la fois, débit plafonné, horaires choisis</label>
+    <label>Débit maximal (Mo/s, 0 = sans limite) <input id="fr_mbs" type="number" min="0" max="10000" value="${(s.fragile || {}).max_mbs ?? 30}"></label>
+    <label>Horaires de la file (vide = toute la journée) <input id="fr_hours" placeholder="01:00-09:00" value="${esc((s.fragile || {}).hours || '')}"></label>
+    <p class="hint">Hors de ces horaires, aucun nouveau fichier ne part ; ceux déjà commencés se terminent. Le test d'avance des sources et la lecture directe du partage sont coupés dans ce mode.</p>
+    <div class="presets"><button class="btn small" id="disks_new">Nouveaux disques installés</button></div>
+    <p class="hint">${(s.fragile || {}).renewed ? `Fait le ${new Date(s.fragile.renewed * 1000).toLocaleDateString('fr-FR')}. ` : ''}Ce bouton coupe le mode « disques fragiles » et remet les annonces Jellyfin épisode par épisode. Il ne relance pas la file.</p>
+    <h4>État du pool sur le TrueNAS</h4>
+    <label>Adresse du TrueNAS <input id="pl_url" placeholder="https://192.168.1.121" value="${esc((s.pool || {}).url || '')}"></label>
+    <label>Utilisateur de la clé <input id="pl_user" autocomplete="off" value="${esc((s.pool || {}).user || '')}"></label>
+    <label>Clé API (lecture seule) <input id="pl_key" type="password" autocomplete="off" value="${esc((s.pool || {}).api_key || '')}"></label>
+    <label>Pool <input id="pl_name" value="${esc((s.pool || {}).name || 'DATA2')}"></label>
+    <label class="row"><input type="checkbox" id="pl_hold" ${(s.pool || {}).hold !== false ? 'checked' : ''}> Retenir la file et prévenir par WhatsApp pendant une reconstruction ou un contrôle du pool</label>
+    <div class="presets"><button class="btn small" id="pl_test">Enregistrer et tester</button></div>
+    <p class="hint">La file repart seule quand le pool est redevenu normal, sauf si vous l'aviez mise en pause : dans ce cas elle y reste.</p></div>
   <div class="card"><h3>Mot de passe</h3>
     <label>Ancien <input id="pw_old" type="password" autocomplete="current-password"></label>
     <label>Nouveau (8 caractères minimum) <input id="pw_new" type="password" autocomplete="new-password"></label>
@@ -1028,6 +1051,10 @@ async function loadSettings() {
   loadSessions().catch(() => {});
   api('GET', '/api/apikey').then(r => { $('#api_key').value = r.key || ''; $('#api_wkey').value = r.write_key || ''; }).catch(() => {});
 }
+const disksForm = () => ({
+  fragile: { enabled: $('#fr_on').checked, max_mbs: +$('#fr_mbs').value || 0, hours: $('#fr_hours').value.trim() },
+  pool: { url: $('#pl_url').value.trim(), user: $('#pl_user').value.trim(), api_key: $('#pl_key').value, name: $('#pl_name').value.trim() || 'DATA2', hold: $('#pl_hold').checked },
+});
 $('#settingsForm').onclick = async e => {
   const id = e.target.id;
   try {
@@ -1042,7 +1069,7 @@ $('#settingsForm').onclick = async e => {
         audio_compat: { enabled: $('#ac_en').checked, bitrate_kbps: +$('#ac_kbps').value || 384 },
         pretest: $('#pre_on').checked, queue_order: $('#q_order').value, high_delta: +$('#hi_delta').value || 4, space: { label: $('#sp_label').value.trim() || 'DATA2', alert_pct: +$('#sp_pct').value || 0 }, metrics: { enabled: $('#met_on').checked },
         vmaf: { every: +$('#vm_every').value || 0, seconds: +$('#vm_sec').value || 20, min_score: +$('#vm_min').value || 0, keep_below: $('#vm_keep').checked },
-        scan: { level: $('#scan_level').value, concurrency: +$('#scan_conc').value }, lease_s: +$('#lease').value, sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked, protect: $('#sn_prot').checked, rescan: $('#sn_rescan').checked }, radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked, protect: $('#ra_prot').checked, rescan: $('#ra_rescan').checked }, posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value }, public_url: $('#pub').value.trim(), remote_url: $('#rem_url').value.trim(), notify: { url: $('#nt_url').value.trim(), recipient: $('#nt_to').value.trim() || 'admin', finished: $('#nt_fin').checked }, wake: { url: $('#wk_url').value.trim() }, transfer: transferForm(), backup_copy: { dir: $('#bc_dir').value.trim(), keep: +$('#bc_keep').value || 4 }, quarantine_alert_gb: +$('#q_alert').value || 0
+        scan: { level: $('#scan_level').value, concurrency: +$('#scan_conc').value }, lease_s: +$('#lease').value, sonarr: { url: $('#sn_url').value, api_key: $('#sn_key').value, unmonitor_done: $('#sn_unmon').checked, protect: $('#sn_prot').checked, rescan: $('#sn_rescan').checked }, radarr: { url: $('#ra_url').value, api_key: $('#ra_key').value, unmonitor_done: $('#ra_unmon').checked, protect: $('#ra_prot').checked, rescan: $('#ra_rescan').checked }, posters: { tmdb_key: $('#tm_key').value, omdb_key: $('#om_key').value, language: $('#po_lang').value }, public_url: $('#pub').value.trim(), remote_url: $('#rem_url').value.trim(), notify: { url: $('#nt_url').value.trim(), recipient: $('#nt_to').value.trim() || 'admin', finished: $('#nt_fin').checked }, ...disksForm(), wake: { url: $('#wk_url').value.trim() }, transfer: transferForm(), backup_copy: { dir: $('#bc_dir').value.trim(), keep: +$('#bc_keep').value || 4 }, quarantine_alert_gb: +$('#q_alert').value || 0
       });
       toast('Paramètres enregistrés.'); loadSettings();
     }
@@ -1087,6 +1114,16 @@ $('#settingsForm').onclick = async e => {
     if (id === 'nt_test') {
       await api('PUT', '/api/settings', { notify: { url: $('#nt_url').value.trim(), recipient: $('#nt_to').value.trim() || 'admin', finished: $('#nt_fin').checked } });
       await api('POST', '/api/settings/notify-test'); toast('Message de test envoyé : vérifiez WhatsApp.', 6000);
+    }
+    if (id === 'pl_test') {
+      await api('PUT', '/api/settings', { pool: disksForm().pool });
+      const r = await api('POST', '/api/settings/pool-test');
+      toast(`${r.name} : ${r.status}${r.operation ? `, ${r.operation} en cours${r.pct != null ? ` (${r.pct} %)` : ''}` : ', aucune opération en cours'}`, 6000);
+    }
+    if (id === 'disks_new') {
+      if (!await ask('Nouveaux disques installés', 'Le mode « disques fragiles » est coupé et Jellyfin est de nouveau prévenu <b>épisode par épisode</b>. La file n\'est pas relancée.', 'Confirmer')) return;
+      const r = await api('POST', '/api/disks/renewed');
+      toast('Réglages normaux rétablis.' + (r.paused ? ' La file est toujours en pause.' : ''), 6000); loadSettings();
     }
     if (id === 'po_clear') { const r = await api('DELETE', '/api/posters/cache'); toast(r.removed + ' fichier(s) du cache supprimé(s)'); S.hash.library = ''; }
     const ak = e.target.dataset;

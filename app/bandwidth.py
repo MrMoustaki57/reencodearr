@@ -110,8 +110,8 @@ def parse_range(header, size):
     return start, min(end, size - 1)
 
 
-async def stream_file(path, start, end, block=1 << 20):
-    """Lit [start, end] par blocs de 1 Mo et respecte le debit permis."""
+async def stream_file(path, start, end, block=1 << 20, limits=(throttle,)):
+    """Lit [start, end] par blocs de 1 Mo et respecte chaque debit permis (limits)."""
     with open(path, 'rb') as f:
         await asyncio.to_thread(f.seek, start)
         left = end - start + 1
@@ -120,7 +120,8 @@ async def stream_file(path, start, end, block=1 << 20):
             if not data:
                 break
             left -= len(data)
-            await throttle(len(data))
+            for limit in limits:
+                await limit(len(data))
             yield data
 
 

@@ -20,12 +20,12 @@ SECTIONS = {
     'radarr': ('Radarr', ('radarr',)),
     'posters': ('Affiches (TMDB / OMDb)', ('posters',)),
     'network': ('Réseau (adresses du hub, alertes, débit à distance)', ('public_url', 'remote_url', 'notify', 'transfer', 'backup_copy', 'wake')),
-    'advanced': ('Avancé (bail des agents)', ('lease_s', 'space', 'metrics')),
+    'advanced': ('Avancé (bail des agents)', ('lease_s', 'space', 'metrics', 'fragile', 'pool')),
 }
 
 # (cle de reglage, champ secret)
 SECRETS = (('sonarr', 'api_key'), ('radarr', 'api_key'), ('posters', 'tmdb_key'), ('posters', 'omdb_key'), ('transfer', 'jellyfin_key'), ('transfer', 'jellyfin2_key'),
-           ('transfer', 'jellyfin_refresh_key'), ('transfer', 'jellyfin2_refresh_key'))
+           ('transfer', 'jellyfin_refresh_key'), ('transfer', 'jellyfin2_refresh_key'), ('pool', 'api_key'))
 
 
 def sections_info():

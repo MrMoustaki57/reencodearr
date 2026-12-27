@@ -48,7 +48,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.17.3'
+VERSION = '1.18.0'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -386,7 +386,7 @@ def host_info():
     info = {'gpus': gpus, 'platform': '%s %s' % (platform.system(), platform.release()),
             'version': VERSION, 'ffmpeg': CFG['ffmpeg'], 'self_update': True, 'qsv': qsv_status()[0],
             'vaapi': any(g['id'] == VAAPI for g in gpus), 'amf': amf_status()[0],
-            'waiting': waiting_reason() or '', 'conditions': STATE.get('conditions') or {}, 'direct': DIRECT}
+            'waiting': waiting_reason() or next(filter(None, map(card_taken, list(CARDS))), ''), 'conditions': STATE.get('conditions') or {}, 'direct': DIRECT}
     if _HAS_NVIDIA['v'] or not (info['qsv'] or info['vaapi'] or info['amf']):
         # pas de NVIDIA mais Quick Sync qui marche : rien a signaler cote NVENC
         ok, err = nvenc_status()
@@ -806,6 +806,119 @@ class GameGuard:
                 return
 
 
+# ------------------------------------------------------------------ carte partagee avec un autre programme (agent 1.18.0)
+# Un autre programme (Freyja, un modele Ollama...) a besoin de la carte NVIDIA : l'agent la lui laisse. Signal : la
+# memoire de la carte occupee par les autres, au-dela du reglage « gpu_share_mb » du host (0 = pas de surveillance).
+# La memoire totale suffit et se lit aussi depuis un conteneur, qui ne voit pas les processus des autres.
+# Contrairement a un jeu, ffmpeg est arrete et non gele : gele, il garderait sa memoire, et il en faut a l'autre
+# programme. La source reste sur place : l'encodage repart du debut, sans nouveau telechargement, quand la carte est
+# libre. Au-dela de GAME_GIVE_UP_S, le fichier est rendu au hub sans tentative perdue.
+CARD_EVERY_S = 5
+CARD_LINGER_S = 15
+CARD_SETTLE_S = 30              # ffmpeg reserve sa memoire dans ses premieres secondes
+CARD_OWN_MAX_MB = 2500          # un encodage 4K reste en dessous : le surplus est a un autre programme
+CARDS = {}                      # GPU pris -> {'mb', 'seen'}
+_OWN = {}                       # GPU -> encodage en cours : {'t', 'base', 'mb'}
+_CARD_USED = {}                 # GPU -> derniere memoire lue
+_CARD_LOCK = threading.Lock()
+
+
+def card_memory():
+    """{index: Mo utilises} des cartes NVIDIA ; {} si nvidia-smi ne repond pas."""
+    try:
+        out = run_bounded(['nvidia-smi', '--query-gpu=index,memory.used', '--format=csv,noheader,nounits'], 15,
+                          capture_output=True, text=True, encoding='utf-8', errors='replace').stdout
+        return {i.strip(): int(used) for i, used in (ln.split(',') for ln in out.strip().splitlines())}
+    except Exception:
+        return {}
+
+
+def card_taken(gpu):
+    """Texte court si un autre programme occupe cette carte, sinon ''."""
+    c = CARDS.get(str(gpu))
+    return 'carte utilisee par un autre programme (%d Mo)' % c['mb'] if c else ''
+
+
+def update_cards(now=None):
+    limit = int((STATE.get('policy') or {}).get('gpu_share_mb') or 0)
+    if not limit:
+        CARDS.clear()
+        return
+    before = dict(_OWN)
+    used = card_memory()
+    now = now or time.time()
+    with _CARD_LOCK:
+        for gpu, mb in used.items():
+            own = _OWN.get(gpu)
+            if own is not before.get(gpu):
+                continue            # encodage lance ou fini pendant la mesure : elle ne veut rien dire
+            _CARD_USED[gpu] = mb
+            if own and now - own['t'] <= CARD_SETTLE_S:
+                own['mb'] = min(CARD_OWN_MAX_MB, max(own['mb'], mb - own['base']))
+            others = mb - (own['mb'] if own else 0)
+            c = CARDS.get(gpu)
+            if others >= limit:
+                if not c:
+                    log('carte %s utilisee par un autre programme (%d Mo) : on la lui laisse' % (gpu, others))
+                CARDS[gpu] = {'mb': others, 'seen': now}
+            elif c and now - c['seen'] >= CARD_LINGER_S:
+                log('carte %s de nouveau libre : reprise' % gpu)
+                CARDS.pop(gpu, None)
+
+
+def card_loop():
+    while not STOP.is_set():
+        try:
+            update_cards()
+        except Exception as e:
+            log('surveillance de la carte : %s' % e)
+        STOP.wait(CARD_EVERY_S)
+
+
+class CardWatch:
+    """Arrete ffmpeg si un autre programme prend la carte ; taken passe alors a True."""
+    every = 1
+
+    def __init__(self, p, gpu):
+        self.p, self.gpu = p, str(gpu)
+        self.taken = False
+        self.stop = threading.Event()
+
+    def __enter__(self):
+        self.t = threading.Thread(target=self.run, daemon=True, name='card-guard')
+        self.t.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop.set()
+        self.t.join(5)
+
+    def run(self):
+        while not self.stop.wait(self.every):
+            if self.p.poll() is not None:
+                return
+            why = card_taken(self.gpu)
+            if why:
+                self.taken = True
+                log('%s : ffmpeg arrete' % why)
+                self.p.kill()
+                return
+
+
+class CardGuard(CardWatch):
+    """Pour un encodage : note en plus la memoire prise par ffmpeg, a ne pas compter comme celle des autres."""
+
+    def __enter__(self):
+        with _CARD_LOCK:
+            _OWN[self.gpu] = {'t': time.time(), 'base': _CARD_USED.get(self.gpu, 0), 'mb': 0}
+        return super().__enter__()
+
+    def __exit__(self, *exc):
+        super().__exit__(*exc)
+        with _CARD_LOCK:
+            _OWN.pop(self.gpu, None)
+
+
 LOCAL_PAUSE = 'en pause sur ce PC'
 
 
@@ -1142,8 +1255,12 @@ def run_ffmpeg(job, cmd, report):
     give_up = getattr(getattr(report, '__self__', None), 'give_up', None)
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8',
                          errors='replace', **popen_priority())
-    with GameGuard(p, give_up):
-        return _follow_ffmpeg(job, p, report)
+    task = getattr(report, '__self__', None)
+    with GameGuard(p, give_up), CardGuard(p, getattr(task, 'gpu', '')) as card:
+        res = _follow_ffmpeg(job, p, report)
+    if task is not None:
+        task.card_lost = card.taken
+    return res
 
 
 def _follow_ffmpeg(job, p, report):
@@ -1215,17 +1332,20 @@ def decode_errors(stderr):
     return [ln for ln in (stderr or '').splitlines() if ln.strip() and not HARMLESS.search(ln.strip())]
 
 
-def run_guarded(cmd):
-    """subprocess.run, mais suspendu pendant un jeu (le controle decode sur la carte graphique)."""
+def run_guarded(cmd, gpu=''):
+    """subprocess.run, mais suspendu pendant un jeu (le controle decode sur la carte graphique) et arrete si un
+    autre programme prend la carte gpu (le controle est alors refait sur le processeur)."""
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8',
                          errors='replace')
-    with GameGuard(p):
+    with GameGuard(p), CardWatch(p, gpu):
         out, err = p.communicate()
     return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
 
 def check_decode(out, gpu):
     """Decodage video complet du resultat. L'audio est copie tel quel : on ne le decode pas."""
+    if card_taken(gpu):
+        gpu = 'cpu'
     cmd = [CFG['ffmpeg'], '-v', 'error', '-nostdin']
     if gpu == QSV:
         cmd += ['-hwaccel', 'qsv']
@@ -1236,7 +1356,7 @@ def check_decode(out, gpu):
     elif gpu != 'cpu':
         cmd += ['-hwaccel', 'cuda', '-hwaccel_device', gpu]
     cmd += LOCAL_ONLY + ['-i', out, '-map', '0:v:0', '-f', 'null', '-']
-    p = run_guarded(cmd)
+    p = run_guarded(cmd, gpu)
     if (p.returncode != 0 or decode_errors(p.stderr)) and gpu != 'cpu':   # on retente sans acceleration
         p = run_guarded([CFG['ffmpeg'], '-v', 'error', '-nostdin'] + LOCAL_ONLY + ['-i', out, '-map', '0:v:0', '-f', 'null', '-'])
     errs = decode_errors(p.stderr)
@@ -1580,7 +1700,10 @@ def status_done(key, job, outcome):
 def local_state():
     if STATE.get('updating'):
         return 'mise a jour', "mise à jour de l'agent"
+    held = next(filter(None, map(card_taken, list(CARDS))), '')
     if LOCAL['jobs']:
+        if held:
+            return 'pause', held
         if STATE.get('frozen'):
             return 'pause', 'jeu en cours (%s) : encodage suspendu' % STATE['frozen']
         return 'travail', ''
@@ -1594,6 +1717,8 @@ def local_state():
         return 'pause', 'file en pause sur le hub'
     if STATE.get('waiting'):
         return 'attente', STATE['waiting']
+    if held:
+        return 'attente', held
     return 'libre', 'rien à encoder pour le moment'
 
 
@@ -2571,6 +2696,7 @@ class Task:
         self.pipeline = False       # transferts en parallele de l'encodage (voir PIPELINE_MIN_S)
         self.hold = None            # KeepAlive pendant que la source attend le GPU
         self.closed = False
+        self.card_lost = False      # dernier ffmpeg arrete parce qu'un autre programme a pris la carte
 
     def report(self, pct, phase, speed):
         status_job(self.key, phase=phase, pct=round(pct, 1), speed=speed)
@@ -2662,6 +2788,31 @@ class Task:
         self.report(100, 'ready', '')
         self.hold = KeepAlive(self.report, 'ready', lambda: 100).__enter__()
 
+    def wait_card(self):
+        """Attend que l'autre programme rende la carte, source gardee sur place. False si le fichier est abandonne."""
+        update_cards()
+        if not card_taken(self.gpu):
+            return True
+        start = time.time()
+        self.report(0, 'ready', '')
+        with KeepAlive(self.report, 'ready', lambda: 0) as ka:
+            while card_taken(self.gpu):
+                if time.time() - start > GAME_GIVE_UP_S:
+                    self.give_up('carte utilisee par un autre programme depuis plus de %d min' % (GAME_GIVE_UP_S // 60))
+                    return False
+                if ka.cancel.is_set() or STOP.wait(1):
+                    return False
+        return True
+
+    def run(self, hwdecode):
+        """ffmpeg, relance du debut tant qu'un autre programme lui prend la carte."""
+        while True:
+            if not self.wait_card():
+                return 1, 'annule', True
+            res = run_ffmpeg(self.job, build_cmd(self.job, self.gpu, self.src, self.out, hwdecode), self.report)
+            if not self.card_lost or self.yielded or res[2] or STOP.is_set():
+                return res
+
     def encode(self, check=True):
         """Encode puis controle le resultat (check=False : controle laisse a verify(), en arriere-plan). True si
         le fichier est pret a partir."""
@@ -2672,13 +2823,13 @@ class Task:
                 self.stop_hold()
                 if cancelled:
                     return self.fail('annule')
-            rc, err, cancel = run_ffmpeg(job, build_cmd(job, gpu, src, out, True), self.report)
+            rc, err, cancel = self.run(True)
             if self.yielded:
                 return self.fail('annule')
             if rc != 0 and not cancel and gpu != 'cpu':
                 log('job %d : decodage GPU en echec (%s), nouvel essai en decodage logiciel' % (job['id'], err[:120]))
                 self.report(0, 'encode', '')
-                rc, err, cancel = run_ffmpeg(job, build_cmd(job, gpu, src, out, False), self.report)
+                rc, err, cancel = self.run(False)
             if cancel:
                 return self.fail('annule')
             if rc != 0 or not os.path.exists(out):
@@ -2926,7 +3077,7 @@ def heartbeat_loop():
 
 def can_work(gpu):
     return STATE['enabled'] and not STATE['paused'] and not STATE['updating'] and gpu in STATE['gpus'] \
-        and not waiting_reason() and slot_ok(gpu)
+        and not waiting_reason() and not card_taken(gpu) and slot_ok(gpu)
 
 
 def claim_job(gpu, ahead=False):
@@ -3052,6 +3203,7 @@ def cmd_run(a):
     threading.Thread(target=heartbeat_loop, daemon=True).start()
     threading.Thread(target=game_loop, daemon=True, name='games').start()
     threading.Thread(target=conditions_loop, daemon=True).start()
+    threading.Thread(target=card_loop, daemon=True, name='card').start()
     threading.Thread(target=status_loop, daemon=True).start()
     threading.Thread(target=ensure_tray, daemon=True).start()
     if os.name == 'nt':

@@ -11,7 +11,7 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
-from . import config, db, journal
+from . import config, db, disks, journal
 
 _scan_lock = threading.Lock()
 scan_queue = deque()            # chemins relatifs en attente
@@ -312,8 +312,10 @@ def _scan_worker():
     while True:
         rel = None
         with _scan_lock:
-            if scan_queue:
+            # pool en reconstruction, ou autre lecture en cours sur des disques fragiles : le scan patiente
+            if scan_queue and not disks.scan_wait():
                 rel = scan_queue.popleft()
+                disks.SCANS['n'] += 1
         if rel is None:
             time.sleep(2)
             continue
@@ -323,6 +325,8 @@ def _scan_worker():
             issues = scan_episode(rel, _scan_level.get(series, 'quick'))
         except Exception as e:
             issues = ['scan impossible : %s' % e]
+        finally:
+            disks.SCANS['n'] -= 1
         row = db.one('SELECT issues FROM episodes WHERE path=?', (rel,))
         if row:
             keep = [i for i in json.loads(row['issues']) if i.get('src') != 'scan']

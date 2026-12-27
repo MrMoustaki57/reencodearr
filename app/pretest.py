@@ -14,7 +14,7 @@ import subprocess
 import threading
 import time
 
-from . import config, db, journal, library
+from . import config, db, disks, journal, library
 
 LOOKAHEAD = 30          # prochains fichiers de la file examines
 MAX_ERRORS = 50         # lignes d'erreur de decodage tolerees
@@ -89,7 +89,9 @@ def truncated(path, announced, got, tolerance):
 
 def run_once():
     """Teste les prochains fichiers a risque de la file. Renvoie le nombre de sources abimees trouvees."""
-    if not db.get_settings().get('pretest', True):
+    s = db.get_settings()
+    # disques fragiles ou pool en reconstruction : pas de lecture supplementaire des sources
+    if not s.get('pretest', True) or disks.fragile(s) or disks.pool_hold(s):
         return 0
     rows = db.q("SELECT j.id, j.path, e.probe FROM jobs j JOIN episodes e ON e.path=j.path "
                 "WHERE j.status='queued' AND j.pretest IS NULL ORDER BY j.urgent DESC, j.batch, j.id LIMIT ?",

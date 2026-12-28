@@ -91,7 +91,7 @@ sur la machine, les mises à jour suivantes passent par le bouton.
 **GPU Intel (Quick Sync, agent 1.6.0 et plus)** : un GPU Intel intégré ou Arc apparaît dans l'onglet Hosts comme
 « GPU Intel ». Il est coché d'office sur un nouveau host, à cocher à la main sur un host existant. Sous Windows, le
 pilote graphique Intel suffit ; sous Linux, installez `intel-media-va-driver` et `libmfx-gen1.2`, et en Docker passez
-`/dev/dri` au conteneur (voir `docker-compose.agent.yml`). La qualité se règle à part (Paramètres → Qualité Quick Sync,
+`/dev/dri` au conteneur (voir `docker-compose.agent.yml`). La qualité se règle à part (Paramètres → Encodage → Réglages avancés, Intel,
 25 par défaut, même échelle que le CQ de NVENC). Un portable encode nettement moins vite qu'une carte NVIDIA de bureau :
 branchez-le en Ethernet, le transfert des fichiers devient sinon plus long que l'encodage.
 
@@ -99,7 +99,7 @@ branchez-le en Ethernet, le transfert des fichiers devient sinon plus long que l
 `/dev/dri/renderD128` et le pilote VA-API de Mesa (`sudo apt install mesa-va-drivers`, déjà présent dans l'image Docker
 de l'agent, avec `/dev/dri` passé au conteneur). Une autre carte se choisit avec la variable `VAAPI_DEVICE`. Un GPU
 Intel passe par Quick Sync quand il le peut, et par VAAPI sinon. Sous Windows, un GPU AMD apparaît comme « GPU AMD »
-(encodeur `hevc_amf`, pilote AMD à jour). La qualité se règle dans Paramètres → « QP des GPU AMD et VAAPI » (24 par
+(encodeur `hevc_amf`, pilote AMD à jour). La qualité se règle dans Paramètres → Encodage → Réglages avancés, « AMD et VAAPI » (24 par
 défaut, plus bas = meilleure qualité).
 
 **Pilote NVIDIA et version de ffmpeg** : le ffmpeg 8.x téléchargé par défaut (BtbN) exige le pilote NVIDIA **570 ou
@@ -274,7 +274,8 @@ simultanés : sur un long trajet, chaque connexion plafonne, et 4 connexions von
 ### Débit vers les hosts à distance et priorité à Jellyfin
 
 Les sources partent vers les hosts à distance par la ligne montante de la maison, celle qui sert aussi Jellyfin aux
-spectateurs extérieurs. Dans Paramètres, carte « Débit vers les hosts à distance » :
+spectateurs extérieurs. Dans Paramètres → Machines et réseau, carte « Débit vers les hosts à
+distance » (les serveurs Jellyfin sont dans la rubrique Jellyfin) :
 
 - **Débit maximal** (25 Mo/s par défaut, 0 = sans limite) : total partagé entre tous les hosts à distance. Les hosts
   du réseau local et les résultats qui reviennent (ligne descendante) ne sont jamais limités.
@@ -329,7 +330,7 @@ repli HDR10 (profils 7, 8.1) devient du HDR10 ; un fichier **sans repli** (profi
 seraient fausses sur tous les lecteurs.
 
 **AV1 → HEVC** : par défaut l'AV1 est laissé tel quel (il est déjà compact). Pour les lecteurs ou les GPU qui ne
-décodent pas l'AV1, cochez « AV1 → HEVC (compatibilité) » dans Paramètres : le résultat peut grossir jusqu'à la
+décodent pas l'AV1, cochez « Réencoder aussi les sources AV1 en HEVC » dans Paramètres → Encodage : le résultat peut grossir jusqu'à la
 limite réglée (+50 % par défaut), sinon l'original est gardé. Le décodage AV1 matériel demande une NVIDIA RTX 30 ou
 plus récente, une Intel de 11e génération ou plus, ou une AMD RX 6000 ; les autres décodent l'AV1 par le processeur,
 ce qui est très lent en 4K. Commencez par un épisode pour vérifier le résultat sur vos lecteurs.
@@ -433,9 +434,15 @@ l'agent (1.16.0 ou plus récent) ajoute une piste E-AC3 tirée de la première d
 par défaut (256 en stéréo), avec la même langue et le titre « E-AC3 5.1 (compatible) ». Elle n'est jamais la piste
 par défaut, et toutes les pistes d'origine restent, dans le même ordre. Une langue qui a déjà une piste AAC, AC3 ou
 E-AC3 ne reçoit rien. Le hub vérifie le résultat : pistes d'origine intactes, puis exactement les pistes prévues, en
-E-AC3. Réglage : Paramètres → Remplacement, « Ajouter une piste audio compatible ».
+E-AC3. Réglage : Paramètres → Encodage, « Ajouter une piste audio compatible ».
 La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
 fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
+
+### Hub 1.46.0 : page Paramètres rangée par rubriques
+
+- Neuf rubriques dans un menu à gauche (au-dessus sur téléphone) : Encodage, Contrôle et remplacement, File et disques, Machines et réseau, Sonarr / Radarr / affiches, Jellyfin, Alertes et suivi, Accès et sécurité, Sauvegardes. Les réglages, leurs valeurs et l'API ne changent pas.
+- Une seule barre d'enregistrement pour toute la page : elle nomme les rubriques modifiées, marquées aussi d'un point dans le menu. « Annuler » revient aux valeurs enregistrées. Changer d'onglet ne perd plus une saisie en cours.
+- « Enregistrer et tester » n'enregistre que sa carte.
 
 ### Hub 1.45.1 / agent 1.18.1 : sous-titres des enregistrements TV gardés
 
@@ -445,7 +452,7 @@ fichiers étaient refusés à la vérification (« langues audio differentes »)
 ### Hub 1.45.0 / agent 1.18.0 : ménager les disques, partager la carte
 
 - **Carte partagée** (réglages du host, « Laisser la carte NVIDIA à un autre programme », en Mo, 0 par défaut). Quand un autre programme occupe plus que ce seuil, l'agent ne prend plus de fichier et arrête ffmpeg pour libérer la mémoire. La source reste sur place : l'encodage repart du début quand la carte est libre depuis 15 s, sans relire le NAS. Au-delà de 30 min, le fichier est rendu au hub sans tentative perdue. La mémoire prise par ffmpeg lui-même n'est pas comptée. Le contrôle du résultat passe sur le processeur.
-- **Reconstruction ou contrôle du pool** (Paramètres → Disques). Le hub lit l'état du pool sur le TrueNAS toutes les 5 min. Pendant une reconstruction ou un contrôle, il ne distribue plus de fichier et prévient sur le téléphone ; il reprend quand le pool est ONLINE sans opération en cours. La pause que vous avez mise vous-même n'est jamais modifiée. Il faut TrueNAS 25.04 ou plus récent, une adresse en `https://` et la clé API d'un utilisateur en lecture seule. Le hub retient l'empreinte du certificat ; s'il change, la clé n'est plus envoyée tant que vous n'avez pas cliqué « Enregistrer et tester ».
+- **Reconstruction ou contrôle du pool** (Paramètres → File et disques). Le hub lit l'état du pool sur le TrueNAS toutes les 5 min. Pendant une reconstruction ou un contrôle, il ne distribue plus de fichier et prévient sur le téléphone ; il reprend quand le pool est ONLINE sans opération en cours. La pause que vous avez mise vous-même n'est jamais modifiée. Il faut TrueNAS 25.04 ou plus récent, une adresse en `https://` et la clé API d'un utilisateur en lecture seule. Le hub retient l'empreinte du certificat ; s'il change, la clé n'est plus envoyée tant que vous n'avez pas cliqué « Enregistrer et tester ».
 - **Mode « disques fragiles »** (même carte). Un seul fichier est lu à la fois, le débit des fichiers entiers qui passent par le hub est plafonné, et la file ne travaille que dans les horaires choisis ; un fichier déjà parti se termine. La lecture directe du partage et le test d'avance des sources sont coupés. L'agent encode toujours depuis sa copie locale.
 - **« Nouveaux disques installés »** coupe ce mode et remet les annonces Jellyfin épisode par épisode. La file n'est pas relancée.
 - **« Essayer »** (onglet File, quand elle est en pause) encode ce seul fichier ; la file reste en pause pour tous les autres.
@@ -491,7 +498,7 @@ fichiers étaient refusés à la vérification (« langues audio differentes »)
 Pour un PC GPU partagé avec d'autres programmes, qui dort quand personne n'en a besoin (service de réveil
 `niaflyx-reveil`, Wake-on-LAN). C'est le hub qui demande le PC, jamais l'agent : un PC endormi ne peut rien demander.
 
-- Réglage : Paramètres → Réseau et agents, « Adresse du service de réveil » (par exemple `http://192.168.1.121:18106`),
+- Réglage : Paramètres → Machines et réseau, « Service de réveil du PC GPU » (par exemple `http://192.168.1.121:18106`),
   puis dans les réglages du host, la case « PC réveillé à la demande ».
 - Toutes les 30 s, le hub regarde s'il a du travail pour ce PC : un fichier en cours (réservé, en encodage ou en
   envoi), ou un fichier en file qu'il pourrait prendre (file non en pause, host actif avec un GPU coché, dans sa plage
@@ -595,7 +602,7 @@ signale) au lieu de bloquer le hub ; la copie étant relue et vérifiée, une é
 
 ### Contrôle de qualité VMAF
 
-Paramètres → Remplacement : un fichier sur N (20 par défaut, 0 = jamais) est comparé à son original avant le
+Paramètres → Contrôle et remplacement : un fichier sur N (20 par défaut, 0 = jamais) est comparé à son original avant le
 remplacement, sur un extrait de 20 s pris aux deux cinquièmes du fichier. VMAF note l'image de 0 à 100 ; vers 93 et
 plus, la différence ne se voit pas. Sous le score minimal (87 par défaut), l'original est conservé et le fichier
 apparaît comme « ignoré », avec son score ; décochez « Sous ce score, garder l'original » pour remplacer quand même

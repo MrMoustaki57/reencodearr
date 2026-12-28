@@ -1,6 +1,7 @@
 """Reencodearr : API, interface web et point d'entree des agents."""
 import asyncio
 import json
+import logging
 import os
 import re
 import shlex
@@ -107,6 +108,19 @@ class SecurityHeaders:
 
 
 app.add_middleware(SecurityHeaders)
+
+
+class _HideCodes(logging.Filter):
+    """Journal des acces d'uvicorn (sortie du conteneur) : ni cle d'API ni code d'installation dans les adresses."""
+    SECRET = re.compile(r'((?:apikey=)|(?:/enroll/))[^&/\s"]+', re.I)
+
+    def filter(self, record):
+        if isinstance(record.args, tuple):
+            record.args = tuple(self.SECRET.sub(r'\1***', a) if isinstance(a, str) else a for a in record.args)
+        return True
+
+
+logging.getLogger('uvicorn.access').addFilter(_HideCodes())
 
 
 # ------------------------------------------------------------------ dependances
@@ -486,14 +500,15 @@ def space_info(user=Depends(ui)):
 
 
 @app.put('/api/groups/mode')
-def group_mode(body: dict, user=Depends(ui)):
+async def group_mode(request: Request, user=Depends(ui)):
     """Traitement d'une serie / d'un film : '' (normal), 'high' (qualite haute), 'never' (jamais reencoder)."""
+    body = await _json(request)
     name = str(body.get('name') or '')
     key = library.movie_key(name) if body.get('movie') else name
     if not name or not db.one('SELECT 1 FROM episodes WHERE series=? LIMIT 1', (key,)):
         raise HTTPException(404, 'serie ou film inconnu')
     try:
-        n = jobs.set_group_mode(key, str(body.get('mode') or ''))
+        n = await run_in_threadpool(jobs.set_group_mode, key, str(body.get('mode') or ''))
     except ValueError:
         raise HTTPException(400, 'mode inconnu')
     return {'ok': True, 'removed': n}
@@ -1098,7 +1113,7 @@ def _clean_settings(b):
                 b[k] = {a: _coerce(d[a], v) for a, v in b[k].items() if a in d}
             else:
                 b[k] = _coerce(d, b[k])
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise HTTPException(400, 'valeur invalide dans les parametres')
     if 'quarantine_alert_gb' in b:
         b['quarantine_alert_gb'] = max(0, min(100000, b['quarantine_alert_gb']))
@@ -1615,6 +1630,7 @@ $Dir = Join-Path $env:ProgramData 'Reencodearr-agent'
 $TaskName = 'Reencodearr agent'
 $Py = Join-Path $Dir 'python\python.exe'
 $Agent = Join-Path $Dir 'agent.py'
+$Icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
 
 $me = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -1629,7 +1645,11 @@ function Invoke-Native([string]$exe, [string[]]$params) {
 }
 
 function Install-Agent {
-  New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+  # dossier neuf : ecriture reservee a SYSTEM et aux administrateurs (l'agent verifie ces droits a chaque demarrage)
+  if (-not (Test-Path $Dir)) {
+    New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+    & $Icacls $Dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+  }
   if (-not (Test-Path $Py)) {
     Write-Host 'Telechargement de Python (version embarquee, sans installation)...'
     $zip = Join-Path $Dir 'python.zip'
@@ -1722,6 +1742,7 @@ if ($ReencodearrBoot) {
 Stop-Agent
 if ($Reusable) {
   $boot | Set-Content -Path (Join-Path $Dir 'boot.ps1') -Encoding ASCII
+  & $Icacls (Join-Path $Dir 'boot.ps1') /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
   $file = 'boot.ps1'
 } else {
   Register-Agent
@@ -1787,7 +1808,8 @@ async def agent_register(request: Request):
         token = security.new_host_token()
         info = json.loads(old['info'] or '{}')
         info.update(_clean_info(b.get('info')))
-        db.run('UPDATE hosts SET token_hash=?,info=?,last_seen=?,agent_update=NULL WHERE id=?',
+        db.run('UPDATE hosts SET token_hash=?,info=?,last_seen=?,agent_update=NULL,token_next=NULL,token_next_hash=NULL,'
+               'token_prev_hash=NULL,token_prev_until=NULL WHERE id=?',
                (security.sha(token), json.dumps(info), time.time(), old['id']))
         for j in db.q("SELECT id FROM jobs WHERE host_id=? AND status IN %s" % jobs.RUNNING_SQL, (old['id'],)):
             db.run('UPDATE jobs SET cancel=4 WHERE id=?', (j['id'],))
@@ -2035,6 +2057,12 @@ app.mount('/static', StaticFiles(directory=os.path.join(HERE, 'static')), name='
 @app.get('/')
 async def index():
     return FileResponse(os.path.join(HERE, 'static', 'index.html'), headers={'Cache-Control': 'no-cache'})
+
+
+@app.exception_handler(OverflowError)
+async def number_error(request, exc):
+    """Nombre demesure dans une adresse ou un corps : demande invalide, pas une panne du hub."""
+    return JSONResponse({'detail': 'nombre hors limites'}, status_code=400)
 
 
 @app.exception_handler(HTTPException)

@@ -438,6 +438,13 @@ E-AC3. Réglage : Paramètres → Encodage, « Ajouter une piste audio compatibl
 La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
 fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
 
+### Hub 1.47.1 / agent 1.18.4 : contrôles et droits plus stricts
+
+- Le corps de toutes les requêtes est borné, un nombre démesuré reçoit une erreur 400, et un résultat qui n'est pas un MKV est refusé avant d'être ouvert.
+- Une machine qui se réinstalle avec sa commande réutilisable repart avec un seul jeton valable.
+- La base et ses copies ne sont lisibles que par le compte du hub ; les clés n'apparaissent plus dans le journal des accès.
+- Windows : seuls SYSTEM et les administrateurs peuvent écrire dans `C:\ProgramData\Reencodearr-agent` (sauf `control`, utilisé par l'icône) et lire `config.json`. L'agent règle ces droits à son démarrage.
+
 ### Hub 1.47.0 : les fichiers troués ne partent plus à l'encodage
 
 - Certains fichiers, sans doute importés avant la fin du téléchargement, ont la bonne taille mais des morceaux entiers vides. Le hub les repère dans toute la file et les classe en « Source abîmée : environ 36 % du contenu manque », à retélécharger. Presque tous les fichiers sont écartés sans rien lire, d'après l'espace qu'ils occupent sur le disque ; pour les autres, 300 petits blocs suffisent. Ce test marche aussi en mode « disques fragiles ».

@@ -346,6 +346,14 @@ def staging_alert():
 BACKUP_KEEP = 7
 
 
+def private(path):
+    """La base et ses copies contiennent les cles d'API : lisibles par le seul compte du hub."""
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass            # partage reseau qui ne gere pas les droits
+
+
 def backup_db():
     """Copie coherente de hub.db (API de sauvegarde de SQLite, base en service) dans DATA_DIR/backups, 7 jours."""
     d = os.path.join(config.DATA_DIR, 'backups')
@@ -356,6 +364,7 @@ def backup_db():
     tmp = dest + '.tmp'
     target = sqlite3.connect(tmp)
     try:
+        private(tmp)
         db.backup_to(target)
     finally:
         target.close()
@@ -433,6 +442,7 @@ def restore_test():
         fresh = os.path.join(d, 'hub-%s.db' % time.strftime('%Y%m%d-%H%M'))
         target = sqlite3.connect(fresh + '.tmp')
         try:
+            private(fresh + '.tmp')
             db.backup_to(target)
         finally:
             target.close()
@@ -497,6 +507,7 @@ def copy_backup(now=None):
             raise OSError('dossier %s absent (partage non monte ?)' % dest_dir)
         dest = os.path.join(dest_dir, files[-1])
         shutil.copyfile(src, dest + '.tmp')
+        private(dest + '.tmp')
         ok, why = _check_backup(dest + '.tmp', work=d)       # relue depuis le partage, testee en local
         if not ok:
             _rm(dest + '.tmp')
@@ -1114,6 +1125,15 @@ def same_lang(code):
     return _LANG_B.get(c, c)
 
 
+def _is_mkv(path):
+    """L'agent rend toujours un MKV : tout autre contenu est refuse avant d'etre ouvert par ffprobe."""
+    try:
+        with open(path, 'rb') as f:
+            return f.read(4) == b'\x1a\x45\xdf\xa3'
+    except OSError:
+        return False
+
+
 def finalize(job_id):
     j = db.one('SELECT * FROM jobs WHERE id=?', (job_id,))
     s = db.get_settings()
@@ -1130,6 +1150,8 @@ def finalize(job_id):
     why = pretest.holes_reason(src, st)
     if why:
         return _fail_final(job_id, why)
+    if not _is_mkv(staged):
+        return _fail_final(job_id, 'le resultat recu n est pas un fichier Matroska')
     a, b = library.ffprobe(src), library.ffprobe(staged)
     if not a or not b:
         return _fail_final(job_id, 'fichier illisible par ffprobe')
@@ -1428,6 +1450,11 @@ def queue_remaining():
 
 
 def start_background():
+    for f in ('hub.db', 'hub.db-wal', 'hub.db-shm'):
+        private(os.path.join(config.DATA_DIR, f))
+    d = os.path.join(config.DATA_DIR, 'backups')
+    for f in _backups(d):
+        private(os.path.join(d, f))
     os.makedirs(config.STAGING_DIR, exist_ok=True)
     for f in os.listdir(config.STAGING_DIR):
         if f.endswith('.part'):

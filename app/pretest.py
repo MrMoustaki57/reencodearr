@@ -116,7 +116,7 @@ def risky(path, probe):
 
 def decode_check(path, duration):
     """None si l'audio se decode jusqu'au bout, sinon la raison."""
-    cmd = [config.FFMPEG, '-hide_banner', '-nostdin', '-v', 'error', '-i', path, '-map', '0:a?', '-vn', '-sn',
+    cmd = [config.FFMPEG, '-hide_banner', '-nostdin', '-v', 'error'] + library.LOCAL_ONLY + ['-i', path, '-map', '0:a?', '-vn', '-sn',
            '-f', 'null', '-progress', 'pipe:1', '-']
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_S,
@@ -143,7 +143,7 @@ def real_end(path):
     """Instant (s) ou s'arrete reellement le contenu du fichier, lu sans decoder (copie vers null). Certaines sources
     annoncent 23 min dans leur en-tete mais s'arretent a 18 min 49 : le resultat, fidele, parait alors trop court.
     None si la lecture echoue ou prend trop de temps."""
-    cmd = [config.FFMPEG, '-hide_banner', '-nostdin', '-v', 'error', '-i', path, '-map', '0:v?', '-map', '0:a?',
+    cmd = [config.FFMPEG, '-hide_banner', '-nostdin', '-v', 'error'] + library.LOCAL_ONLY + ['-i', path, '-map', '0:v?', '-map', '0:a?',
            '-c', 'copy', '-f', 'null', '-progress', 'pipe:1', '-']
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_S,

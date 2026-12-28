@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 import time
 
-from . import config, db, journal
+from . import config, db, journal, library
 
 FFMPEG = os.environ.get('FFMPEG_VMAF', '/usr/local/bin/ffmpeg-vmaf')
 TIMEOUT_S = 900
@@ -68,8 +68,8 @@ def score(original, encoded, duration, c=None):
                  '[d2][r2]libvmaf=n_subsample=2:n_threads=%d:log_fmt=json:log_path=%s' % (
                      max(1, min(8, (os.cpu_count() or 2) // 2)), log.replace(':', r'\:')))
         cmd = [FFMPEG, '-hide_banner', '-nostdin', '-loglevel', 'error',
-               '-ss', str(start), '-t', str(length), '-i', encoded,
-               '-ss', str(start), '-t', str(length), '-i', original,
+               '-ss', str(start), '-t', str(length)] + library.LOCAL_ONLY + ['-i', encoded,
+               '-ss', str(start), '-t', str(length)] + library.LOCAL_ONLY + ['-i', original,
                '-lavfi', graph, '-f', 'null', '-']
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_S)
         if r.returncode != 0:
@@ -129,8 +129,8 @@ def captures(job_id, original, encoded, duration):
         for tag, src in (('o', original), ('e', encoded)):
             out = os.path.join(d, '%s%d.jpg' % (tag, i))
             try:
-                r = subprocess.run([config.FFMPEG, '-hide_banner', '-nostdin', '-v', 'error', '-y', '-ss', str(t),
-                                    '-i', src, '-frames:v', '1', '-vf', 'scale=640:-2', '-q:v', '4', out],
+                r = subprocess.run([config.FFMPEG, '-hide_banner', '-nostdin', '-v', 'error', '-y', '-ss', str(t)]
+                                   + library.LOCAL_ONLY + ['-i', src, '-frames:v', '1', '-vf', 'scale=640:-2', '-q:v', '4', out],
                                    capture_output=True, timeout=120)
                 n += r.returncode == 0 and os.path.exists(out)
             except (OSError, subprocess.SubprocessError):

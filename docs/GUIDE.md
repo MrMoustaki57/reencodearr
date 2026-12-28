@@ -438,6 +438,10 @@ E-AC3. Réglage : Paramètres → Encodage, « Ajouter une piste audio compatibl
 La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
 fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
 
+### Hub 1.47.2 / agent 1.18.5 : dossier de l'agent placé sur un autre disque
+
+- Windows : quand `C:\ProgramData\Reencodearr-agent` est un lien (jonction) vers un autre disque, l'agent règle aussi les droits du vrai dossier.
+
 ### Hub 1.47.1 / agent 1.18.4 : contrôles et droits plus stricts
 
 - Le corps de toutes les requêtes est borné, un nombre démesuré reçoit une erreur 400, et un résultat qui n'est pas un MKV est refusé avant d'être ouvert.

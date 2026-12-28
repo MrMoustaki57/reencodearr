@@ -1,7 +1,7 @@
-"""Hub 1.46.3 / agent 1.18.4 : corps bornes sans connexion, nombres demesures, jetons apres reinstallation, resultat qui
+"""Hub 1.47.1 / agent 1.18.4 : corps bornes sans connexion, nombres demesures, jetons apres reinstallation, resultat qui
 n'est pas un MKV, droits de la base et de ses copies, cles masquees dans le journal des acces.
 
-Lancer depuis le dossier du projet : python tests/test_securite_1463.py
+Lancer depuis le dossier du projet : python tests/test_securite_1471.py
 """
 import logging
 import os

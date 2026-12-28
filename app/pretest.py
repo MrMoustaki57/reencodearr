@@ -6,6 +6,10 @@ decode d'avance, en arriere-plan, l'audio des prochains fichiers « a risque » 
 la fois, priorite basse : le pool DATA2 n'a plus de redondance, on ne relit pas tout). Un fichier illisible, dont
 l'audio s'arrete bien avant la fin ou qui accumule les erreurs de decodage passe en echec « source abimee » sans
 occuper de GPU. « Relancer » depuis l'onglet Echecs l'encode quand meme (pas de nouveau test).
+
+Fichiers troues (hub 1.47.0) : importes avant la fin du telechargement, ils ont la bonne taille et souvent la bonne
+duree, mais des morceaux entiers ne sont que des zeros. Le resultat passerait les controles et l'original serait efface.
+Ce test-la vaut pour tous les fichiers, meme relances, et est refait juste avant de remplacer l'original.
 """
 import json
 import os
@@ -25,7 +29,79 @@ RISKY_EXT = ('.avi', '.mpg', '.mpeg', '.vob', '.ts', '.m2ts', '.wmv', '.asf', '.
 RISKY_VIDEO = ('mpeg4', 'msmpeg4v1', 'msmpeg4v2', 'msmpeg4v3', 'mpeg2video', 'mpeg1video', 'wmv1', 'wmv2', 'wmv3',
                'vc1', 'flv1', 'rv30', 'rv40', 'h263')
 RISKY_AUDIO = ('mp3', 'mp2', 'wmav1', 'wmav2', 'wmapro', 'cook', 'pcm_u8')
+HOLE_BLOCK = 4096
+HOLE_SAMPLES = 300
+HOLE_SPACE = 0.97       # espace occupe / taille : au-dessus, aucun trou possible au-dela de 3 %
+HOLE_MIN = 0.02         # part de blocs vides a partir de laquelle la source est refusee
+HOLE_READS = 10         # fichiers suspects lus par passage
 STATS = {'tested': 0, 'bad': 0, 'last': ''}
+
+
+def holes(path, st=None):
+    """Part (0 a 1) du fichier faite de blocs entierement vides. L'espace occupe sur le disque suffit a ecarter presque
+    tous les fichiers sans rien lire ; il ne condamne pas a lui seul, car le NAS compresse : des blocs repartis dans
+    tout le fichier sont alors lus."""
+    st = st or os.stat(path)
+    size, blocks = st.st_size, getattr(st, 'st_blocks', None)
+    if not size or (blocks is not None and blocks * 512 >= size * HOLE_SPACE):
+        return 0.0
+    total = max(1, size // HOLE_BLOCK)
+    n = min(HOLE_SAMPLES, total)
+    empty, zero = 0, bytes(HOLE_BLOCK)
+    with open(path, 'rb', buffering=0) as f:
+        for i in range(n):
+            f.seek(total * i // n * HOLE_BLOCK)
+            data = f.read(HOLE_BLOCK)
+            empty += data == zero[:len(data)]
+    share = empty / n
+    return share if share >= HOLE_MIN else 0.0
+
+
+def holes_reason(path, st=None):
+    """Raison « source abimee » si le fichier est troue, sinon None."""
+    share = holes(path, st)
+    return ('source abimee : environ %d %% du contenu manque (morceaux vides dans le fichier)' % round(100 * share)
+            if share else None)
+
+
+def _refuse(job_id, path, why):
+    db.run("UPDATE jobs SET status='failed',error=?,finished=?,pretest=0 WHERE id=? AND status='queued'",
+           (why, time.time(), job_id))
+    if db.one('SELECT status FROM jobs WHERE id=?', (job_id,))['status'] != 'failed':
+        return 0
+    STATS['bad'] += 1
+    STATS['last'] = path
+    journal.warn('queue', 'job %d (%s) : %s, non distribue' % (job_id, os.path.basename(path), why))
+    return 1
+
+
+def holes_once():
+    """Cherche les fichiers troues dans toute la file : un stat par fichier, et quelques blocs lus pour les suspects.
+    Renvoie le nombre de sources refusees."""
+    s = db.get_settings()
+    f = disks.fragile(s)
+    if disks.pool_hold(s) or (f and not disks.in_hours(f.get('hours'))):
+        return 0
+    clean, bad, reads = [], 0, 0
+    for r in db.q("SELECT id, path FROM jobs WHERE status='queued' AND holes IS NULL ORDER BY urgent DESC, batch, id"):
+        p = library.abs_path(r['path'])
+        try:
+            st = os.stat(p)
+            if st.st_size and st.st_blocks * 512 < st.st_size * HOLE_SPACE:
+                if reads >= HOLE_READS:
+                    continue            # au prochain passage
+                reads += 1
+            why = holes_reason(p, st)
+        except OSError:
+            continue                    # absent ou illisible : dit au moment de l'encodage
+        if why:
+            bad += _refuse(r['id'], r['path'], why)
+        else:
+            clean.append((r['id'],))
+    if clean:
+        with db.tx() as c:
+            c.executemany('UPDATE jobs SET holes=0 WHERE id=?', clean)
+    return bad
 
 
 def risky(path, probe):
@@ -107,13 +183,7 @@ def run_once():
         if why is None:
             db.run('UPDATE jobs SET pretest=1 WHERE id=?', (r['id'],))
             continue
-        db.run("UPDATE jobs SET status='failed',error=?,finished=?,pretest=0 WHERE id=? AND status='queued'",
-               (why, time.time(), r['id']))
-        if db.one('SELECT status FROM jobs WHERE id=?', (r['id'],))['status'] == 'failed':
-            bad += 1
-            STATS['bad'] += 1
-            STATS['last'] = r['path']
-            journal.warn('queue', 'job %d (%s) : %s, non distribue' % (r['id'], os.path.basename(r['path']), why))
+        bad += _refuse(r['id'], r['path'], why)
     return bad
 
 
@@ -121,6 +191,7 @@ def loop():
     time.sleep(60)
     while True:
         try:
+            holes_once()
             run_once()
         except Exception as e:
             journal.error('system', 'test des sources : %s' % e)

@@ -1127,8 +1127,11 @@ def same_lang(code):
 
 def _is_mkv(path):
     """L'agent rend toujours un MKV : tout autre contenu est refuse avant d'etre ouvert par ffprobe."""
-    with open(path, 'rb') as f:
-        return f.read(4) == b'\x1a\x45\xdf\xa3'
+    try:
+        with open(path, 'rb') as f:
+            return f.read(4) == b'\x1a\x45\xdf\xa3'
+    except OSError:
+        return False
 
 
 def finalize(job_id):
@@ -1142,6 +1145,11 @@ def finalize(job_id):
         return _fail_final(job_id, 'original introuvable')
     if st.st_size != j['src_size'] or int(st.st_mtime) != j['src_mtime']:
         return _fail_final(job_id, 'original modifie pendant l encodage')
+    # un fichier troue a souvent la bonne duree : le resultat passerait les controles et l'original serait efface
+    from . import pretest
+    why = pretest.holes_reason(src, st)
+    if why:
+        return _fail_final(job_id, why)
     if not _is_mkv(staged):
         return _fail_final(job_id, 'le resultat recu n est pas un fichier Matroska')
     a, b = library.ffprobe(src), library.ffprobe(staged)
@@ -1149,7 +1157,6 @@ def finalize(job_id):
         return _fail_final(job_id, 'fichier illisible par ffprobe')
     sa, sb = library.summarize(a), library.summarize(b)
     if abs(sa['duration'] - sb['duration']) > s['tolerance_s']:
-        from . import pretest
         why = sb['duration'] < sa['duration'] and pretest.truncated(src, sa['duration'], sb['duration'],
                                                                      s['tolerance_s'])
         return _fail_final(job_id, why or 'duree differente (%.1f s -> %.1f s)' % (sa['duration'], sb['duration']))

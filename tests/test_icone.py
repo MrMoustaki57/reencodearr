@@ -104,7 +104,7 @@ finally:
 with open(os.path.join(TMP, 'tray.ps1'), 'rb') as f:
     raw = f.read()
 assert raw.startswith(b'\xef\xbb\xbf') and raw[3:].decode('utf-8') == agent.TRAY_PS1, 'BOM pour PowerShell 5.1'
-icacls = [r for r in runs if r[0] == 'icacls']
+icacls = [r for r in runs if r[0].endswith('icacls.exe')]
 assert icacls and icacls[0][1] == os.path.join(TMP, 'control') and icacls[0][-1] == '*S-1-5-32-545:(OI)(CI)M', runs
 assert os.path.isdir(os.path.join(TMP, 'control'))
 runs = [r for r in runs if r[0] == 'powershell.exe']

@@ -438,6 +438,13 @@ E-AC3. Réglage : Paramètres → Encodage, « Ajouter une piste audio compatibl
 La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
 fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
 
+### Hub 1.46.3 / agent 1.18.4 : contrôles et droits plus stricts
+
+- Le corps de toutes les requêtes est borné, un nombre démesuré reçoit une erreur 400, et un résultat qui n'est pas un MKV est refusé avant d'être ouvert.
+- Une machine qui se réinstalle avec sa commande réutilisable repart avec un seul jeton valable.
+- La base et ses copies ne sont lisibles que par le compte du hub ; les clés n'apparaissent plus dans le journal des accès.
+- Windows : seuls SYSTEM et les administrateurs peuvent écrire dans `C:\ProgramData\Reencodearr-agent` (sauf `control`, utilisé par l'icône) et lire `config.json`. L'agent règle ces droits à son démarrage.
+
 ### Hub 1.46.2 / agent 1.18.3 : un jeu se reconnaît à son usage de la carte
 
 - Une application en plein écran n'est plus prise pour un jeu si elle ne fait pas travailler la carte. L'icône mesure la part du moteur 3D utilisée par ce programme : il faut 25 % ou plus dans deux des trois dernières mesures, prises toutes les 5 s. Une photo dans FastStone ou une capture d'écran ne suspend donc plus l'encodage. Une fois reconnu, le jeu le reste tant qu'il est en plein écran.

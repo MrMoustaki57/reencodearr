@@ -48,7 +48,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.18.3'
+VERSION = '1.18.4'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -2157,7 +2157,7 @@ def ensure_tray():
     control = os.path.join(CFG['dir'], 'control')
     os.makedirs(control, exist_ok=True)
     try:    # les utilisateurs du PC (S-1-5-32-545) peuvent y deposer leurs demandes, et seulement la
-        subprocess.run(['icacls', control, '/grant', '*S-1-5-32-545:(OI)(CI)M'], capture_output=True, timeout=60)
+        subprocess.run([icacls_path(), control, '/grant', '*S-1-5-32-545:(OI)(CI)M'], capture_output=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as e:
         log('icone : droits du dossier control : %s' % e)
     ps = stop_old + ("$a = New-ScheduledTaskAction -Execute '%s' -Argument '%s'; "
@@ -2984,6 +2984,88 @@ def check_hub(url):
     return None
 
 
+# ------------------------------------------------------------------ droits du dossier de l'agent (Windows)
+SYSTEM_SID, ADMINS_SID, USERS_SID = '*S-1-5-18', '*S-1-5-32-544', '*S-1-5-32-545'
+PRIVATE_FILES = ('config.json', 'boot.ps1')     # jeton de l'agent, commande reutilisable
+
+
+def icacls_path():
+    return os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'icacls.exe')
+
+
+def _icacls(path, *args):
+    p = subprocess.run([icacls_path(), path] + list(args), capture_output=True, text=True, encoding='utf-8',
+                       errors='replace', timeout=60)
+    if p.returncode != 0:
+        raise OSError('icacls %s : code %d' % (os.path.basename(path), p.returncode))
+    return p.stdout
+
+
+def managed_dir(d):
+    """Dossier cree par la commande d'installation Windows, agent lance avec des droits d'administrateur."""
+    if os.name != 'nt':
+        return False
+    want = os.path.join(os.environ.get('ProgramData', r'C:\ProgramData'), 'Reencodearr-agent')
+    if os.path.normcase(os.path.abspath(d)) != os.path.normcase(want):
+        return False
+    import ctypes
+    return bool(ctypes.windll.shell32.IsUserAnAdmin())
+
+
+def _tree(d):
+    """Fichiers et dossiers sous d, sans jamais suivre un lien (ses droits ne sont pas les notres)."""
+    for e in os.scandir(d):
+        if e.is_symlink() or e.is_junction():
+            log('droits : lien ignore : %s' % e.path)
+            continue
+        yield e.path
+        if e.is_dir(follow_symlinks=False):
+            yield from _tree(e.path)
+
+
+def protect_private(path):
+    _icacls(path, '/inheritance:r', '/grant:r', SYSTEM_SID + ':F', ADMINS_SID + ':F')
+
+
+def protect_dir(d):
+    """Seuls SYSTEM et les administrateurs ecrivent dans le dossier de l'agent, qui tourne en compte SYSTEM. Les
+    utilisateurs lisent l'etat affiche par l'icone et deposent leurs demandes dans control\\ (voir ensure_tray)."""
+    try:
+        if not managed_dir(d):
+            return False
+        if '(I)' in _icacls(d):         # droits herites de ProgramData : a remplacer, une seule fois
+            _icacls(d, '/setowner', ADMINS_SID)
+            _icacls(d, '/inheritance:r', '/grant:r', SYSTEM_SID + ':(OI)(CI)F', ADMINS_SID + ':(OI)(CI)F',
+                    USERS_SID + ':(OI)(CI)RX')
+            for p in _tree(d):
+                try:
+                    _icacls(p, '/setowner', ADMINS_SID)
+                    _icacls(p, '/reset')
+                except (OSError, subprocess.SubprocessError) as e:
+                    log('droits : %s' % e)
+            log('droits du dossier de l agent mis a jour')
+        for n in PRIVATE_FILES:
+            if os.path.isfile(os.path.join(d, n)):
+                protect_private(os.path.join(d, n))
+        return True
+    except Exception as e:      # jamais d'agent arrete pour une question de droits
+        log('droits du dossier de l agent : %s' % e)
+        return False
+
+
+def write_private(path, text):
+    """Fichier lisible par le seul compte de l'agent, des sa creation."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        try:
+            os.chmod(path, 0o600)
+            if managed_dir(os.path.dirname(path)):
+                protect_private(path)
+        except (OSError, subprocess.SubprocessError) as e:
+            log('droits de %s : %s' % (os.path.basename(path), e))
+        f.write(text)
+
+
 def save_config(**changes):
     """Ecrit config.json d'un coup (fichier temporaire puis renommage) : jamais de configuration a moitie ecrite."""
     path = os.path.join(CFG['dir'], 'config.json')
@@ -2991,12 +3073,7 @@ def save_config(**changes):
         conf = json.load(f)
     conf.update(changes)
     tmp = path + '.new'
-    with open(tmp, 'w') as f:
-        json.dump(conf, f)
-    try:
-        os.chmod(tmp, 0o600)
-    except OSError:
-        pass
+    write_private(tmp, json.dumps(conf))
     os.replace(tmp, path)
 
 
@@ -3242,6 +3319,7 @@ def cmd_run(a):
     CFG.update(json.load(open(os.path.join(a.dir, 'config.json'))))
     CFG['dir'] = a.dir
     STATE['local_pause'] = bool(CFG.get('local_pause'))
+    protect_dir(a.dir)
     log('agent %s demarre (hub %s)%s' % (VERSION, CFG['hub'], ', en pause sur ce PC' if STATE['local_pause'] else ''))
     threading.Thread(target=heartbeat_loop, daemon=True).start()
     threading.Thread(target=game_loop, daemon=True, name='games').start()
@@ -3272,12 +3350,7 @@ def cmd_register(a):
         sys.exit('Enregistrement refuse : %s' % e.read().decode()[:200])
     os.makedirs(a.dir, exist_ok=True)
     path = os.path.join(a.dir, 'config.json')
-    with open(path, 'w') as f:
-        json.dump({'hub': CFG['hub'], 'token': res['token'], 'name': res['name'], 'ffmpeg': a.ffmpeg}, f)
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    write_private(path, json.dumps({'hub': CFG['hub'], 'token': res['token'], 'name': res['name'], 'ffmpeg': a.ffmpeg}))
     print('Enregistre sous le nom %s' % res['name'])
 
 

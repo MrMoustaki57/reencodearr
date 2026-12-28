@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(ROOT, 'agent'))
 import agent  # noqa: E402
 
 D = os.path.join(os.environ['ProgramData'], 'Reencodearr-agent')
-USER, PW = 'rh-test', 'Aa1!' + secrets.token_hex(8)
+USER, PW = 'rh-test', 'Aa1!' + secrets.token_hex(4)     # 14 caracteres au plus : au-dela, « net user » demande confirmation
 
 
 def as_user(code):

@@ -441,6 +441,7 @@ fichiers étaient refusés à la vérification (« langues audio differentes »)
 ### Hub 1.46.1 / agent 1.18.2 : une capture d'écran n'est plus un jeu
 
 - L'Outil Capture d'écran de Windows couvre tout l'écran : l'agent le prenait pour un jeu et suspendait l'encodage. Il est maintenant ignoré, comme les autres outils de capture, les éléments de Windows (recherche, menu Démarrer, écran de verrouillage) et les logiciels de bureau à distance.
+- Carte partagée : l'agent attend maintenant que la carte soit libre depuis 3 min (15 s avant) pour la reprendre. Entre deux retouches rapprochées de Freyja, il reprenait puis rendait la carte, et un encodage aurait recommencé du début à chaque fois.
 
 ### Hub 1.46.0 : page Paramètres rangée par rubriques
 

@@ -823,7 +823,7 @@ class GameGuard:
 # programme. La source reste sur place : l'encodage repart du debut, sans nouveau telechargement, quand la carte est
 # libre. Au-dela de GAME_GIVE_UP_S, le fichier est rendu au hub sans tentative perdue.
 CARD_EVERY_S = 5
-CARD_LINGER_S = 15
+CARD_LINGER_S = 180             # Freyja enchaine des retouches courtes : reprendre entre deux ferait tout recommencer
 CARD_SETTLE_S = 30              # ffmpeg reserve sa memoire dans ses premieres secondes
 CARD_OWN_MAX_MB = 2500          # un encodage 4K reste en dessous : le surplus est a un autre programme
 CARDS = {}                      # GPU pris -> {'mb', 'seen'}

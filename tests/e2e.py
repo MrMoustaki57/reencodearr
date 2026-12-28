@@ -308,7 +308,8 @@ def main():
 
     print('Concurrence : deux machines, 8 episodes')
     for i in range(1, 9):
-        make_video(os.path.join(LIB, 'ShowD', 'Season 1', 'ShowD.S01E0%d.WEB.H264-GRP.mkv' % i), seconds=40)
+        make_video(os.path.join(LIB, 'ShowD', 'Season 1', 'ShowD.S01E0%d.WEB.H264-GRP.mkv' % i), seconds=60,
+                   size='1280x720')     # assez long, meme sur une machine rapide : sinon un host finit les 8 seul en 9 s
     api('PUT', '/api/settings', {'lease_s': 12})
     r = api('POST', '/api/actions', {'action': 'encode', 'series': ['ShowD']})
     check(r['enqueued'] == 8, '8 episodes en file')

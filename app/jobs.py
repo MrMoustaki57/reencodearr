@@ -10,7 +10,7 @@ import sqlite3
 import threading
 import time
 
-from . import bandwidth, config, db, disks, journal, library, naming, vmaf
+from . import bandwidth, config, damaged, db, disks, journal, library, naming, vmaf
 
 _verify_q = queue.Queue()
 ACTIVE_SQL = "('" + "','".join(config.ACTIVE) + "')"
@@ -95,7 +95,7 @@ def _batch_for(series):
 def enqueue(series_names, retry_bad=False):
     """Met en file tous les episodes non HEVC. L'index unique empeche tout doublon, meme concurrent."""
     rep = {'enqueued': 0, 'already_hevc': 0, 'already_modern': 0, 'skipped_compact': 0, 'skipped_bad': 0,
-           'already_queued': 0, 'not_probed': 0, 'never': 0}
+           'already_queued': 0, 'not_probed': 0, 'never': 0, 'held': 0}
     kept = config.kept_codecs(db.get_settings())
     for name in series_names:
         with db.tx():       # une transaction par serie : une ecriture sur le disque au lieu d'une par episode
@@ -108,6 +108,7 @@ def _enqueue_group(name, kept, retry_bad, rep):
     if group_mode(name) == 'never':
         rep['never'] += 1
         return
+    held = damaged.blocker(name)
     for e in db.q('SELECT path,size,mtime,codec,bad,probe,issues FROM episodes WHERE series=? ORDER BY path', (name,)):
         if e['probe'] is None:
             rep['not_probed'] += 1
@@ -117,6 +118,9 @@ def _enqueue_group(name, kept, retry_bad, rep):
             continue
         if e['codec'] in kept:      # av1 (sauf option AV1 -> HEVC), vp9 : le HEVC les agrandirait
             rep['already_modern'] += 1
+            continue
+        if held(e['path']):
+            rep['held'] += 1
             continue
         if not retry_bad and any(i.get('src') == 'skip' for i in json.loads(e['issues'] or '[]')):
             rep['skipped_compact'] += 1             # deja essaye : l'encodage ne faisait pas gagner de place
@@ -150,6 +154,9 @@ def enqueue_file(path):
         return None, 'codec deja compact (%s) : laisse tel quel' % e['codec']
     if not e['codec'] or e['bad']:
         return None, 'fichier marque defectueux'
+    held = damaged.blocker(e['series'])(path)
+    if held:
+        return None, held
     try:
         with db.tx():
             batch = _batch_for(e['series'])
@@ -224,7 +231,7 @@ def retry_job(job_id, front=False):
     if not j or j['status'] not in ('failed', 'canceled', 'skipped') or group_mode(j['series']) == 'never':
         return False
     e = db.one('SELECT size,mtime FROM episodes WHERE path=?', (j['path'],))
-    if not e:
+    if not e or damaged.blocker(j['series'])(j['path']):
         return False
     keep = [i for i in json.loads(db.one('SELECT issues FROM episodes WHERE path=?', (j['path'],))['issues'])
             if i.get('src') not in ('encode', 'skip')]
@@ -839,9 +846,9 @@ def _fail(job_id, host_id, reason, final, token, requeue=False, skip=False):
 # ------------------------------------------------------------------ echecs (onglet Echecs)
 # cause -> (libelle, conseil, motifs cherches dans le message d'erreur) ; la premiere cause qui correspond gagne
 CAUSES = [
-    ('damaged', 'Source abîmée : à retélécharger', "Le fichier d'origine est abîmé (son qui s'arrête avant la fin, "
-     "fichier plus court qu'annoncé, illisible). Relancer ne changera rien : supprimez le fichier dans Sonarr / Radarr "
-     "et lancez une recherche pour le retélécharger, puis écartez la ligne.",
+    ('damaged', 'Source abîmée : à remplacer', "Le fichier d'origine est abîmé (son qui s'arrête avant la fin, "
+     "fichier plus court qu'annoncé, illisible). Relancer ne changera rien. Il est signalé à Leanarr, qui choisit une "
+     "autre version et le remplace ; le hub contrôle ensuite le nouveau fichier.",
      # image d'origine illisible au decodage (ALF S02 : « Invalid NAL unit », « broken header »)
      ('source abimee', 'invalid nal unit', 'broken header', 'missing mandatory atoms', 'decode error rate',
       'invalid frame dimensions 0x0')),
@@ -1266,58 +1273,6 @@ def replace_file(src, staged, target, mode, quarantine_to):
     else:
         os.replace(tmp, target)
         os.remove(src)
-
-
-# ------------------------------------------------------------------ episodes (et films) defectueux
-def remove_bad(series_names, mode):
-    """Retire les episodes marques mauvais (quarantaine ou suppression). Retourne [(chemin)]."""
-    paths = [e['path'] for name in series_names
-             for e in db.q('SELECT path FROM episodes WHERE series=? AND bad=1', (name,))]
-    return remove_paths(paths, mode)
-
-
-def remove_paths(paths, mode):
-    """Retire ces fichiers de la bibliotheque (quarantaine ou suppression), sauf s'ils sont en cours de traitement.
-    Renvoie les chemins retires."""
-    removed = []
-    for path in paths:
-        if db.one('SELECT 1 FROM jobs WHERE path=? AND status IN %s' % ACTIVE_SQL, (path,)):
-            continue
-        src = library.abs_path(path)
-        if os.path.exists(src):
-            if mode == 'delete':
-                os.remove(src)
-            else:
-                dest = library.quarantine_dest(path, 'mauvais')
-                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                shutil.move(src, dest)
-        db.run('DELETE FROM episodes WHERE path=?', (path,))
-        removed.append(path)
-    return removed
-
-
-def redownload(ids, mode):
-    """Bouton « Retelecharger » de l'onglet Echecs (hub 1.42.0) : source abimee retiree de la bibliotheque (en
-    quarantaine par defaut), ligne d'echec ecartee. Sonarr / Radarr relisent ensuite le dossier et cherchent une autre
-    version (un episode sans fichier est toujours recherche, meme avec le profil « Reencodage protege »).
-    Renvoie ({groupe: [noms de fichiers retires]}, {chemin: raison du refus})."""
-    out, refused = {}, {}
-    for i in ids:
-        j = db.one("SELECT * FROM jobs WHERE id=? AND status='failed'", (int(i),))
-        if not j:
-            continue
-        if not db.one('SELECT 1 FROM episodes WHERE path=?', (j['path'],)):
-            refused[j['path']] = 'fichier deja absent de la bibliotheque'
-            continue
-        if hardlinked(j['path']):
-            refused[j['path']] = 'fichier encore partage par un torrent (lien physique) : rien retire'
-            continue
-        if not remove_paths([j['path']], mode):
-            refused[j['path']] = 'fichier en cours de traitement'
-            continue
-        db.run("UPDATE jobs SET dismissed=1 WHERE path=? AND status='failed'", (j['path'],))
-        out.setdefault(j['series'], []).append(j['path'].rsplit('/', 1)[-1])
-    return out, refused
 
 
 def quarantine_info():

@@ -290,21 +290,16 @@ def main():
     check(series_by('ShowA')['hevc'] == 3 and movie_by('ShowA')['hevc'] == 0, 'film homonyme non touche par l encodage de la serie')
     api('POST', '/api/actions', {'action': 'scan', 'kind': 'movie', 'series': ['FilmD (2022)'], 'level': 'quick'})
     check(wait(lambda: movie_by('FilmD (2022)')['bad'] == 1 and not movie_by('FilmD (2022)')['scan']), 'film casse detecte par le scan')
-    res = api('POST', '/api/actions', {'action': 'delete_bad', 'kind': 'movie', 'series': ['FilmD (2022)'], 'confirm': True})
-    check(res['removed'] == 1 and os.path.isfile(os.path.join(FILMS, '.quarantaine', 'mauvais', 'FilmD (2022)', 'FilmD.2022.WEB.H264-GRP.mkv')),
-          'film casse mis dans la quarantaine des films')
-    check(movie_by('FilmD (2022)') is None, 'film retire de la liste')
-    check(api('GET', '/api/settings')['quarantine']['files'] == 1, 'quarantaine des films comptee dans les parametres')
+    res = api('POST', '/api/actions', {'action': 'hand_over', 'kind': 'movie', 'series': ['FilmD (2022)']})
+    check(res['reported'] == 1 and os.path.isfile(os.path.join(FILMS, 'FilmD (2022)', 'FilmD.2022.WEB.H264-GRP.mkv')),
+          'film casse signale a Leanarr, toujours en place')
     api('POST', '/api/actions', {'action': 'unmonitor', 'kind': 'movie', 'series': ['FilmA (2020)']}, expect=400)
 
-    print('Suppression des mauvais episodes')
-    api('POST', '/api/actions', {'action': 'delete_bad', 'series': ['ShowC']}, expect=400)
-    res = api('POST', '/api/actions', {'action': 'delete_bad', 'series': ['ShowC'], 'confirm': True})
-    check(res['removed'] == 1 and res['mode'] == 'quarantine', 'episode casse retire en quarantaine')
-    check(os.path.exists(os.path.join(LIB, '.quarantaine', 'mauvais', 'ShowC', 'Season 1', os.listdir(
-        os.path.join(LIB, '.quarantaine', 'mauvais', 'ShowC', 'Season 1'))[0])), 'fichier retrouve en quarantaine')
-    check(not os.listdir(os.path.join(LIB, 'ShowC', 'Season 1')), 'plus dans la bibliotheque')
-    api('DELETE', '/api/quarantine', expect=400)
+    print('Mauvais episodes confies a Leanarr')
+    res = api('POST', '/api/actions', {'action': 'hand_over', 'series': ['ShowC']})
+    check(res['reported'] == 1 and any('ShowC' in x['path'] for x in api('GET', '/api/damaged')['items']),
+          'episode casse dans la liste de Leanarr')
+    check(len(os.listdir(os.path.join(LIB, 'ShowC', 'Season 1'))) == 1, 'episode casse toujours en place')
 
     print('Concurrence : deux machines, 8 episodes')
     for i in range(1, 9):

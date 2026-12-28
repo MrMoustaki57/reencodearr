@@ -1,6 +1,5 @@
-"""Client Sonarr minimal (API v3) : affiches et relance de recherche apres suppression."""
+"""Client Sonarr minimal (API v3) : affiches, identifiants et fin du suivi."""
 import json
-import re
 import time
 import urllib.request
 
@@ -73,34 +72,6 @@ def test():
     if st.get('appName') and st['appName'].lower() != 'sonarr':
         raise SonarrError('cette adresse repond comme %s, pas comme Sonarr' % st['appName'])
     return {'version': st.get('version'), 'series': len(series_list(0))}
-
-
-SE = re.compile(r'S(\d{1,3})E(\d{1,4})', re.I)
-
-
-def season_episode(filename):
-    m = SE.search(filename)
-    return (int(m.group(1)), int(m.group(2))) if m else None
-
-
-def rescan_and_search(folder, removed_names):
-    """Apres suppression locale : rescan de la serie, puis EpisodeSearch des episodes devenus sans fichier."""
-    s = find_series(folder)
-    if not s:
-        return {'ok': False, 'msg': 'serie introuvable dans Sonarr'}
-    wanted = {season_episode(n) for n in removed_names if season_episode(n)}
-    cmd = _req('/api/v3/command', 'POST', {'name': 'RescanSeries', 'seriesId': s['id']})
-    for _ in range(45):
-        time.sleep(2)
-        st = _req('/api/v3/command/%d' % cmd['id'])
-        if st.get('status') in ('completed', 'failed', 'aborted'):
-            break
-    eps = _req('/api/v3/episode?seriesId=%d' % s['id'])
-    ids = [e['id'] for e in eps if (e['seasonNumber'], e['episodeNumber']) in wanted
-           and not e.get('hasFile') and e.get('monitored')]
-    if ids:
-        _req('/api/v3/command', 'POST', {'name': 'EpisodeSearch', 'episodeIds': ids})
-    return {'ok': True, 'searched': len(ids), 'asked': len(wanted)}
 
 
 # ------------------------------------------------------------------ fin de reencodage -> fin du suivi

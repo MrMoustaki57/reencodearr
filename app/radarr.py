@@ -85,25 +85,6 @@ def test():
     return {'version': st.get('version'), 'movies': len(movie_list(0) or [])}
 
 
-def rescan_and_search(folder):
-    """Apres suppression locale : rescan du film, puis recherche s'il est surveille et n'a plus de fichier."""
-    m = find_movie(folder)
-    if not m:
-        return {'ok': False, 'msg': 'film introuvable dans Radarr'}
-    cmd = _req('/api/v3/command', 'POST', {'name': 'RescanMovie', 'movieId': m['id']})
-    for _ in range(45):
-        time.sleep(2)
-        st = _req('/api/v3/command/%d' % cmd['id'])
-        if st.get('status') in ('completed', 'failed', 'aborted'):
-            break
-    full = _req('/api/v3/movie/%d' % m['id'])
-    _cache['t'] = 0
-    if full.get('hasFile') or not full.get('monitored'):
-        return {'ok': True, 'searched': 0}
-    _req('/api/v3/command', 'POST', {'name': 'MoviesSearch', 'movieIds': [m['id']]})
-    return {'ok': True, 'searched': 1}
-
-
 def unmonitor_movie(folder):
     """Passe le film en 'non surveille' dans Radarr. Retourne (resultat, message)."""
     m = find_movie(folder)

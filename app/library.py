@@ -156,7 +156,7 @@ def refresh():
     # fichier. OR IGNORE : un encodage termine pendant le parcours a pu enregistrer le meme fichier entre-temps.
     with db.tx() as c:
         c.executemany('INSERT OR IGNORE INTO episodes(path,series,size,mtime) VALUES(?,?,?,?)', new)
-        c.executemany("UPDATE episodes SET size=?,mtime=?,probe=NULL,codec=NULL,bad=0,issues='[]' WHERE path=?", changed)
+        c.executemany("UPDATE episodes SET size=?,mtime=?,probe=NULL,codec=NULL,bad=0,issues='[]',holes=NULL WHERE path=?", changed)
         c.executemany('DELETE FROM episodes WHERE path=?', gone)
 
 

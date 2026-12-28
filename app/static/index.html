@@ -91,7 +91,7 @@
         <button class="btn small primary" data-act="encode">Encoder en HEVC</button>
         <button class="btn small" data-act="cancel">Annuler les encodages</button>
         <button class="btn small" data-act="unmonitor">Arrêter le suivi Sonarr</button>
-        <button class="btn small danger" data-act="delete_bad">Supprimer les défectueux</button>
+        <button class="btn small" data-act="hand_over" title="Signale les fichiers défectueux à Leanarr, qui choisit une autre version et les remplace">Confier les défectueux à Leanarr</button>
         <div class="grow"></div>
         <button class="btn small" id="selNone2">Désélectionner</button>
       </div>
@@ -115,6 +115,7 @@
         <span id="failInfo" class="muted"></span>
       </div>
       <div id="failList"></div>
+      <div id="damagedList"></div>
     </section>
 
     <section id="tab-hosts" hidden>

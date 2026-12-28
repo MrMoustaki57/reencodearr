@@ -20,7 +20,6 @@ DEFAULTS = {
                 # GPU AMD (VAAPI sous Linux, AMF sous Windows ; agent >= 1.9.0) : QP constant
                 'amd_qp': 24},
     'replace_mode': 'replace',        # replace = supprime l'original ; quarantine = le garde dans .quarantaine
-    'bad_delete_mode': 'quarantine',  # delete | quarantine
     'rename': {'enabled': True, 'strip_tag': True, 'pad3': False},
     'tolerance_s': 2.0,
     'min_gain_pct': 5,
@@ -123,6 +122,12 @@ CREATE TABLE IF NOT EXISTS api_requests(
   id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, arr_id INTEGER NOT NULL, path TEXT NOT NULL, title TEXT,
   status TEXT NOT NULL, created REAL, decided REAL, note TEXT DEFAULT '', job_id INTEGER);
 CREATE INDEX IF NOT EXISTS api_requests_status ON api_requests(status, id);
+CREATE TABLE IF NOT EXISTS damaged(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, series TEXT NOT NULL, size INTEGER, mtime INTEGER,
+  defect TEXT NOT NULL, share REAL, detail TEXT, probe TEXT, status TEXT NOT NULL, found REAL, updated REAL,
+  hold_until REAL, new_arr_id INTEGER, new_name TEXT, last_check TEXT, bad_files TEXT DEFAULT '[]');
+CREATE UNIQUE INDEX IF NOT EXISTS damaged_live ON damaged(path) WHERE status IN ('open','replacing','checking');
+CREATE INDEX IF NOT EXISTS damaged_series ON damaged(series, status);
 """
 
 
@@ -176,6 +181,9 @@ def init(path):
         _conn.execute('ALTER TABLE jobs ADD COLUMN src_codec TEXT')
     if 'trial' not in {r[1] for r in _conn.execute('PRAGMA table_info(jobs)')}:       # hub 1.45.0 : essai en pause
         _conn.execute('ALTER TABLE jobs ADD COLUMN trial INTEGER DEFAULT 0')
+    if 'holes' not in {r[1] for r in _conn.execute('PRAGMA table_info(episodes)')}:   # hub 1.48.0 : toute la bibliotheque
+        _conn.execute('ALTER TABLE episodes ADD COLUMN holes REAL')     # NULL : pas encore regarde ; sinon part vide
+    _conn.execute('CREATE INDEX IF NOT EXISTS ep_holes ON episodes(path) WHERE holes IS NULL')
     _conn.execute('CREATE INDEX IF NOT EXISTS jobs_out ON jobs(out_path) WHERE out_path IS NOT NULL')
     if 'ip' not in {r[1] for r in _conn.execute('PRAGMA table_info(sessions)')}:   # hub 1.21.0 : sessions ouvertes
         for col in ('ip TEXT', 'agent TEXT', 'created REAL', 'last_seen REAL'):

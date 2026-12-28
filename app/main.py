@@ -5,7 +5,6 @@ import logging
 import os
 import re
 import shlex
-import threading
 import time
 from contextlib import asynccontextmanager
 
@@ -14,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import agents, arrguard, backup, bandwidth, config, db, disks, jobs, journal, library, metrics, notify, posters, pretest, publicapi, radarr, retry, security, sonarr, space, truenas, vmaf, wake
+from . import agents, arrguard, backup, bandwidth, config, damaged, db, disks, jobs, journal, library, metrics, notify, posters, pretest, publicapi, radarr, retry, security, sonarr, space, truenas, vmaf, wake
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AGENT_FILE = os.path.join(os.path.dirname(HERE), 'agent', 'agent.py')
@@ -66,6 +65,7 @@ async def lifespan(app):
     pretest.start_background()
     wake.start_background()
     publicapi.start_background()
+    damaged.start_background()
     yield
     try:                    # arret du hub : les annonces Jellyfin groupees en attente partent quand meme
         await asyncio.wait_for(asyncio.to_thread(bandwidth.flush_refresh, None, True), 30)
@@ -161,7 +161,7 @@ def reader(request: Request):
 
 
 def writer(request: Request):
-    """POST /api/v1/requests : cle d'API ecriture seulement (pas la cle lecture, pas la session web : une page
+    """POST /api/v1/requests et /api/v1/damaged/... : cle d'API ecriture seulement (pas la cle lecture, pas la session web : une page
     piegee ne peut pas deposer de demande au nom de l'utilisateur connecte)."""
     kind = publicapi.key_kind(publicapi.given_key(request))
     if kind == 'write':
@@ -595,7 +595,7 @@ def _action(b, user):
     keys = [library.movie_key(n) for n in shown] if movie else shown
     what = 'film(s)' if movie else 'serie(s)'
     arr, arr_name = (radarr, 'Radarr') if movie else (sonarr, 'Sonarr')
-    if act not in ('scan', 'encode', 'cancel', 'delete_bad', 'unmonitor'):
+    if act not in ('scan', 'encode', 'cancel', 'hand_over', 'unmonitor'):
         journal.error('action', 'action inconnue recue de %s : %r' % (user, act))
         raise HTTPException(400, 'action inconnue : %r' % (act,))
     journal.info('action', '%s : %s sur %d %s : %s' % (user, act, len(shown), what, ', '.join(shown[:5]) + ('...' if len(shown) > 5 else '')))
@@ -609,7 +609,7 @@ def _action(b, user):
         while library.probe_pending():
             pass
         rep = jobs.enqueue(keys, retry_bad=bool(b.get('retry_bad')))
-        journal.info('queue', 'mise en file : %(enqueued)d ajoute(s), %(already_hevc)d deja HEVC, %(already_modern)d AV1/VP9 ignore(s), %(skipped_compact)d deja compact(s), %(skipped_bad)d defectueux ignore(s), %(already_queued)d deja en file, %(not_probed)d pas encore analyse(s)' % rep)
+        journal.info('queue', 'mise en file : %(enqueued)d ajoute(s), %(already_hevc)d deja HEVC, %(already_modern)d AV1/VP9 ignore(s), %(skipped_compact)d deja compact(s), %(skipped_bad)d defectueux ignore(s), %(already_queued)d deja en file, %(not_probed)d pas encore analyse(s), %(held)d abime(s) suivi(s) par Leanarr' % rep)
         return rep
     if act == 'unmonitor':
         if not arr.configured():
@@ -633,35 +633,10 @@ def _action(b, user):
         n = jobs.cancel_series(keys)
         journal.info('queue', 'annulation : %d fichier(s) retire(s) de la file (les encodages en cours sont arretes)' % n)
         return {'canceled': n}
-    if act == 'delete_bad':
-        if not b.get('confirm'):
-            raise HTTPException(400, 'confirmation requise')
-        mode = db.get_settings()['bad_delete_mode']
-        removed = {}
-        for n, k in zip(shown, keys):
-            for p in jobs.remove_bad([k], mode):
-                removed.setdefault(n, []).append(os.path.basename(p))
-        res = {'removed': sum(len(v) for v in removed.values()), 'mode': mode, 'sonarr': None, 'radarr': None}
-        for n, files in removed.items():
-            journal.info('action', 'fichiers defectueux retires (%s) de %s : %s' % (mode, n, ', '.join(files[:6])))
-        if arr.configured() and removed:
-            src = arr_name.lower()
-
-            def relaunch():
-                for n, files in removed.items():
-                    try:
-                        r = radarr.rescan_and_search(n) if movie else sonarr.rescan_and_search(n, files)
-                        if not r.get('ok'):
-                            journal.warn(src, '%s : %s' % (n, r.get('msg')))
-                        elif movie:
-                            journal.info(src, '%s : rescan fait%s' % (n, ', recherche lancee' if r.get('searched') else ' (rien a rechercher)'))
-                        else:
-                            journal.info(src, '%s : rescan fait, recherche lancee pour %s episode(s) sur %s' % (n, r.get('searched'), r.get('asked')))
-                    except Exception as e:
-                        journal.error(src, '%s : %s' % (n, e))
-            threading.Thread(target=relaunch, daemon=True).start()
-            res[src] = 'rescan puis recherche lances'
-        return res
+    if act == 'hand_over':
+        n = damaged.hand_over_bad(keys)
+        journal.info('action', '%s confie %d fichier(s) defectueux a Leanarr' % (user, n))
+        return {'reported': n}
     raise HTTPException(400, 'action inconnue')
 
 
@@ -785,39 +760,29 @@ async def failures_dismiss(request: Request, user=Depends(ui)):
     return {'dismissed': n}
 
 
-@app.post('/api/failures/redownload')
-async def failures_redownload(request: Request, user=Depends(ui)):
-    """Sources abimees : retirees (quarantaine ou suppression selon le reglage), puis Sonarr / Radarr relisent le
-    dossier et recherchent une autre version. Demande une confirmation."""
-    b = await _json(request)
-    ids = _failure_ids(b)
-    if not b.get('confirm'):
-        raise HTTPException(400, 'confirmation requise')
-    mode = db.get_settings()['bad_delete_mode']
-    removed, refused = jobs.redownload(ids, mode)
-    for key, files in removed.items():
-        journal.info('action', '%s : source(s) abimee(s) retiree(s) (%s) pour retelechargement, demande de %s : %s' % (
-            library.display(key), mode, user, ', '.join(files[:6])))
-    res = {'removed': sum(len(v) for v in removed.values()), 'mode': mode, 'refused': refused, 'search': {}}
+@app.post('/api/failures/hand_over')
+async def failures_hand_over(request: Request, user=Depends(ui)):
+    """Fichiers confies a Leanarr : signales dans la liste, rien n'est retire ni demande a Sonarr / Radarr."""
+    ids = _failure_ids(await _json(request))
+    n = await run_in_threadpool(damaged.hand_over_failures, ids)
+    journal.info('action', '%s confie %d fichier(s) abime(s) a Leanarr' % (user, n))
+    return {'reported': n}
 
-    def relaunch():
-        for key, files in removed.items():
-            movie, name = library.is_movie(key), library.display(key)
-            arr, src = (radarr, 'radarr') if movie else (sonarr, 'sonarr')
-            if not arr.configured():
-                journal.warn(src, '%s : %s non configure, recherche a lancer a la main' % (name, src.capitalize()))
-                continue
-            try:
-                r = radarr.rescan_and_search(name) if movie else sonarr.rescan_and_search(name, files)
-                if not r.get('ok'):
-                    journal.warn(src, '%s : %s' % (name, r.get('msg')))
-                else:
-                    journal.info(src, '%s : recherche lancee pour %s fichier(s)' % (name, r.get('searched')))
-            except Exception as e:
-                journal.error(src, '%s : recherche impossible : %s' % (name, e))
-    if removed:
-        threading.Thread(target=relaunch, daemon=True, name='redownload').start()
-    return res
+
+# ------------------------------------------------------------------ fichiers abimes suivis avec Leanarr
+@app.get('/api/damaged')
+def damaged_list(user=Depends(ui)):
+    return {'items': damaged.listing(), 'library': damaged.library_progress()}
+
+
+@app.post('/api/damaged/{did}/ignore')
+def damaged_ignore(did: int, user=Depends(ui)):
+    try:
+        v = damaged.ignore(did)
+    except damaged.DamagedError as e:
+        raise _req_error(e)
+    journal.info('action', '%s ecarte %s de la liste des fichiers abimes' % (user, v['path']))
+    return v
 
 
 # ------------------------------------------------------------------ statistiques
@@ -1034,6 +999,46 @@ def v1_request(rid: int, who=Depends(reader)):
     return publicapi.request_view(r)
 
 
+@app.get('/api/v1/damaged')
+def v1_damaged(request: Request, who=Depends(reader)):
+    st = request.query_params.get('status') or None
+    if st not in (None, 'all') + damaged.STATUSES:
+        raise HTTPException(400, 'status : all, ' + ', '.join(damaged.STATUSES))
+    return damaged.listing(st)
+
+
+@app.get('/api/v1/damaged/{did}')
+def v1_damaged_one(did: int, who=Depends(reader)):
+    try:
+        return damaged.view(did)
+    except damaged.DamagedError as e:
+        raise _req_error(e)
+
+
+@app.post('/api/v1/damaged/{did}/replacing')
+def v1_damaged_replacing(did: int, who=Depends(writer)):
+    """Leanarr s'occupe de ce fichier : plus de reencodage pendant 48 h (rappeler pour prolonger)."""
+    try:
+        return damaged.replacing(did)
+    except damaged.DamagedError as e:
+        raise _req_error(e)
+
+
+@app.post('/api/v1/damaged/{did}/replaced')
+async def v1_damaged_replaced(did: int, request: Request, who=Depends(writer)):
+    """Le nouveau fichier est en place : controle en arriere-plan, resultat dans GET /api/v1/damaged/{id}."""
+    b = await _json(request, strict=False)
+    arr_id, name = b.get('arrId'), b.get('fileName')
+    if arr_id is not None and (type(arr_id) is not int or not 0 < arr_id < 2 ** 63):
+        raise HTTPException(400, 'arrId : nombre entier (episodeFileId Sonarr ou movieId Radarr)')
+    if name is not None and (not isinstance(name, str) or not name or len(name) > 1000):
+        raise HTTPException(400, 'fileName : nom du nouveau fichier, sans dossier')
+    try:
+        return JSONResponse(await run_in_threadpool(damaged.replaced, did, arr_id, name), status_code=202)
+    except damaged.DamagedError as e:
+        raise _req_error(e)
+
+
 @app.get('/api/requests')
 def requests_list(user=Depends(ui)):
     return {'requests': publicapi.list_requests(limit=50), 'pending': publicapi.pending_count()}
@@ -1138,8 +1143,6 @@ def _clean_settings(b):
             q['cpu_preset'] = 'medium'
     if b.get('replace_mode') not in (None, 'replace', 'quarantine'):
         raise HTTPException(400, 'replace_mode invalide')
-    if b.get('bad_delete_mode') not in (None, 'delete', 'quarantine'):
-        raise HTTPException(400, 'bad_delete_mode invalide')
     sc = b.get('scan')
     if sc:
         if 'level' in sc and sc['level'] not in ('quick', 'full'):

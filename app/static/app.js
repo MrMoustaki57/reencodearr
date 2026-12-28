@@ -293,7 +293,6 @@ function setKind(kind) {
   $('#sortKey').value = L().sort.key; $('#sortDir').textContent = L().sort.dir === 1 ? '↓' : '↑';
   $('[data-act="unmonitor"]').textContent = 'Arrêter le suivi ' + arr;
   $('[data-act="unmonitor"]').title = m ? 'Désactive le suivi Radarr des films entièrement encodés' : 'Désactive le suivi Sonarr des séries entièrement encodées';
-  $('[data-act="delete_bad"]').title = `Retire les fichiers défectueux, puis ${arr} relance leur recherche`;
   renderGrid();
 }
 let timer = null;
@@ -434,7 +433,7 @@ async function action(act) {
         [{ label: 'Annuler', value: null }, { label: 'Mettre en file', value: true, cls: 'primary' }]);
       if (!ok) return;
       const r = await send({ retry_bad: $('#rb').checked });
-      toast(`${r.enqueued} en file · ${r.already_hevc} déjà HEVC · ${r.already_modern} AV1/VP9 ignorés · ${r.skipped_compact} déjà compacts · ${r.skipped_bad} défectueux ignorés · ${r.already_queued} déjà en file${r.never ? ` · ${r.never} marqué(s) « jamais »` : ""}`, 6000);
+      toast(`${r.enqueued} en file · ${r.already_hevc} déjà HEVC · ${r.already_modern} AV1/VP9 ignorés · ${r.skipped_compact} déjà compacts · ${r.skipped_bad} défectueux ignorés · ${r.already_queued} déjà en file${r.never ? ` · ${r.never} marqué(s) « jamais »` : ""}${r.held ? ` · ${r.held} abîmé(s) suivi(s) par Leanarr` : ''}`, 6000);
     } else if (act === 'cancel') {
       if (!await ask(`Annuler les encodages de ${what}`, `Les fichiers en file et en cours d'encodage pour ${m ? 'ces films' : 'ces séries'} sont retirés de la file.`, 'Annuler les encodages', true)) return;
       const r = await send({}); toast(r.canceled + ` ${unit} retiré(s) de la file`);
@@ -447,16 +446,13 @@ async function action(act) {
       const r = await send({});
       const inc = Object.entries(r.incomplete), e = m ? '' : 'e';
       toast(`${r.done.length} désactivé${e}(s) · ${r.already.length} déjà non suivi${e}(s)` + (inc.length ? ` · ${inc.length} pas terminé${e}(s) (${inc.slice(0, 2).map(([n, w]) => n + ' : ' + w).join(' ; ')})` : '') + (r.missing.length ? ` · ${r.missing.length} absent${e}(s) de ${arr}` : '') + (Object.keys(r.errors).length ? ` · ${Object.keys(r.errors).length} erreur(s)` : ''), 9000);
-    } else if (act === 'delete_bad') {
-      const mode = (await api('GET', '/api/settings')).settings.bad_delete_mode;
-      const ok = await dialog(`<h3>Retirer les fichiers défectueux</h3>${list}
-        <p>${mode === 'delete' ? '<b>Les fichiers seront supprimés définitivement.</b>' : 'Les fichiers seront déplacés dans le dossier caché <code>.quarantaine</code> (non supprimés ; vous pouvez les vider dans Paramètres).'}</p>
-        <p>${arrOk ? (m ? 'Radarr va ensuite rescanner le film puis relancer sa recherche.' : 'Sonarr va ensuite rescanner la série puis relancer la recherche des épisodes manquants.') : `<span class="muted">${arr} n'est pas configuré : aucune recherche ne sera relancée.</span>`}</p>`,
-        [{ label: 'Annuler', value: null }, { label: 'Confirmer', value: true, cls: 'danger' }]);
+    } else if (act === 'hand_over') {
+      const ok = await dialog(`<h3>Confier les fichiers défectueux à Leanarr</h3>${list}
+        <p>Ils sont ajoutés à la liste que Leanarr consulte : il choisit une autre version et la remplace. Rien n'est retiré d'ici là, et le hub contrôle ensuite le nouveau fichier.</p>`,
+        [{ label: 'Annuler', value: null }, { label: 'Confier à Leanarr', value: true, cls: 'primary' }]);
       if (!ok) return;
-      const r = await send({ confirm: true });
-      const relaunch = r[m ? 'radarr' : 'sonarr'];
-      toast(`${r.removed} fichier(s) retiré(s)` + (relaunch ? ' · ' + relaunch : ''), 6000);
+      const r = await send({});
+      toast(r.reported ? `${r.reported} fichier(s) confié(s) à Leanarr (suivi dans l'onglet Échecs)` : 'Aucun fichier défectueux dans cette sélection', 6000);
     }
     loadLibrary();
   } catch (e) { toast('Erreur : ' + e.message, 6000); }
@@ -565,6 +561,7 @@ $('#pauseBtn').onclick = async () => { await api('PUT', '/api/settings', { pause
 
 // ------------------------------------------------------------------ échecs
 async function loadFailures() {
+  loadDamaged().catch(() => {});
   const d = await api('GET', '/api/failures');
   S.failGroups = d.groups;
   $('#failRetryAll').hidden = !d.groups.some(g => g.jobs.some(j => j.exists));
@@ -573,7 +570,7 @@ async function loadFailures() {
   const fd = t => t ? new Date(t * 1000).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
   $('#failList').innerHTML = d.total ? d.groups.map(g => `<div class="card fail-group">
       <div class="fail-head"><h3>${esc(g.label)} <span class="pill warn">${g.jobs.length}</span></h3>
-        <div class="row-acts">${g.cause === 'damaged' ? (n => n ? `<button class="btn small primary" data-fredl="${esc(g.cause)}" title="Retire la source abîmée et demande à Sonarr / Radarr une autre version">Retélécharger${n > 1 ? ' les ' + n : ''}</button>` : '')(g.jobs.filter(j => j.exists).length) : (n => n ? `<button class="btn small primary" data-fretry="${esc(g.cause)}">Relancer${n > 1 ? ' les ' + n : ''}</button>` : '')(g.jobs.filter(j => j.exists).length)}
+        <div class="row-acts">${g.cause === 'damaged' ? (n => n ? `<button class="btn small primary" data-fredl="${esc(g.cause)}" title="Leanarr choisit une autre version et la remplace. Rien n'est retiré d'ici là.">Confier ${n > 1 ? 'les ' + n + ' ' : ''}à Leanarr</button>` : '')(g.jobs.filter(j => j.exists).length) : (n => n ? `<button class="btn small primary" data-fretry="${esc(g.cause)}">Relancer${n > 1 ? ' les ' + n : ''}</button>` : '')(g.jobs.filter(j => j.exists).length)}
         <button class="btn small" data-fdismiss="${esc(g.cause)}" title="Retire ces fichiers de l'onglet Échecs sans les relancer (ils restent marqués défectueux)">Écarter</button></div></div>
       <p class="hint">${esc(g.hint)}</p>
       <table class="tbl"><tr><th>Série / film</th><th>Fichier</th><th>Message</th><th>Host / GPU</th><th>Date</th><th></th></tr>
@@ -582,19 +579,37 @@ async function loadFailures() {
         <td><div class="ep-issue">${esc(j.error)}</div><small class="muted">${j.attempts} tentative${j.attempts > 1 ? 's' : ''} · <a href="#" data-flog="${j.id}">journal</a></small></td>
         <td>${j.host ? esc(j.host) + (j.gpu ? ' · ' + (j.gpu === 'cpu' ? 'CPU' : 'GPU ' + esc(j.gpu)) : '') : ''}</td>
         <td>${fd(j.finished)}</td>
-        <td><div class="row-acts">${j.exists && g.cause === 'damaged' ? `<button class="btn small" data-fredl-one="${j.id}">Retélécharger</button>` : ''}${j.exists ? `<button class="btn small" data-fretry-one="${j.id}" ${g.cause === 'damaged' ? 'title="Encoder quand même cette source abîmée"' : ''}>Relancer</button>` : ''}<button class="btn small" data-fdismiss-one="${j.id}">Écarter</button></div></td></tr>`).join('')}
+        <td><div class="row-acts">${j.exists && g.cause === 'damaged' ? `<button class="btn small" data-fredl-one="${j.id}">Confier à Leanarr</button>` : ''}${j.exists ? `<button class="btn small" data-fretry-one="${j.id}" ${g.cause === 'damaged' ? 'title="Encoder quand même cette source abîmée"' : ''}>Relancer</button>` : ''}<button class="btn small" data-fdismiss-one="${j.id}">Écarter</button></div></td></tr>`).join('')}
       </table></div>`).join('') : '<p class="muted empty-row">Aucun échec à traiter.</p>';
 }
+const DMG = { open: 'à remplacer', replacing: 'Leanarr s\'en occupe', checking: 'contrôle en cours' };
+async function loadDamaged() {
+  const d = await api('GET', '/api/damaged');
+  const h = JSON.stringify(d); if (S.hash.damaged === h) return; S.hash.damaged = h;
+  const fd = t => t ? new Date(t).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+  const lib = d.library, left = lib.total - lib.checked;
+  $('#damagedList').innerHTML = `<div class="card"><h3>Fichiers abîmés suivis par Leanarr <span class="pill${d.items.length ? ' warn' : ''}">${d.items.length}</span></h3>
+    <p class="hint">Leanarr consulte cette liste, choisit une autre version et la remplace. Le hub contrôle ensuite le nouveau fichier. ${left > 0 ? `Recherche des fichiers troués : ${lib.checked} sur ${lib.total} vérifiés.` : `Recherche des fichiers troués : les ${lib.total} fichiers sont vérifiés.`}</p>
+    ${d.items.length ? `<table class="tbl"><tr><th>Série / film</th><th>Fichier</th><th>Défaut</th><th>État</th><th>Repéré</th><th></th></tr>${d.items.map(x => `<tr><td>${x.type === 'movie' ? '<span class="kind" title="Film">🎬</span> ' : ''}${esc(x.title)}</td><td>${esc(x.path.split('/').pop())}</td><td><div class="ep-issue">${esc(x.detail)}</div></td>
+      <td>${esc(DMG[x.status] || x.status)}${x.status === 'replacing' && x.holdUntil ? ` <small class="muted">jusqu'au ${fd(x.holdUntil)}</small>` : ''}${x.lastCheck ? `<br><small class="muted">dernier contrôle : ${esc(x.lastCheck.detail)}</small>` : ''}</td>
+      <td>${fd(x.foundAt)}</td><td><button class="btn small" data-dmg-ignore="${x.id}" title="Fausse alerte : le fichier n'est plus signalé à Leanarr tant qu'il ne change pas">Retirer</button></td></tr>`).join('')}</table>` : ''}</div>`;
+}
+$('#damagedList').onclick = async e => {
+  const id = e.target.dataset.dmgIgnore;
+  if (!id) return;
+  try { await api('POST', `/api/damaged/${id}/ignore`); toast('Retiré de la liste'); } catch (err) { toast('Erreur : ' + err.message, 6000); }
+  S.hash.damaged = ''; loadDamaged().catch(() => {});
+};
 async function failAct(kind, ids) {
   if (!ids.length) return;
   try {
     if (kind === 'retry') {
       const r = await api('POST', '/api/failures/retry', { ids, front: $('#failFront').checked });
-      toast(`${r.retried} fichier${r.retried > 1 ? 's' : ''} remis en file${r.retried < ids.length ? ` (${ids.length - r.retried} impossible${ids.length - r.retried > 1 ? 's' : ''} : fichier disparu ou déjà en file)` : ''}${r.paused ? '. La file est en pause : reprenez-la pour les lancer.' : '.'}`, 6000);
-    } else if (kind === 'redownload') {
-      const r = await api('POST', '/api/failures/redownload', { ids, confirm: true });
-      const ref = Object.entries(r.refused || {});
-      toast(`${r.removed} source${r.removed > 1 ? 's' : ''} ${r.mode === 'delete' ? 'supprimée' : 'mise'}${r.removed > 1 ? 's' : ''}${r.mode === 'delete' ? '' : ' en quarantaine'} : Sonarr / Radarr relisent le dossier et cherchent une autre version.${ref.length ? ' Non retiré : ' + ref.map(([p, w]) => p.split('/').pop() + ' (' + w + ')').join(', ') : ''}`, 8000);
+      toast(`${r.retried} fichier${r.retried > 1 ? 's' : ''} remis en file${r.retried < ids.length ? ` (${ids.length - r.retried} impossible${ids.length - r.retried > 1 ? 's' : ''} : fichier disparu, déjà en file ou suivi par Leanarr)` : ''}${r.paused ? '. La file est en pause : reprenez-la pour les lancer.' : '.'}`, 6000);
+    } else if (kind === 'hand_over') {
+      const r = await api('POST', '/api/failures/hand_over', { ids });
+      S.hash.damaged = '';
+      toast(`${r.reported} fichier${r.reported > 1 ? 's' : ''} confié${r.reported > 1 ? 's' : ''} à Leanarr.${r.reported < ids.length ? ` ${ids.length - r.reported} non trouvé(s) dans la bibliothèque.` : ''}`, 6000);
     } else {
       const r = await api('POST', '/api/failures/dismiss', { ids });
       toast(`${r.dismissed} échec${r.dismissed > 1 ? 's' : ''} écarté${r.dismissed > 1 ? 's' : ''}.`);
@@ -609,10 +624,7 @@ $('#failList').onclick = async e => {
   if (t.fretryOne) return failAct('retry', [+t.fretryOne]);
   if (t.fredl || t.fredlOne) {
     const ids = t.fredlOne ? [+t.fredlOne] : failIds(t.fredl).filter(j => j.exists).map(j => j.id);
-    const mode = (S.settings || {}).bad_delete_mode, del = mode === 'delete';
-    if (!await dialog(`<h3>Retélécharger ${ids.length > 1 ? ids.length + ' sources' : 'cette source'} ?</h3><p>${!mode ? 'Le fichier abîmé est mis en quarantaine ou supprimé, selon le réglage des fichiers défectueux (Paramètres)' : del ? 'Le fichier abîmé est <b>supprimé</b>' : 'Le fichier abîmé est mis en <b>quarantaine</b> (récupérable tant que la quarantaine n\'est pas vidée)'}, puis Sonarr / Radarr relisent le dossier et recherchent une autre version de l'épisode ou du film. Un fichier encore partagé par un torrent n'est jamais retiré.</p>`,
-      [{ label: 'Annuler', value: false }, { label: 'Retélécharger', value: true, cls: 'primary' }])) return;
-    return failAct('redownload', ids);
+    return failAct('hand_over', ids);
   }
   if (t.fdismissOne) return failAct('dismiss', [+t.fdismissOne]);
   if (t.fretry) return failAct('retry', failIds(t.fretry).filter(j => j.exists).map(j => j.id));
@@ -999,8 +1011,7 @@ async function loadSettings(keep = false, except = []) {
         ${check('rn_en', s.rename.enabled, 'Renommer H264 / x264 en HEVC')}
         ${check('rn_tag', s.rename.strip_tag, 'Retirer le tag de release final', '-TG, -SUPPLY…')}
         ${check('rn_pad', s.rename.pad3, 'Normaliser E010 en E10')}`)
-      + card('Fichiers défectueux et quarantaine', `
-        ${field('Retrait des fichiers défectueux', selIn('bad_mode', s.bad_delete_mode, [['quarantine', 'Quarantaine (récupérables)'], ['delete', 'Suppression définitive']]))}
+      + card('Quarantaine', `
         ${field('Alerte quand la quarantaine dépasse', numIn('q_alert', s.quarantine_alert_gb ?? 200, 0, 100000, 'Go'), '0 = jamais.')}
         <div class="card-foot"><span class="hint">Quarantaine actuelle : ${d.quarantine.files} fichier(s), ${fmtSize(d.quarantine.size)}.</span><button class="btn small danger" type="button" id="purge" ${d.quarantine.files ? '' : 'disabled'}>Vider la quarantaine (définitif)</button></div>`),
     disques:
@@ -1087,8 +1098,8 @@ async function loadSettings(keep = false, except = []) {
       + card('Sessions ouvertes', `<div id="sessList" class="muted">…</div>
         <div class="card-foot"><button class="btn small" type="button" id="sess_close">Fermer les autres sessions</button></div>`,
         'Les connexions, les échecs et toute connexion depuis une adresse jamais vue sont notés dans le Journal (source « auth »).')
-      + card('API pour les outils tiers', [['api_key', 'read', 'Clé de lecture', "Pour Leanarr, Homepage ou un script. Ne permet que de lire : <code>GET /api/v1/status</code>, <code>/items</code>, <code>/stats</code> et <code>/queue</code>, avec l'en-tête <code>X-Api-Key</code> (ou <code>?apikey=</code>). Détails dans le README."],
-        ['api_wkey', 'write', "Clé d'écriture (demandes de réencodage)", "Permet seulement de <b>proposer</b> un réencodage (<code>POST /api/v1/requests</code>). La demande attend votre accord dans l'onglet File. Ne la donnez qu'aux outils qui en ont besoin."]].map(([id, kind, l, h]) => `
+      + card('API pour les outils tiers', [['api_key', 'read', 'Clé de lecture', "Pour Leanarr, Homepage ou un script. Ne permet que de lire : <code>GET /api/v1/status</code>, <code>/items</code>, <code>/stats</code>, <code>/queue</code> et <code>/damaged</code>, avec l'en-tête <code>X-Api-Key</code> (ou <code>?apikey=</code>). Détails dans le README."],
+        ['api_wkey', 'write', "Clé d'écriture (Leanarr)", "Permet de <b>proposer</b> un réencodage, qui attend votre accord dans l'onglet File, et à Leanarr d'annoncer le remplacement d'un fichier abîmé. Ne la donnez qu'aux outils qui en ont besoin."]].map(([id, kind, l, h]) => `
         ${field(l, `<input id="${id}" class="long" type="password" readonly autocomplete="off" value="">`, h)}
         <div class="card-foot"><button class="btn small" type="button" data-akshow="${id}">Afficher</button><button class="btn small" type="button" data-akcopy="${id}">Copier</button><button class="btn small" type="button" data-akregen="${kind}">Régénérer</button></div>`).join('')),
     sauvegardes:
@@ -1130,7 +1141,7 @@ $('#settingsForm').onclick = async e => {
     if (id === 'saveAll') {
       await api('PUT', '/api/settings', {
         quality: { cq: +$('#q_cq').value, preset: $('#q_preset').value, tune: $('#q_tune').value, lookahead: +$('#q_look').value, bframes: +$('#q_bf').value, cpu_crf: +$('#q_crf').value, cpu_preset: $('#q_cpu_preset').value, maxrate_pct: +$('#q_cap').value, qsv_quality: +$('#q_qsv').value, qsv_preset: $('#q_qsv_preset').value, amd_qp: +$('#q_amd').value },
-        replace_mode: $('#replace_mode').value, bad_delete_mode: $('#bad_mode').value,
+        replace_mode: $('#replace_mode').value,
         rename: { enabled: $('#rn_en').checked, strip_tag: $('#rn_tag').checked, pad3: $('#rn_pad').checked },
         tolerance_s: +$('#tol').value, min_gain_pct: +$('#gain').value, max_attempts: +$('#att').value,
         av1: { reencode: $('#av1_en').checked, max_growth_pct: +$('#av1_grow').value },

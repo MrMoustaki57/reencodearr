@@ -438,6 +438,10 @@ E-AC3. Réglage : Paramètres → Encodage, « Ajouter une piste audio compatibl
 La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
 fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
 
+### Hub 1.46.1 / agent 1.18.2 : une capture d'écran n'est plus un jeu
+
+- L'Outil Capture d'écran de Windows couvre tout l'écran : l'agent le prenait pour un jeu et suspendait l'encodage. Il est maintenant ignoré, comme les autres outils de capture, les éléments de Windows (recherche, menu Démarrer, écran de verrouillage) et les logiciels de bureau à distance.
+
 ### Hub 1.46.0 : page Paramètres rangée par rubriques
 
 - Neuf rubriques dans un menu à gauche (au-dessus sur téléphone) : Encodage, Contrôle et remplacement, File et disques, Machines et réseau, Sonarr / Radarr / affiches, Jellyfin, Alertes et suivi, Accès et sécurité, Sauvegardes. Les réglages, leurs valeurs et l'API ne changent pas.

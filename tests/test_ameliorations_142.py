@@ -46,6 +46,10 @@ assert agent.detect_game({'games': 'cs2.exe, EldenRing.exe'}) == 'eldenring'
 fs = os.path.join(TMP, 'agent', 'control', agent.FULLSCREEN_FILE)
 open(fs, 'w').write('witcher3')
 assert agent.detect_game({}) == 'witcher3'
+for tool in ('snippingtool', 'SnippingTool.exe', 'screenclippinghost'):       # capture d'ecran : pas un jeu (agent 1.18.2)
+    open(fs, 'w').write(tool)
+    assert agent.detect_game({}) == '', tool
+open(fs, 'w').write('witcher3')
 os.utime(fs, (now - 60, now - 60))
 assert agent.detect_game({}) == '', 'fichier de l icone trop vieux : plus de jeu'
 agent.STATE['policy'] = {'games': 'eldenring.exe'}

@@ -48,7 +48,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.18.1'
+VERSION = '1.18.2'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -634,6 +634,14 @@ GAME_LINGER_S = 90
 GAME_GIVE_UP_S = 30 * 60
 FULLSCREEN_FILE = 'fullscreen.state'
 FULLSCREEN_MAX_AGE_S = 15
+# programmes qui couvrent tout l'ecran sans etre des jeux (en plus de la liste NotGames de l'icone) : outils de capture
+# d'ecran, elements de Windows, bureau a distance. L'Outil Capture d'ecran etait pris pour un jeu (agent 1.18.1)
+FULLSCREEN_NOT_GAMES = {
+    'snippingtool', 'screenclippinghost', 'screensketch', 'sharex', 'greenshot', 'lightshot', 'flameshot', 'picpick',
+    'snagit32', 'snagitcapture', 'snagiteditor',
+    'shellexperiencehost', 'shellhost', 'startmenuexperiencehost', 'searchhost', 'searchapp', 'textinputhost',
+    'lockapp', 'logonui', 'consent', 'photos', 'microsoft.photos',
+    'mstsc', 'msrdc', 'anydesk', 'teamviewer', 'rustdesk'}
 # applications Steam qui tournent en permanence sans etre des jeux
 STEAM_NOT_GAMES = {'431960', '993090', '250820', '228980'}     # Wallpaper Engine, Lossless Scaling, SteamVR, redist.
 
@@ -674,7 +682,8 @@ def fullscreen_app():
         if time.time() - os.path.getmtime(path) > FULLSCREEN_MAX_AGE_S:
             return None
         with open(path, encoding='utf-8-sig') as f:
-            return (f.read().strip()[:60] or 'plein ecran')
+            name = f.read().strip()[:60] or 'plein ecran'
+        return None if name.lower().removesuffix('.exe') in FULLSCREEN_NOT_GAMES else name
     except OSError:
         return None
 

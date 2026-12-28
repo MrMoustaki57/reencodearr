@@ -168,6 +168,8 @@ def init(path):
     if 'pretest' not in {r[1] for r in _conn.execute('PRAGMA table_info(jobs)')}:     # hub 1.40.0 : test source
         # NULL : pas encore teste ; 1 : source lisible ou sans risque ; 0 : abimee ; 2 : relance, pas de test
         _conn.execute('ALTER TABLE jobs ADD COLUMN pretest INTEGER')
+    if 'holes' not in {r[1] for r in _conn.execute('PRAGMA table_info(jobs)')}:       # hub 1.47.0 : fichier troue
+        _conn.execute('ALTER TABLE jobs ADD COLUMN holes INTEGER')      # NULL : pas encore regarde ; 0 : complet
     if 'out_path' not in {r[1] for r in _conn.execute('PRAGMA table_info(jobs)')}:    # hub 1.44.0 : API tiers
         # out_path : fichier reencode (chemin relatif, apres renommage) ; src_codec : codec video d'origine
         _conn.execute('ALTER TABLE jobs ADD COLUMN out_path TEXT')

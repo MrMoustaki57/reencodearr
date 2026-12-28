@@ -1125,12 +1125,16 @@ def finalize(job_id):
         return _fail_final(job_id, 'original introuvable')
     if st.st_size != j['src_size'] or int(st.st_mtime) != j['src_mtime']:
         return _fail_final(job_id, 'original modifie pendant l encodage')
+    # un fichier troue a souvent la bonne duree : le resultat passerait les controles et l'original serait efface
+    from . import pretest
+    why = pretest.holes_reason(src, st)
+    if why:
+        return _fail_final(job_id, why)
     a, b = library.ffprobe(src), library.ffprobe(staged)
     if not a or not b:
         return _fail_final(job_id, 'fichier illisible par ffprobe')
     sa, sb = library.summarize(a), library.summarize(b)
     if abs(sa['duration'] - sb['duration']) > s['tolerance_s']:
-        from . import pretest
         why = sb['duration'] < sa['duration'] and pretest.truncated(src, sa['duration'], sb['duration'],
                                                                      s['tolerance_s'])
         return _fail_final(job_id, why or 'duree differente (%.1f s -> %.1f s)' % (sa['duration'], sb['duration']))

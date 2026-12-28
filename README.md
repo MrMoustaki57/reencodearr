@@ -112,7 +112,7 @@ quelqu'un clique « Accepter » (le fichier part en file comme d'habitude) ou «
 | `GET /api/v1/requests/{id}` | lecture ou écriture | Une demande : `id`, `source`, `arrId`, `title`, `path`, `status`, `note`, `createdAt`, `decidedAt`, `job` (`id`, `status`, `progress` une fois acceptée) |
 
 `arrId` est l'`episodeFileId` (Sonarr) ou le `movieId` (Radarr) du fichier **actuel**. La clé écriture n'est acceptée
-que sur `POST /api/v1/requests` et ne donne accès à aucun réglage ni à aucune autre action. Une session web ne peut pas
+que sur `POST /api/v1/requests` et sur les deux annonces ci-dessous ; elle ne donne accès à aucun réglage ni à aucune autre action. Une session web ne peut pas
 créer de demande (protection contre une page piégée) ; la clé écriture permet aussi de lire les routes `GET /api/v1/*`.
 
 ```bash
@@ -121,6 +121,39 @@ curl -s -X POST -H "X-Api-Key: $WKEY" -H "Content-Type: application/json" \
   -d '{"source": "radarr", "arrId": 31}' http://IP-DU-SERVEUR:8095/api/v1/requests
 curl -s -H "X-Api-Key: $KEY" http://IP-DU-SERVEUR:8095/api/v1/requests/1      # pending, accepted ou rejected
 ```
+
+### Remplacer un fichier abîmé (Leanarr)
+
+Le hub repère les fichiers abîmés, tient la liste et contrôle le nouveau fichier. L'outil tiers choisit la version et la
+remplace. Le hub ne l'appelle jamais : c'est l'outil qui lit la liste, toutes les quelques minutes.
+
+| Route | Clé | Réponse |
+| --- | --- | --- |
+| `GET /api/v1/damaged` | lecture ou écriture | Fichiers à traiter (`open`, `replacing`, `checking`). `?status=all` : tout l'historique, `?status=<état>` : un seul état |
+| `GET /api/v1/damaged/{id}` | lecture ou écriture | Un seul fichier, pour suivre le contrôle |
+| `POST /api/v1/damaged/{id}/replacing` | écriture | « Je m'en occupe » : plus de réencodage de cet épisode ou de ce film pendant 48 h. À rappeler pour prolonger. **409** pendant un encodage, ou si la ligne est déjà traitée |
+| `POST /api/v1/damaged/{id}/replaced` | écriture | « C'est remplacé », une fois le nouveau fichier en place : **202**, le contrôle suit. Corps facultatif : `arrId` (nouvel `episodeFileId`, ou `movieId`) ou `fileName`, utiles si plusieurs fichiers correspondent |
+
+```json
+{
+  "id": 12, "source": "sonarr", "arrId": 501, "type": "episode", "title": "Lost",
+  "path": "/series/Lost/Season 01/Lost - S01E01.mkv", "arrPath": "/tv/Lost/Season 01/Lost - S01E01.mkv",
+  "size": 2147483648, "defect": "holes", "missingPercent": 36.0,
+  "detail": "environ 36 % du contenu manque (morceaux vides dans le fichier)",
+  "status": "open", "foundAt": "2026-12-28T04:10:00Z", "updatedAt": "2026-12-28T04:10:00Z", "holdUntil": null,
+  "badFiles": [{"name": "Lost - S01E01.mkv", "size": 2147483648}], "lastCheck": null
+}
+```
+
+- `defect` : `holes` (morceaux vides, `missingPercent` donne la part manquante) ou `damaged` (autre défaut, voir `detail`).
+- `status` : `open` (à remplacer), `replacing`, `checking`, `healthy` (nouveau fichier sain), `ignored` (écarté à la main),
+  `closed` (fichier changé ou retiré sans annonce).
+- `lastCheck.result` après une annonce : `healthy`, `damaged` (la ligne redevient `open`, choisir une autre version),
+  `missing` (nouveau fichier introuvable) ou `error` (contrôle impossible) ; dans ces deux cas, refaire l'annonce.
+  `lastCheck.warnings` signale une langue perdue, sans refuser le fichier.
+- Le contrôle cherche les morceaux vides, vérifie que le fichier s'ouvre et qu'il dure au moins 90 % de l'ancien. Il ne
+  relit pas tout le fichier : un défaut plus fin, ou moins de 2 à 3 % de vide, peut lui échapper.
+- `badFiles` : toutes les versions abîmées déjà vues, à ne pas remettre en place.
 
 Les erreurs répondent `{"detail": "..."}` avec le code HTTP : 401 (clé absente ou fausse), 403 (clé lecture sur une
 route d'écriture), 400 (paramètre invalide), 404, 409.

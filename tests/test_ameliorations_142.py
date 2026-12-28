@@ -1,7 +1,6 @@
 """Hub 1.42.0 / agent 1.17.0 :
   - pause pendant les jeux : jeu detecte (liste du host, plein ecran signale par l'icone), aucun nouveau fichier,
     encodage en cours gele sur place (pas rendu) puis repris ; rendu au hub si le jeu dure trop ; reglage par host ;
-  - bouton « Retelecharger » : source abimee en quarantaine, echec ecarte, refus pour un fichier partage (torrent) ;
   - annonces Jellyfin groupees par serie (une seule annonce une fois la serie calme), ou une par fichier ;
   - statistiques par PC et par carte : gain moyen, temps par fichier, taux d'echec ;
   - option « les plus gros fichiers d'abord ».
@@ -113,25 +112,6 @@ for bad in ('rm -rf /;', 'a' * 70, ','.join('g%d' % i for i in range(41))):
         pass
 ok('hub : reglage « pause pendant les jeux » (actif par defaut) et liste de programmes validee')
 
-# ------------------------------------------------------------------ retelecharger
-os.makedirs(os.path.join(TMP, 'series', 'Old'))
-for n in ('a', 'b', 'c'):
-    rel = 'Old/S04E1%s.avi' % n
-    open(os.path.join(TMP, 'series', rel), 'wb').write(b'x')
-    db.run("INSERT INTO episodes(path,series,size,mtime) VALUES(?,'Old',1,1)", (rel,))
-    db.run("INSERT INTO jobs(path,series,batch,status,created,src_size,src_mtime,finished,error) VALUES(?,'Old',1,"
-           "'failed',?,1,1,?,'source abimee : le son s arrete a 25 min sur 42')", (rel, now, now))
-os.link(os.path.join(TMP, 'series', 'Old/S04E1c.avi'), os.path.join(TMP, 'torrent.avi'))
-ids = [r['id'] for r in db.q("SELECT id FROM jobs WHERE series='Old' ORDER BY path")]
-removed, refused = jobs.redownload(ids, 'quarantine')
-assert removed == {'Old': ['S04E1a.avi', 'S04E1b.avi']}, removed
-assert 'torrent' in refused['Old/S04E1c.avi'], refused
-assert not os.path.exists(os.path.join(TMP, 'series', 'Old/S04E1a.avi'))
-assert os.path.exists(os.path.join(TMP, 'series', '.quarantine', 'mauvais', 'Old/S04E1a.avi')) or \
-    any('S04E1a.avi' in f for _, _, fs_ in os.walk(os.path.join(TMP, 'series')) for f in fs_)
-assert [r['path'] for r in jobs.open_failures()] == ['Old/S04E1c.avi']
-ok('retelecharger : source abimee en quarantaine, echec ecarte ; fichier partage par un torrent jamais retire')
-
 # ------------------------------------------------------------------ annonces Jellyfin groupees
 sent = []
 bandwidth.media_updated = lambda url, key, ups: sent.append(ups)
@@ -180,12 +160,6 @@ assert c.put('/api/settings', json={'queue_order': 'biggest'}, headers=H).status
 assert jobs.order_sql() == 'urgent DESC, src_size DESC, id'
 assert c.put('/api/settings', json={'queue_order': 'n importe'}, headers=H).status_code == 400
 ok('option « les plus gros fichiers d abord » (un fichier passe en tete reste prioritaire)')
-
-r = c.post('/api/failures/redownload', json={'ids': [ids[2]]}, headers=H)
-assert r.status_code == 400, 'confirmation requise'
-r = c.post('/api/failures/redownload', json={'ids': [ids[2]], 'confirm': True}, headers=H).json()
-assert r['removed'] == 0 and r['refused'], r
-ok('API : retelecharger demande une confirmation')
 
 shutil.rmtree(TMP, ignore_errors=True)
 print('tests hub 1.42.0 : OK')

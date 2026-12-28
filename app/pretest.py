@@ -37,14 +37,27 @@ HOLE_READS = 10         # fichiers suspects lus par passage
 STATS = {'tested': 0, 'bad': 0, 'last': ''}
 
 
+def suspect(st):
+    """Le fichier occupe-t-il moins de place que sa taille ? Sinon, aucun trou : inutile de le lire."""
+    blocks = getattr(st, 'st_blocks', None)
+    return bool(st.st_size) and (blocks is None or blocks * 512 < st.st_size * HOLE_SPACE)
+
+
+def may_read():
+    """Lectures supplementaires permises : pas de reconstruction du pool, et dans les horaires des disques fragiles."""
+    s = db.get_settings()
+    f = disks.fragile(s)
+    return not disks.pool_hold(s) and not (f and not disks.in_hours(f.get('hours')))
+
+
 def holes(path, st=None):
     """Part (0 a 1) du fichier faite de blocs entierement vides. L'espace occupe sur le disque suffit a ecarter presque
     tous les fichiers sans rien lire ; il ne condamne pas a lui seul, car le NAS compresse : des blocs repartis dans
     tout le fichier sont alors lus."""
     st = st or os.stat(path)
-    size, blocks = st.st_size, getattr(st, 'st_blocks', None)
-    if not size or (blocks is not None and blocks * 512 >= size * HOLE_SPACE):
+    if not suspect(st):
         return 0.0
+    size = st.st_size
     total = max(1, size // HOLE_BLOCK)
     n = min(HOLE_SAMPLES, total)
     empty, zero = 0, bytes(HOLE_BLOCK)
@@ -57,11 +70,14 @@ def holes(path, st=None):
     return share if share >= HOLE_MIN else 0.0
 
 
+def holes_text(share):
+    return 'environ %d %% du contenu manque (morceaux vides dans le fichier)' % round(100 * share)
+
+
 def holes_reason(path, st=None):
     """Raison « source abimee » si le fichier est troue, sinon None."""
     share = holes(path, st)
-    return ('source abimee : environ %d %% du contenu manque (morceaux vides dans le fichier)' % round(100 * share)
-            if share else None)
+    return 'source abimee : ' + holes_text(share) if share else None
 
 
 def _refuse(job_id, path, why):
@@ -78,16 +94,14 @@ def _refuse(job_id, path, why):
 def holes_once():
     """Cherche les fichiers troues dans toute la file : un stat par fichier, et quelques blocs lus pour les suspects.
     Renvoie le nombre de sources refusees."""
-    s = db.get_settings()
-    f = disks.fragile(s)
-    if disks.pool_hold(s) or (f and not disks.in_hours(f.get('hours'))):
+    if not may_read():
         return 0
     clean, bad, reads = [], 0, 0
     for r in db.q("SELECT id, path FROM jobs WHERE status='queued' AND holes IS NULL ORDER BY urgent DESC, batch, id"):
         p = library.abs_path(r['path'])
         try:
             st = os.stat(p)
-            if st.st_size and st.st_blocks * 512 < st.st_size * HOLE_SPACE:
+            if suspect(st):
                 if reads >= HOLE_READS:
                     continue            # au prochain passage
                 reads += 1

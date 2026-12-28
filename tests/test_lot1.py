@@ -64,10 +64,6 @@ assert row('compact.mkv')['bad'] == 0, dict(row('compact.mkv'))
 assert row('abime.mkv')['bad'] == 1, dict(row('abime.mkv'))
 ok('un scan sain ne rend pas defectueux un fichier deja compact ; un vrai defaut est toujours detecte')
 
-removed = jobs.remove_bad(['S'], 'quarantine')
-assert removed == ['S/abime.mkv'] and os.path.exists(os.path.join(LIB, 'S', 'compact.mkv')), removed
-ok('« Supprimer les defectueux » ne retire que le fichier abime')
-
 # base deja touchee par l'ancien bug : reparee au demarrage, sans toucher aux vrais defauts
 episode('ancien.mkv', [{'src': 'skip', 'msg': 'deja compact'}], bad=1)
 episode('ancien-abime.mkv', [{'src': 'skip', 'msg': 'deja compact'}, {'src': 'scan', 'msg': 'illisible'}], bad=1)

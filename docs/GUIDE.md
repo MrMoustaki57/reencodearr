@@ -138,10 +138,9 @@ Si un agent disparaît, son bail expire et l'épisode repart en file.
 ## Épisodes et films défectueux
 
 Le **scan rapide** relit chaque fichier sans décoder : zones à zéro, conteneur Matroska cassé, contenu manquant, absence
-de piste vidéo. Un épisode marqué défectueux n'est pas mis en file (sauf case « Réessayer »). **Supprimer les défectueux**
-les déplace dans `.quarantaine/` (ou les supprime, selon Paramètres), puis, si Sonarr est configuré, rescanne la série
-et lance `EpisodeSearch` sur les épisodes devenus manquants. Pour un film, c'est Radarr qui rescanne le film puis lance
-`MoviesSearch` s'il est surveillé et n'a plus de fichier. Chaque bibliothèque a sa propre `.quarantaine/`, vidée à la
+de piste vidéo. Un épisode marqué défectueux n'est pas mis en file (sauf case « Réessayer »). **Confier les
+défectueux à Leanarr** les ajoute à la liste que Leanarr consulte : il choisit une autre version et la remplace, puis le
+hub contrôle le nouveau fichier. Le hub ne retire rien et ne lance aucune recherche. Chaque bibliothèque a sa propre `.quarantaine/`, vidée à la
 main dans Paramètres.
 
 ## Conditions de travail (PC de bureau, portables)
@@ -437,6 +436,19 @@ E-AC3 ne reçoit rien. Le hub vérifie le résultat : pistes d'origine intactes,
 E-AC3. Réglage : Paramètres → Encodage, « Ajouter une piste audio compatible ».
 La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
 fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
+
+### Hub 1.48.0 : fichiers abîmés confiés à Leanarr
+
+- Un seul outil choisit et remplace un fichier abîmé : Leanarr. Le hub tient la liste (`GET /api/v1/damaged`), bloque le
+  réencodage pendant le remplacement (48 h, renouvelable) et contrôle le nouveau fichier. Détails :
+  [README](../README.md#remplacer-un-fichier-abîmé-leanarr).
+- Les fichiers troués sont cherchés dans **toute la bibliothèque**, HEVC compris, et plus seulement dans la file. Chaque
+  fichier est regardé une fois, puis à chaque changement : sa place occupée sur le disque, et quelques blocs des seuls
+  suspects. Rien pendant une reconstruction du pool, ni hors des horaires des disques fragiles.
+- « Retélécharger » (onglet Échecs) et « Supprimer les défectueux » (bibliothèque) deviennent « Confier à Leanarr » : plus
+  aucun fichier retiré, plus de recherche lancée dans Sonarr / Radarr. Le réglage « Retrait des fichiers défectueux »
+  disparaît.
+- L'onglet Échecs montre les fichiers suivis par Leanarr, avec un bouton « Retirer » pour une fausse alerte.
 
 ### Hub 1.47.2 / agent 1.18.5 : dossier de l'agent placé sur un autre disque
 

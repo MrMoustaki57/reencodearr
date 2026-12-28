@@ -48,7 +48,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.18.4'
+VERSION = '1.18.5'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -3027,16 +3027,30 @@ def protect_private(path):
     _icacls(path, '/inheritance:r', '/grant:r', SYSTEM_SID + ':F', ADMINS_SID + ':F')
 
 
+def _restrict(d):
+    _icacls(d, '/setowner', ADMINS_SID)
+    _icacls(d, '/inheritance:r', '/grant:r', SYSTEM_SID + ':(OI)(CI)F', ADMINS_SID + ':(OI)(CI)F',
+            USERS_SID + ':(OI)(CI)RX')
+
+
 def protect_dir(d):
     """Seuls SYSTEM et les administrateurs ecrivent dans le dossier de l'agent, qui tourne en compte SYSTEM. Les
     utilisateurs lisent l'etat affiche par l'icone et deposent leurs demandes dans control\\ (voir ensure_tray)."""
     try:
         if not managed_dir(d):
             return False
-        if '(I)' in _icacls(d):         # droits herites de ProgramData : a remplacer, une seule fois
-            _icacls(d, '/setowner', ADMINS_SID)
-            _icacls(d, '/inheritance:r', '/grant:r', SYSTEM_SID + ':(OI)(CI)F', ADMINS_SID + ':(OI)(CI)F',
-                    USERS_SID + ':(OI)(CI)RX')
+        # dossier deplace sur un autre disque par une jonction : icacls ne change que le lien, le vrai dossier garde
+        # les droits de son disque. Un lien vers un dossier d'un autre nom n'est pas le notre : on n'y touche pas.
+        real = os.path.realpath(d)
+        if os.path.normcase(os.path.basename(real)) != os.path.normcase(os.path.basename(os.path.abspath(d))):
+            log('droits : le dossier de l agent est un lien vers %s, laisse tel quel' % real)
+            return False
+        linked = os.path.normcase(real) != os.path.normcase(os.path.abspath(d))
+        if linked and '(I)' in _icacls(d):
+            _restrict(d)
+        d = real
+        if '(I)' in _icacls(d):         # droits herites de ProgramData ou du disque : a remplacer, une seule fois
+            _restrict(d)
             for p in _tree(d):
                 try:
                     _icacls(p, '/setowner', ADMINS_SID)

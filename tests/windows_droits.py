@@ -46,15 +46,13 @@ def read(name):
     return as_user(name, 'r')
 
 
-assert not os.path.exists(D), 'un agent est deja installe ici'
-subprocess.run(['net', 'user', USER, PW, '/add'], check=True, capture_output=True)
-try:
+def check(setup):
     os.makedirs(os.path.join(D, 'python'))
     for n in ('config.json', 'boot.ps1', 'run.ps1', 'agent.py', 'status.json'):
         with open(os.path.join(D, n), 'w') as f:
             f.write('{}')
     before = {n: write(n) for n in ('agent.py.new', 'python\\x.dll')}
-    print('avant : ecriture', before, 'lecture config.json', read('config.json'))
+    print(setup, ': avant : ecriture', before, 'lecture config.json', read('config.json'))
     agent.CFG.update(dir=D, hub='http://hub', token='t', ffmpeg='ffmpeg')
     assert agent.protect_dir(D) and agent.protect_dir(D), 'droits non appliques'
     agent.save_config(token='u' * 30)
@@ -68,7 +66,7 @@ try:
     assert read('status.json') == 'OUI' and read('tray.ps1') == 'OUI', 'l icone ne lit plus son etat'
     assert write('control\\a.json') == 'OUI', 'l icone ne peut plus deposer de demande'
     os.remove(os.path.join(D, 'control', 'a.json'))
-    print(subprocess.run([agent.icacls_path(), D], capture_output=True, text=True).stdout)
+    print(subprocess.run([agent.icacls_path(), os.path.realpath(D)], capture_output=True, text=True).stdout)
     # l'agent tourne en compte SYSTEM : il garde tous ses acces
     sysout = os.path.join(D, 'systeme.txt')
     code = "import json; p=r'%s'; c=json.load(open(p+r'\\config.json')); open(p+r'\\systeme.txt','w').write(c['token'])" % D
@@ -79,7 +77,38 @@ try:
           "Unregister-ScheduledTask rh-sys -Confirm:$false" % (sys.executable, os.path.join(D, 't.py')))
     subprocess.run(['powershell.exe', '-NoProfile', '-Command', ps], check=True, timeout=120)
     assert open(sysout).read() == 'u' * 30, 'SYSTEM ne lit plus config.json'
+    print(setup, ': OK')
+
+
+def junction(target):
+    os.makedirs(target)
+    subprocess.run(['cmd', '/c', 'mklink', '/J', D, target], check=True, capture_output=True)
+
+
+assert not os.path.exists(D), 'un agent est deja installe ici'
+OTHER = os.path.join(os.environ['SystemDrive'] + os.sep, 'rh-disque')       # droits d'une racine de disque
+subprocess.run(['net', 'user', USER, PW, '/add'], check=True, capture_output=True)
+try:
+    check('dossier')
+    shutil.rmtree(D)
+    # dossier deplace sur un autre disque : c'est le vrai dossier qui doit etre protege
+    junction(os.path.join(OTHER, 'Reencodearr-agent'))
+    check('jonction')
+    # un agent 1.18.4 est deja passe : lien protege, vrai dossier encore ouvert
+    real = os.path.realpath(D)
+    subprocess.run([agent.icacls_path(), real, '/reset'], check=True, capture_output=True)
+    assert write('neuf.txt') == 'OUI' and agent.protect_dir(D) and write('neuf.txt') == 'NON', 'reprise apres la 1.18.4'
+    # lien vers un dossier qui n'est pas celui de l'agent : rien n'y est change
+    os.rmdir(D)
+    junction(os.path.join(OTHER, 'autre'))
+    acl = subprocess.run([agent.icacls_path(), os.path.join(OTHER, 'autre')], capture_output=True, text=True).stdout
+    assert not agent.protect_dir(D), 'lien etranger suivi'
+    assert acl == subprocess.run([agent.icacls_path(), os.path.join(OTHER, 'autre')], capture_output=True,
+                                 text=True).stdout, 'droits d un dossier etranger changes'
     print('OK')
 finally:
     subprocess.run(['net', 'user', USER, '/delete'], capture_output=True)
+    if os.path.isjunction(D):
+        os.rmdir(D)
     shutil.rmtree(D, ignore_errors=True)
+    shutil.rmtree(OTHER, ignore_errors=True)

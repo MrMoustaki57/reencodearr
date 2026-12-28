@@ -438,6 +438,11 @@ E-AC3. Réglage : Paramètres → Encodage, « Ajouter une piste audio compatibl
 La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
 fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
 
+### Hub 1.47.0 : les fichiers troués ne partent plus à l'encodage
+
+- Certains fichiers, sans doute importés avant la fin du téléchargement, ont la bonne taille mais des morceaux entiers vides. Le hub les repère dans toute la file et les classe en « Source abîmée : environ 36 % du contenu manque », à retélécharger. Presque tous les fichiers sont écartés sans rien lire, d'après l'espace qu'ils occupent sur le disque ; pour les autres, 300 petits blocs suffisent. Ce test marche aussi en mode « disques fragiles ».
+- Il est refait juste avant de remplacer l'original, même pour un fichier relancé à la main : un original troué n'est jamais effacé au profit d'un résultat troué.
+
 ### Hub 1.46.2 / agent 1.18.3 : un jeu se reconnaît à son usage de la carte
 
 - Une application en plein écran n'est plus prise pour un jeu si elle ne fait pas travailler la carte. L'icône mesure la part du moteur 3D utilisée par ce programme : il faut 25 % ou plus dans deux des trois dernières mesures, prises toutes les 5 s. Une photo dans FastStone ou une capture d'écran ne suspend donc plus l'encodage. Une fois reconnu, le jeu le reste tant qu'il est en plein écran.

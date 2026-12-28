@@ -48,7 +48,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.18.2'
+VERSION = '1.18.3'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -626,8 +626,8 @@ def conditions_loop():
 # plus de GAME_GIVE_UP_S, le fichier est rendu au hub (sans tentative perdue) pour qu'un autre PC le fasse et que la
 # memoire de la carte soit rendue au jeu. Trois signaux, chacun ignore la ou il n'existe pas :
 #   - Steam : HKEY_USERS\<utilisateur>\Software\Valve\Steam\RunningAppID (lisible par le compte SYSTEM de l'agent) ;
-#   - plein ecran : l'icone (session de l'utilisateur) ecrit control\fullscreen.state tant qu'une application
-#     Direct3D est en plein ecran (ou en plein ecran fenetre, hors navigateurs et lecteurs video) ;
+#   - plein ecran : l'icone (session de l'utilisateur) ecrit control\fullscreen.state tant qu'une application est en
+#     plein ecran (hors navigateurs et lecteurs video) ET fait vraiment travailler le moteur 3D de la carte ;
 #   - liste de programmes du host (reglage « games », par exemple eldenring.exe, cs2.exe).
 GAME_EVERY_S = 5
 GAME_LINGER_S = 90
@@ -2367,7 +2367,9 @@ namespace Reencodearr {
       "mpc-hc64", "mpc-be64", "mpv", "potplayer", "potplayermini64", "jellyfin", "jellyfinmediaplayer", "kodi", "plex",
       "netflix", "powerpnt", "explorer", "applicationframehost", "teams", "ms-teams", "zoom", "obs64", "wmplayer",
       "video.ui", "microsoft.media.player", "dwm" };
+    public static int Pid;        // processus de la derniere application vue en plein ecran
     public static string FullScreen() {
+      Pid = 0;
       int st;
       if (SHQueryUserNotificationState(out st) != 0) return "";
       if (st != 3 && st != 2) return "";            // 3 = Direct3D plein ecran, 2 = plein ecran (occupe)
@@ -2375,6 +2377,7 @@ namespace Reencodearr {
       string name = "";
       try { name = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName.ToLower(); } catch { }
       if (st == 2 && (name == "" || Array.IndexOf(NotGames, name) >= 0)) return "";
+      Pid = (int)pid;
       return name == "" ? "plein ecran" : name;
     }
   }
@@ -2600,12 +2603,42 @@ $script:hub = ''
 $script:histStamp = ''
 $script:iconKey = ''
 
+$script:game = @{ pid = 0; last = @(); on = $false; next = [datetime]::MinValue }
+
+function Get-Gpu3D([int]$id) {
+  # part (en %) du moteur 3D de la carte utilisee par ce processus ; -1 si Windows ne donne pas la mesure
+  try {
+    $rows = @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine `
+              -Filter "Name LIKE 'pid_${id}_%'" -Property Name, UtilizationPercentage -ErrorAction Stop)
+  } catch { return -1 }
+  if (-not $rows.Count) { return -1 }
+  $sum = 0
+  foreach ($r in $rows) {        # « _ » vaut n'importe quel caractere dans le filtre : pid exact verifie ici
+    if ($r.Name.StartsWith("pid_${id}_") -and $r.Name.EndsWith('engtype_3D')) { $sum += [int]$r.UtilizationPercentage }
+  }
+  return $sum
+}
+
+function Test-Game([int]$id, [datetime]$now) {
+  # etre en plein ecran ne suffit pas (capture d'ecran, visionneuse de photos) : un jeu fait calculer la carte sans
+  # arret. Il faut 25 % ou plus dans 2 des 3 dernieres mesures (une toutes les 5 s, elles varient beaucoup) ; reconnu,
+  # il le reste tant qu'il est en plein ecran
+  $g = $script:game
+  if ($g.pid -ne $id) { $g.pid = $id; $g.last = @(); $g.on = $false; $g.next = $now }
+  if (-not $g.on -and $id -and $now -ge $g.next) {
+    $g.next = $now.AddSeconds(5)
+    $g.last = @(@($g.last) + (Get-Gpu3D $id) | Select-Object -Last 3)
+    $g.on = @($g.last | Where-Object { $_ -ge 25 }).Count -ge 2
+  }
+  return $g.on
+}
+
 function Report-Game {
   # jeu en plein ecran : l'agent le lit dans control\fullscreen.state (fichier a jour = jeu en cours)
   $p = Join-Path $Dir 'control\fullscreen.state'
   try {
     $g = [Reencodearr.Game]::FullScreen()
-    if ($g) { [System.IO.File]::WriteAllText($p, $g) } elseif (Test-Path $p) { Remove-Item $p -Force }
+    if ((Test-Game ([Reencodearr.Game]::Pid) (Get-Date)) -and $g) { [System.IO.File]::WriteAllText($p, $g) } elseif (Test-Path $p) { Remove-Item $p -Force }
   } catch { }
 }
 

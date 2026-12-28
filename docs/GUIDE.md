@@ -438,6 +438,11 @@ E-AC3. Réglage : Paramètres → Encodage, « Ajouter une piste audio compatibl
 La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
 fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
 
+### Hub 1.46.2 / agent 1.18.3 : un jeu se reconnaît à son usage de la carte
+
+- Une application en plein écran n'est plus prise pour un jeu si elle ne fait pas travailler la carte. L'icône mesure la part du moteur 3D utilisée par ce programme : il faut 25 % ou plus dans deux des trois dernières mesures, prises toutes les 5 s. Une photo dans FastStone ou une capture d'écran ne suspend donc plus l'encodage. Une fois reconnu, le jeu le reste tant qu'il est en plein écran.
+- Un jeu Steam et les programmes de la liste du host sont toujours reconnus tout de suite. Un jeu très léger peut ne pas l'être : ajoutez-le à cette liste.
+
 ### Hub 1.46.1 / agent 1.18.2 : une capture d'écran n'est plus un jeu
 
 - L'Outil Capture d'écran de Windows couvre tout l'écran : l'agent le prenait pour un jeu et suspendait l'encodage. Il est maintenant ignoré, comme les autres outils de capture, les éléments de Windows (recherche, menu Démarrer, écran de verrouillage) et les logiciels de bureau à distance.

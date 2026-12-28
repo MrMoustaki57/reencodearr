@@ -3,11 +3,13 @@ ajouter ni y modifier de fichier, ni lire config.json et boot.ps1 ; il lit statu
 
   python tests/windows_droits.py
 """
+import ctypes
 import os
 import secrets
 import shutil
 import subprocess
 import sys
+from ctypes import wintypes
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'agent'))
@@ -17,30 +19,31 @@ D = os.path.join(os.environ['ProgramData'], 'Reencodearr-agent')
 USER, PW = 'rh-test', 'Aa1!' + secrets.token_hex(4)     # 14 caracteres au plus : au-dela, « net user » demande confirmation
 
 
-def as_user(code):
-    """Lance du PowerShell sous le compte ordinaire ; renvoie sa sortie."""
-    out = os.path.join(os.environ['PUBLIC'], 'rh-out.txt')
-    if os.path.exists(out):
-        os.remove(out)
-    script = os.path.join(os.environ['PUBLIC'], 'rh-test.ps1')
-    with open(script, 'w') as f:
-        f.write("$r = try { %s; 'OUI' } catch { 'NON' }; Set-Content -Path '%s' -Value $r[-1].ToString()\n" % (code, out))
-    ps = ("$c = New-Object PSCredential('%s', (ConvertTo-SecureString '%s' -AsPlainText -Force)); "
-          "Start-Process powershell.exe -Credential $c -WorkingDirectory C:\\ -Wait -ArgumentList "
-          "'-NoProfile -ExecutionPolicy Bypass -File %s'" % (USER, PW, script))
-    p = subprocess.run(['powershell.exe', '-NoProfile', '-Command', ps], capture_output=True, text=True, timeout=120)
-    assert os.path.exists(out), 'compte ordinaire non lance : ' + p.stdout + p.stderr
-    with open(out) as f:
-        v = f.read().strip()
-    return 'OUI' if v.endswith('I') else 'NON'
+def as_user(name, mode):
+    """Ouvre le fichier sous l'identite du compte ordinaire (jeton d'ouverture de session) : OUI ou NON."""
+    adv = ctypes.WinDLL('advapi32', use_last_error=True)
+    tok = wintypes.HANDLE()
+    # 2 = session interactive, comme une personne assise devant le PC
+    if not adv.LogonUserW(USER, '.', PW, 2, 0, ctypes.byref(tok)) or not adv.ImpersonateLoggedOnUser(tok):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        with open(os.path.join(D, name), mode) as f:
+            f.write('x') if mode == 'w' else f.read()
+        return 'OUI'
+    except PermissionError:
+        return 'NON'
+    finally:
+        if not adv.RevertToSelf():
+            os._exit(3)
+        ctypes.windll.kernel32.CloseHandle(tok)
 
 
 def write(name):
-    return as_user("[IO.File]::WriteAllText('%s', 'x')" % os.path.join(D, name))
+    return as_user(name, 'w')
 
 
 def read(name):
-    return as_user("[void][IO.File]::ReadAllText('%s')" % os.path.join(D, name))
+    return as_user(name, 'r')
 
 
 assert not os.path.exists(D), 'un agent est deja installe ici'

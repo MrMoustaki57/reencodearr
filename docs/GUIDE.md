@@ -437,6 +437,16 @@ E-AC3. Réglage : Paramètres → Encodage, « Ajouter une piste audio compatibl
 La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
 fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
 
+### Hub 1.49.0 : case de réveil et raison de l'attente
+
+- Onglet Hosts, sur un PC géré par le service de réveil : la case « Réveiller ce PC quand il y a du travail » dit si la
+  file peut l'allumer. Décochée, il reste suivi (« En veille », sans alerte) ; s'il est déjà allumé, il travaille quand
+  même et reste allumé jusqu'à la fin de ses fichiers.
+- Un host actif qui ne reçoit rien dit pourquoi : file vide, en pause, hors des horaires des disques fragiles, pool en
+  reconstruction, hors de sa plage horaire.
+- Paramètres → disques : le mode « disques fragiles » est indiqué comme manuel, la surveillance du pool comme automatique.
+- Le réglage « PC réveillé à la demande » du host s'appelle maintenant « PC géré par le service de réveil ».
+
 ### Hub 1.48.1 : les boutons « Copier » marchent aussi en http
 
 - Clés d'API et commande d'installation d'un host : la copie marche quand le hub est ouvert par son adresse locale (`http://192.168.x.x`), où le navigateur bloque la méthode habituelle. La clé reste masquée.
@@ -542,7 +552,7 @@ Pour un PC GPU partagé avec d'autres programmes, qui dort quand personne n'en a
 `niaflyx-reveil`, Wake-on-LAN). C'est le hub qui demande le PC, jamais l'agent : un PC endormi ne peut rien demander.
 
 - Réglage : Paramètres → Machines et réseau, « Service de réveil du PC GPU » (par exemple `http://192.168.1.121:18106`),
-  puis dans les réglages du host, la case « PC réveillé à la demande ».
+  puis dans les réglages du host, la case « PC géré par le service de réveil ».
 - Toutes les 30 s, le hub regarde s'il a du travail pour ce PC : un fichier en cours (réservé, en encodage ou en
   envoi), ou un fichier en file qu'il pourrait prendre (file non en pause, host actif avec un GPU coché, dans sa plage
   horaire, taille acceptée). Si oui : `POST /besoin` (client `reencodearr`, durée 900 s), renouvelé toutes les 5 min,

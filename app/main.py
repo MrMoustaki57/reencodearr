@@ -1457,7 +1457,7 @@ def _host_view(h, hub_url):
             'ffmpeg': info.get('ffmpeg'), 'nvenc': info.get('nvenc'), 'nvenc_error': info.get('nvenc_error'),
             'qsv': bool(info.get('qsv')), 'vaapi': bool(info.get('vaapi')), 'amf': bool(info.get('amf')),
             'policy': agents.policy(h), 'waiting': info.get('waiting') or '', 'conditions': info.get('conditions') or {},
-            'direct': info.get('direct') or {}, 'wake': wake.view(h),
+            'direct': info.get('direct') or {}, 'wake': wake.view(h), 'idle_why': '' if running else wake.idle_why(h),
             'token_pending': bool(h['token_next']), 'token_rotated': h['token_rotated'],
             'policy_supported': agents.vtuple(info.get('version')) >= (1, 8, 0),
             'reusable_key': bool(db.one('SELECT 1 FROM enroll_codes WHERE host_id=?', (h['id'],))),
@@ -1510,6 +1510,11 @@ async def host_patch(host_id: int, request: Request, user=Depends(ui)):
         except ValueError as e:
             raise HTTPException(400, str(e))
         db.run('UPDATE hosts SET policy=? WHERE id=?', (json.dumps(pol), host_id))
+    if 'wake_auto' in b:        # case de l'onglet Hosts : ne touche a aucun autre reglage du host
+        if not isinstance(b['wake_auto'], bool):
+            raise HTTPException(400, 'wake_auto : vrai ou faux attendu')
+        pol = agents.policy(db.one('SELECT * FROM hosts WHERE id=?', (host_id,)))
+        db.run('UPDATE hosts SET policy=? WHERE id=?', (json.dumps(dict(pol, wake_auto=b['wake_auto'])), host_id))
     if 'enabled' in b:
         db.run('UPDATE hosts SET enabled=? WHERE id=?', (1 if b['enabled'] else 0, host_id))
     if 'gpus_enabled' in b:
@@ -1522,7 +1527,7 @@ async def host_patch(host_id: int, request: Request, user=Depends(ui)):
         except Exception:
             raise HTTPException(400, 'nom deja utilise')
     journal.info('agent', '%s modifie le host %d : %s' % (user, host_id, json.dumps(
-        {k: b[k] for k in ('enabled', 'gpus_enabled', 'name', 'policy') if k in b})[:300]))
+        {k: b[k] for k in ('enabled', 'gpus_enabled', 'name', 'policy', 'wake_auto') if k in b})[:300]))
     return {'ok': True}
 
 

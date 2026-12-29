@@ -206,7 +206,10 @@ POLICY_DEFAULT = {'ac_only': False, 'idle_only': False, 'idle_minutes': 10, 'hou
                   # (Freyja sur gpu-veille) ; 0 = pas de surveillance
                   'gpu_share_mb': 0,
                   # PC endormi quand personne n'en a besoin, reveille par le service de reveil (hub 1.43.0, voir wake)
-                  'wake': False}
+                  'wake': False,
+                  # case « Reveiller ce PC quand il y a du travail » (hub 1.49.0) ; decochee, le PC reste suivi par le
+                  # service de reveil, mais la file seule ne l'allume plus
+                  'wake_auto': True}
 GAME_NAME = re.compile(r'^[\w .+\-()]{1,60}$')
 HOURS = re.compile(r'^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$')
 
@@ -225,7 +228,7 @@ def check_policy(b):
         raise ValueError('objet attendu')
     p = dict(POLICY_DEFAULT)
     for k in ('ac_only', 'idle_only', 'weekend_all_day', 'interrupt', 'low_priority', 'remote', 'auto_update',
-              'game_pause', 'wake'):
+              'game_pause', 'wake', 'wake_auto'):
         if k in b:
             p[k] = bool(b[k])
     if 'idle_minutes' in b:

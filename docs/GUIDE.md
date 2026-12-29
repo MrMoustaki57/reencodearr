@@ -444,6 +444,7 @@ fichiers étaient refusés à la vérification (« langues audio differentes »)
   même et reste allumé jusqu'à la fin de ses fichiers.
 - Un host actif qui ne reçoit rien dit pourquoi : file vide, en pause, hors des horaires des disques fragiles, pool en
   reconstruction, hors de sa plage horaire.
+- Paramètres → disques : le mode « disques fragiles » est indiqué comme manuel, la surveillance du pool comme automatique.
 - Le réglage « PC réveillé à la demande » du host s'appelle maintenant « PC géré par le service de réveil ».
 
 ### Hub 1.48.1 : les boutons « Copier » marchent aussi en http

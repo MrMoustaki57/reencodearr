@@ -1050,19 +1050,19 @@ async function loadSettings(keep = false, except = []) {
       + card('Disque des médias', `
         ${field('Nom affiché', txtIn('sp_label', s.space.label || 'DATA2'))}
         ${field("Alerte quand il est plein à", numIn('sp_pct', s.space.alert_pct ?? 95, 0, 100, '%'), '0 = jamais.')}`)
-      + card('Mode « disques fragiles »', `
-        ${check('fr_on', fr.enabled, 'Ménager les disques', "Un seul fichier lu à la fois, débit plafonné, horaires choisis. Le test d'avance des sources et la lecture directe du partage sont coupés.")}
+      + card('Mode « disques fragiles » (manuel)', `
+        ${check('fr_on', fr.enabled, 'Ménager les disques', "Réglage manuel : il reste actif tant que vous ne le décochez pas, quel que soit l'état des disques. Un seul fichier lu à la fois, débit plafonné, horaires choisis. Le test d'avance des sources et la lecture directe du partage sont coupés.")}
         ${field('Débit maximal', numIn('fr_mbs', fr.max_mbs ?? 30, 0, 10000, 'Mo/s'), '0 = sans limite.')}
         ${field('Horaires de la file', txtIn('fr_hours', fr.hours || '', '01:00-09:00'), "Vide = toute la journée. Hors de ces horaires, aucun nouveau fichier ne part ; ceux déjà commencés se terminent.")}
         <div class="card-foot"><span class="hint">${fr.renewed ? `Fait le ${new Date(fr.renewed * 1000).toLocaleDateString('fr-FR')}. ` : ''}Le jour du remplacement : ce bouton coupe le mode et remet les annonces Jellyfin épisode par épisode. Il ne relance pas la file.</span><button class="btn small" type="button" id="disks_new">Nouveaux disques installés</button></div>`)
-      + card('Surveillance du pool TrueNAS', `
+      + card('Surveillance du pool TrueNAS (automatique)', `
         ${field('Adresse du TrueNAS', txtIn('pl_url', pl.url || '', 'https://192.168.1.121'), 'En https:// obligatoirement.')}
         ${field('Utilisateur de la clé', txtIn('pl_user', pl.user || ''), "Le nom d'utilisateur TrueNAS auquel la clé est rattachée.")}
         ${field('Clé API (lecture seule)', keyIn('pl_key', pl.api_key || ''))}
         ${field('Nom du pool', txtIn('pl_name', pl.name || 'DATA2'))}
         ${check('pl_hold', pl.hold !== false, 'Retenir la file et prévenir par WhatsApp', "Pendant une reconstruction ou un contrôle du pool. La file repart seule ensuite, sauf si vous l'aviez mise en pause.")}
         <div class="card-foot"><button class="btn small" type="button" id="pl_test">Enregistrer et tester</button></div>`,
-        "Le hub lit l'état du pool pour ne pas ajouter de travail aux disques pendant une reconstruction.", !!(pl.url && pl.user && pl.api_key)),
+        "Le hub lit l'état du pool toutes les 5 minutes et retient la file pendant une reconstruction. Cette surveillance marche même quand le mode « disques fragiles » est coupé.", !!(pl.url && pl.user && pl.api_key)),
     machines:
       card('Adresses du hub', `
         ${field('URL publique du hub', txtIn('pub', s.public_url, 'http://adresse-du-hub:8095'), 'Celle que les agents du réseau local utilisent.')}

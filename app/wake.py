@@ -6,7 +6,8 @@ quand plus personne n'en a besoin. Le hub ne l'endort jamais lui-meme et n'envoi
 travail du service.
 
 C'est le hub qui demande, pas l'agent : un PC endormi ne peut rien demander. Les hosts concernes ont la case
-« PC reveille a la demande » (politique 'wake'). Chaque tour (30 s) :
+« PC gere par le service de reveil » (politique 'wake') ; la case « Reveiller ce PC quand il y a du travail »
+(politique 'wake_auto', hub 1.49.0) dit si la file peut l'allumer. Chaque tour (30 s) :
   - besoin si un de ces hosts a un fichier en cours (reserve, encodage ou envoi : les transferts seuls
     n'empechent pas la veille, d'ou le besoin tenu jusqu'a la fin du dernier envoi), ou si la file a un fichier
     qu'il pourrait prendre (file non en pause, host actif avec un GPU coche, dans sa plage horaire, taille
@@ -70,22 +71,39 @@ def _in_hours(pol, now):
     return start <= cur < end if start < end else (cur >= start or cur < end)
 
 
+def auto(h):
+    """Case « Reveiller ce PC quand il y a du travail » (politique 'wake_auto', cochee par defaut)."""
+    try:
+        return bool(json.loads(h['policy'] or '{}').get('wake_auto', True))
+    except (ValueError, TypeError, IndexError, KeyError):
+        return True
+
+
 def host_need(h, s=None, now=None):
-    """(besoin, raison) pour un host : fichier en cours, ou fichier en file qu'il pourrait prendre."""
+    """(besoin, raison) pour un host : fichier en cours, ou fichier en file qu'il pourrait prendre. Case de reveil
+    decochee : seul un fichier deja en cours compte, pour que le PC ne s'endorme pas en plein travail."""
     s = s or db.get_settings()
     now = now or time.time()
     busy = db.one("SELECT COUNT(*) n FROM jobs WHERE host_id=? AND status IN " + jobs.RUNNING_SQL, (h['id'],))['n']
     if busy:
         return True, '%d fichier(s) en cours sur %s' % (busy, h['name'])
+    if not auto(h):
+        return False, ''
+    n = takeable(h, s, now)
+    return (True, '%d vidéo(s) en file' % n) if n else (False, '')
+
+
+def takeable(h, s, now):
+    """Nombre de fichiers en file que ce host pourrait prendre maintenant."""
     try:
         pol = json.loads(h['policy'] or '{}')
     except (ValueError, TypeError):
         pol = {}
     trial = bool(s.get('paused') or disks.hold(s, now))      # file retenue : seuls les essais comptent
     if disks.pool_hold(s) or not h['enabled'] or not jobs.STAGING['ok']:
-        return False, ''
+        return 0
     if not json.loads(h['gpus_enabled'] or '[]') or not _in_hours(pol, now):
-        return False, ''
+        return 0
     max_bytes, _ = jobs._limits(h)
     sql = "SELECT COUNT(*) n FROM jobs WHERE status='queued' AND NOT COALESCE(hold_until,0) > ?"
     args = [now]
@@ -94,8 +112,33 @@ def host_need(h, s=None, now=None):
         args.append(max_bytes)
     if trial:
         sql += ' AND trial=1'
-    n = db.one(sql, args)['n']
-    return (True, '%d vidéo(s) en file' % n) if n else (False, '')
+    return db.one(sql, args)['n']
+
+
+def idle_why(h, s=None, now=None):
+    """Pourquoi ce host ne recoit aucun fichier en ce moment, pour l'onglet Hosts ; '' si rien ne le retient cote hub."""
+    s = s or db.get_settings()
+    now = now or time.time()
+    if not h['enabled'] or not json.loads(h['gpus_enabled'] or '[]'):
+        return ''                       # deja dit par la pastille du host
+    if not jobs.STAGING['ok']:
+        return "le dossier de travail du hub est injoignable"
+    why = disks.pool_hold(s)
+    if why:
+        return why
+    if takeable(h, s, now):
+        return ''
+    if not db.one("SELECT 1 FROM jobs WHERE status='queued' LIMIT 1"):
+        return 'la file est vide'
+    if s.get('paused'):
+        return 'la file est en pause'
+    why = disks.hold(s, now)
+    if why:
+        return why
+    pol = json.loads(h['policy'] or '{}')
+    if not _in_hours(pol, now):
+        return 'ce host travaille de %s' % pol['hours'].replace('-', ' à ')
+    return 'aucun fichier de la file ne lui convient pour le moment (taille, ou fichier en attente)'
 
 
 def _call(method, url, body=None):
@@ -209,7 +252,7 @@ def view(h):
     if not is_wake_host(h):
         return None
     url, _ = conf()
-    return {'configured': bool(url), 'etat': _STATE['etat'], 'since': _STATE['etat_t'] or None,
+    return {'configured': bool(url), 'auto': auto(h), 'etat': _STATE['etat'], 'since': _STATE['etat_t'] or None,
             'waking': waking(), 'need': bool(_STATE['need']), 'why': _STATE['why'], 'error': _STATE['error']}
 
 

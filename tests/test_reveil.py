@@ -159,6 +159,31 @@ assert not wake.host_need(db.one('SELECT * FROM hosts WHERE id=?', (gpu,)))[0], 
 db.run('UPDATE hosts SET enabled=1 WHERE id=?', (gpu,))
 print('  ok  : pas de reveil pour un host decoche, hors plage horaire ou pour des fichiers trop gros')
 
+# case « Reveiller ce PC quand il y a du travail » decochee : la file ne l'allume plus, un fichier en cours le garde allume
+host = lambda: db.one('SELECT * FROM hosts WHERE id=?', (gpu,))  # noqa: E731
+db.run('UPDATE hosts SET policy=? WHERE id=?', (json.dumps(dict(pol, wake_auto=False)), gpu))
+assert not wake.host_need(host())[0] and wake.view(host())['auto'] is False and wake.is_wake_host(host())
+j3 = job('S/3.mkv', 'encoding', gpu)
+assert wake.host_need(host())[0], 'fichier en cours : le PC ne doit pas s endormir'
+db.run('DELETE FROM jobs WHERE id=?', (j3,))
+db.run('UPDATE hosts SET policy=? WHERE id=?', (json.dumps(pol), gpu))
+assert wake.host_need(host())[0] and wake.view(host())['auto'] is True
+print('  ok  : case de reveil decochee : pas de reveil pour la file, besoin tenu pour un fichier en cours')
+
+# raison de l'attente ; mode « disques fragiles » hors horaires (cas du 29/12) puis dans les horaires
+lt = time.localtime()
+off = '%02d:00-%02d:00' % ((lt.tm_hour + 2) % 24, (lt.tm_hour + 4) % 24)
+on = '%02d:00-%02d:00' % (lt.tm_hour, (lt.tm_hour + 2) % 24)
+assert wake.idle_why(host()) == ''
+db.set_settings({'fragile': {'enabled': True, 'max_mbs': 30, 'hours': off}})
+assert not wake.host_need(host())[0] and 'disques fragiles' in wake.idle_why(host()), wake.idle_why(host())
+db.set_settings({'fragile': {'enabled': True, 'max_mbs': 30, 'hours': on}})
+assert wake.host_need(host())[0] and wake.idle_why(host()) == ''
+db.set_settings({'fragile': {'enabled': False, 'max_mbs': 30, 'hours': off}, 'paused': True})
+assert wake.idle_why(host()) == 'la file est en pause'
+db.set_settings({'paused': False})
+print('  ok  : raison de l attente : horaires des disques fragiles, pause ; reveil des l ouverture de la plage')
+
 # service injoignable : rien ne casse, l'appel est refait au tour suivant
 SVC.update(down=True, etat='veille')
 db.set_settings({'wake': {'url': 'http://127.0.0.1:9'}})
@@ -181,6 +206,11 @@ assert c.put('/api/settings', json={'wake': {'url': URL + '/', 'client': 'reenco
 assert db.get_settings()['wake'] == {'url': URL, 'client': 'reencodearr'}
 r = c.patch('/api/hosts/%d' % other, json={'policy': {'wake': True}}, headers=H2)
 assert r.status_code == 200 and agents.policy(db.one('SELECT * FROM hosts WHERE id=?', (other,)))['wake'] is True
+r = c.patch('/api/hosts/%d' % gpu, json={'wake_auto': False}, headers=H2)
+p2 = agents.policy(db.one('SELECT * FROM hosts WHERE id=?', (gpu,)))
+assert r.status_code == 200 and p2 == dict(pol, wake_auto=False), p2
+assert c.patch('/api/hosts/%d' % gpu, json={'wake_auto': 'non'}, headers=H2).status_code == 400
+assert c.patch('/api/hosts/%d' % gpu, json={'wake_auto': True}, headers=H2).status_code == 200
 hv = {h['name']: h for h in c.get('/api/hosts', headers=H2).json()['hosts']}
 assert hv['gpu-veille']['wake']['configured'] and hv['gpu-veille']['wake']['etat'] == 'veille'
 assert 'wake' in json.dumps(c.get('/api/settings/export?sections=network', headers=H2).json())

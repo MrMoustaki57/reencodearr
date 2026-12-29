@@ -652,6 +652,8 @@ async function loadHosts() {
       ${hs.running.filter(r => String(r.gpu) === String(g.id)).map(r => `<small>▶ ${esc(r.series)} — ${esc(r.file)} (${Math.round(r.progress)} %, ${esc(PHASE[r.phase] || r.phase)})</small>`).join('')}</span></label>`).join('')}
     ${hostUpdate(hs)}
     ${hostPolicy(hs)}
+    ${hs.idle_why && !hs.waiting ? `<div class="muted">⏳ Pas de travail pour l'instant : ${esc(hs.idle_why)}.</div>` : ''}
+    ${hostWake(hs)}
     ${hs.token_pending ? `<div class="muted">🔑 Nouveau jeton prêt : l'agent le prendra au prochain signe de vie${hs.agent_version && !/^(1\.(1[1-9]|[2-9]\d)|[2-9])/.test(hs.agent_version) ? ' (agent 1.11.0 ou plus récent nécessaire : mettez-le à jour)' : ''}.</div>` : hs.token_rotated ? `<div class="hint">Jeton renouvelé le ${new Date(hs.token_rotated * 1000).toLocaleDateString('fr-FR')}.</div>` : ''}
     <div class="host-acts"><button class="btn small danger" data-del>Retirer ce host</button><button class="btn small" data-pol>Réglages du host</button><button class="btn small" data-rot title="Donne un nouveau jeton à l'agent ; l'ancien est refusé 10 minutes après qu'il l'a pris">Renouveler le jeton</button>${hs.update.outdated && !hs.update.updating ? `<button class="btn small" data-upd ${hs.online ? '' : 'disabled title="host hors ligne"'}>Mettre à jour l'agent (${esc(hs.agent_version)} → ${esc(hs.update.latest)})</button>` : ''}</div></div>`).join('') : '<div class="empty">Aucun host. Cliquez sur « Ajouter un host ».</div>';
 }
@@ -667,7 +669,7 @@ function agoText(t) {
 // en pause ou sans GPU utilisable (orange)
 function hostState(hs) {
   const w = hs.wake;
-  if (!hs.online && w && w.etat === 'veille') return { cls: 'off', label: 'En veille', title: 'PC endormi par le service de réveil : il est réveillé dès qu\'un fichier l\'attend' };
+  if (!hs.online && w && w.etat === 'veille') return { cls: 'off', label: 'En veille', title: 'PC endormi par le service de réveil' + (w.auto ? ' : il est réveillé dès que la file a du travail pour lui' : ' ; case de réveil décochée : la file ne l\'allume pas') };
   if (!hs.online && w && w.waking) return { cls: 'work', label: 'Réveil en cours', title: 'PC tout juste réveillé : l\'agent reprend contact' };
   if (!hs.online && w && w.etat === 'reveil') return { cls: 'work', label: 'Réveil en cours', title: 'le service de réveil allume le PC' + (w.why ? ' (' + w.why + ')' : '') };
   if (!hs.online && w && w.etat === 'echec') return { cls: 'warn', label: 'Réveil en échec', title: 'le PC n\'a pas répondu au réveil après 3 min' };
@@ -696,7 +698,6 @@ function limitsText(p) {
   const t = [];
   if (p.remote) t.push('à distance');
   if (p.gpu_share_mb) t.push(`laisse la carte à un autre programme au-delà de ${p.gpu_share_mb} Mo`);
-  if (p.wake) t.push('réveillé à la demande');
   if (p.max_source_gb) t.push(`fichiers de ${p.max_source_gb} Go maximum`);
   if (p.max_height) t.push(`définition ${p.max_height}p maximum`);
   return t.length ? `<div class="muted">${esc(t.join(' · '))}</div>` : '';
@@ -743,7 +744,7 @@ async function editPolicy(hs) {
     <label>Taille maximale d'une source en Go (0 = pas de limite) <input id="p_maxgb" type="number" min="0" max="1000" step="0.5" value="${esc(p.max_source_gb || 0)}"></label>
     <label>Définition maximale <select id="p_maxh">${[[0, 'pas de limite'], [1080, '1080p (pas de 4K)'], [1440, '1440p'], [720, '720p']].map(([v, l]) => `<option value="${v}" ${(p.max_height || 0) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <label class="sort"><input type="checkbox" id="p_auto" ${p.auto_update !== false ? 'checked' : ''}> Mise à jour automatique de l'agent, quand il ne traite aucun fichier</label>
-    <label class="sort"><input type="checkbox" id="p_wake" ${p.wake ? 'checked' : ''}> PC réveillé à la demande : le hub demande au service de réveil (Paramètres) de l'allumer quand un fichier l'attend, et dit quand il a fini ; le service l'endort quand plus personne n'en a besoin</label>
+    <label class="sort"><input type="checkbox" id="p_wake" ${p.wake ? 'checked' : ''}> PC géré par le service de réveil (Paramètres) : il dort quand personne n'en a besoin. La case « Réveiller ce PC quand il y a du travail » apparaît alors dans l'onglet Hosts</label>
     <label class="sort"><input type="checkbox" id="p_remote" ${p.remote ? 'checked' : ''}> Host à distance : il joint le hub par l'adresse « hosts à distance » (Paramètres), jamais par l'adresse locale</label>
     </div>
     <h4>Accès direct aux médias (facultatif)</h4>
@@ -759,11 +760,17 @@ async function editPolicy(hs) {
       ac_only: $('#p_ac').checked, idle_only: $('#p_idle').checked, idle_minutes: parseInt($('#p_idle_min').value, 10) || 10,
       hours: $('#p_hours').value.trim(), weekend_all_day: $('#p_we').checked, max_temp: parseInt($('#p_temp').value, 10) || 0,
       interrupt: $('#p_int').checked, low_priority: $('#p_low').checked, game_pause: $('#p_game').checked, games: $('#p_games').value.trim(), gpu_share_mb: parseInt($('#p_share').value, 10) || 0,
-      max_source_gb: parseFloat($('#p_maxgb').value) || 0, max_height: parseInt($('#p_maxh').value, 10) || 0, remote: $('#p_remote').checked, wake: $('#p_wake').checked, auto_update: $('#p_auto').checked,
+      max_source_gb: parseFloat($('#p_maxgb').value) || 0, max_height: parseInt($('#p_maxh').value, 10) || 0, remote: $('#p_remote').checked, wake: $('#p_wake').checked, wake_auto: p.wake_auto !== false, auto_update: $('#p_auto').checked,
       series_root: $('#p_sroot').value.trim(), movies_root: $('#p_mroot').value.trim() } });
     toast('Réglages enregistrés : le host les applique dans les 15 secondes.');
   } catch (err) { toast(err.message, 6000); }
   S.hash.hosts = ''; loadHosts();
+}
+// Case de reveil, sur les PC geres par le service de reveil (la file peut les allumer, ou non)
+function hostWake(hs) {
+  const w = hs.wake; if (!w) return '';
+  return `<label class="sort small-row" title="Décochée : la file n'allume plus ce PC. S'il est déjà allumé, il travaille quand même et reste allumé jusqu'à la fin de ses fichiers."><input type="checkbox" data-wake ${w.auto ? 'checked' : ''}> Réveiller ce PC quand il y a du travail</label>`
+    + (!w.configured ? '<div class="warn-txt">⚠ Aucun service de réveil renseigné (Paramètres → Machines et réseau).</div>' : w.error ? `<div class="warn-txt">⚠ ${esc(w.error)}</div>` : '');
 }
 function hostUpdate(hs) {
   const u = hs.update || {};
@@ -775,6 +782,7 @@ $('#hostList').onchange = async e => {
   const card = e.target.closest('.host'); if (!card) return; const id = card.dataset.id;
   try {
     if (e.target.dataset.enabled !== undefined) await api('PATCH', '/api/hosts/' + id, { enabled: e.target.checked });
+    if (e.target.dataset.wake !== undefined) await api('PATCH', '/api/hosts/' + id, { wake_auto: e.target.checked });
     if (e.target.dataset.gpu !== undefined) await api('PATCH', '/api/hosts/' + id, { gpus_enabled: $$('[data-gpu]:checked', card).map(x => x.dataset.gpu) });
     S.hash.hosts = ''; loadHosts();
   } catch (err) { toast(err.message); }
@@ -1046,7 +1054,7 @@ async function loadSettings(keep = false, except = []) {
         ${field('Adresses du relais des spectateurs extérieurs', txtIn('tr_relay', t.relay_ips || '', '10.66.0.1'), 'Optionnel.')}`,
         "Les sources partent par la ligne montante de la maison, qui sert aussi Jellyfin. Les hosts du réseau local et les résultats qui reviennent ne sont pas limités.")
       + card('Agents', `
-        ${field('Service de réveil du PC GPU', txtIn('wk_url', s.wake.url || '', 'http://192.168.1.121:18106'), "Service partagé qui allume et endort un PC selon les besoins. Cochez aussi « PC réveillé à la demande » sur le host concerné. Le hub ne l'endort jamais lui-même. Vide = aucun.")}
+        ${field('Service de réveil du PC GPU', txtIn('wk_url', s.wake.url || '', 'http://192.168.1.121:18106'), "Service partagé qui allume et endort un PC selon les besoins. Cochez aussi « PC géré par le service de réveil » sur le host concerné. Le hub ne l'endort jamais lui-même. Vide = aucun.")}
         ${field("Délai avant de reprendre le fichier d'un agent muet", numIn('lease', s.lease_s, 60, 86400, 'secondes'), 'Le fichier repart alors en file pour une autre carte. 300 s suffisent en général.')}`),
     arr:
       card('Sonarr (séries)', `

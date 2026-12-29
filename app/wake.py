@@ -138,7 +138,7 @@ def idle_why(h, s=None, now=None):
     pol = json.loads(h['policy'] or '{}')
     if not _in_hours(pol, now):
         return 'ce host travaille de %s' % pol['hours'].replace('-', ' à ')
-    return 'aucun fichier de la file ne lui convient pour le moment (taille, ou fichier en attente)'
+    return 'aucun fichier de la file ne lui convient pour le moment'
 
 
 def _call(method, url, body=None):

@@ -60,13 +60,31 @@ async function api(method, path, body) {
 const fmtEta = s => s == null ? '' : s < 90 ? 'moins de 2 min' : s < 3600 ? Math.round(s / 60) + ' min' : s < 48 * 3600 ? Math.floor(s / 3600) + ' h ' + String(Math.round(s % 3600 / 60)).padStart(2, '0') : Math.round(s / 86400) + ' jours';
 function toast(msg, ms = 3500) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, ms); }
 
+// navigator.clipboard n'existe qu'en HTTPS ou sur localhost : en http://<ip>, copie par un champ temporaire hors ecran.
+// Le champ va dans la fenetre ouverte s'il y en a une (hors d'elle, rien ne peut etre selectionne).
+async function copyText(text) {
+  if (!text) return false;
+  if (window.isSecureContext && navigator.clipboard) {
+    try { await navigator.clipboard.writeText(text); return true; } catch (e) {}
+  }
+  const back = document.activeElement, ta = document.createElement('textarea');
+  ta.value = text; ta.readOnly = true; ta.style.cssText = 'position:fixed;top:0;left:-9999px';
+  ($('dialog[open]') || document.body).appendChild(ta);
+  ta.focus({ preventScroll: true }); ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) {}
+  ta.remove(); back?.focus?.({ preventScroll: true });
+  return ok;
+}
+
+// bouton avec « run » : agit sans fermer la fenetre
 function dialog(html, buttons) {
   return new Promise(res => {
     $('#dlgBody').innerHTML = html;
     const box = $('#dlgActions'); box.innerHTML = '';
     for (const b of buttons) {
       const el = document.createElement('button'); el.className = 'btn ' + (b.cls || ''); el.textContent = b.label;
-      el.onclick = () => { $('#dlg').close(); res(b.value); }; box.appendChild(el);
+      el.onclick = () => { if (b.run) return b.run(el); $('#dlg').close(); res(b.value); }; box.appendChild(el);
     }
     $('#dlg').onclose = () => res(null);
     $('#dlg').showModal();
@@ -652,7 +670,7 @@ async function loadHosts() {
       ${hs.running.filter(r => String(r.gpu) === String(g.id)).map(r => `<small>▶ ${esc(r.series)} — ${esc(r.file)} (${Math.round(r.progress)} %, ${esc(PHASE[r.phase] || r.phase)})</small>`).join('')}</span></label>`).join('')}
     ${hostUpdate(hs)}
     ${hostPolicy(hs)}
-    ${hs.idle_why && !hs.waiting ? `<div class="muted">⏳ Pas de travail pour l'instant : ${esc(hs.idle_why)}.</div>` : ''}
+    ${hs.idle_why && !hs.waiting ? `<div class="muted">⏳ Pas de travail pour l'instant (${esc(hs.idle_why)})</div>` : ''}
     ${hostWake(hs)}
     ${hs.token_pending ? `<div class="muted">🔑 Nouveau jeton prêt : l'agent le prendra au prochain signe de vie${hs.agent_version && !/^(1\.(1[1-9]|[2-9]\d)|[2-9])/.test(hs.agent_version) ? ' (agent 1.11.0 ou plus récent nécessaire : mettez-le à jour)' : ''}.</div>` : hs.token_rotated ? `<div class="hint">Jeton renouvelé le ${new Date(hs.token_rotated * 1000).toLocaleDateString('fr-FR')}.</div>` : ''}
     <div class="host-acts"><button class="btn small danger" data-del>Retirer ce host</button><button class="btn small" data-pol>Réglages du host</button><button class="btn small" data-rot title="Donne un nouveau jeton à l'agent ; l'ancien est refusé 10 minutes après qu'il l'a pris">Renouveler le jeton</button>${hs.update.outdated && !hs.update.updating ? `<button class="btn small" data-upd ${hs.online ? '' : 'disabled title="host hors ligne"'}>Mettre à jour l'agent (${esc(hs.agent_version)} → ${esc(hs.update.latest)})</button>` : ''}</div></div>`).join('') : '<div class="empty">Aucun host. Cliquez sur « Ajouter un host ».</div>';
@@ -826,7 +844,10 @@ $('#addHost').onclick = async () => {
       <p>${where}</p>${once}
       <code class="cmd">${esc(r.command)}</code>
       <p class="hint">L'agent se connecte à ${esc(r.url)} (il n'ouvre aucun port). ${r.remote ? 'Host à distance : pensez à lui fixer une taille maximale de fichier dans « Réglages du host » une fois installé.' : 'Si cette adresse n\'est pas joignable depuis la machine, renseignez « URL publique du hub » dans Paramètres puis regénérez la commande.'}</p>`,
-      [{ label: 'Copier', value: 'copy', cls: 'primary' }, { label: 'Fermer', value: null }]).then(v => { if (v === 'copy') navigator.clipboard?.writeText(r.command).then(() => toast('Commande copiée')); });
+      [{ label: 'Copier', cls: 'primary', run: async b => {
+        if (await copyText(r.command)) { b.textContent = 'Commande copiée'; return; }
+        getSelection().selectAllChildren($('#dlgBody .cmd')); b.textContent = 'Copie impossible : faites Ctrl+C';
+      } }, { label: 'Fermer', value: null }]);
   } catch (e) { toast(e.message); }
 };
 
@@ -1222,8 +1243,8 @@ $('#settingsForm').onclick = async e => {
     if (ak.akshow) { const k = $('#' + ak.akshow); k.type = k.type === 'password' ? 'text' : 'password'; e.target.textContent = k.type === 'password' ? 'Afficher' : 'Masquer'; }
     if (ak.akcopy) {
       const el = $('#' + ak.akcopy);
-      try { await navigator.clipboard.writeText(el.value); toast('Clé copiée'); }
-      catch (err) { el.type = 'text'; el.select(); toast('Copie impossible ici : la clé est sélectionnée, faites Ctrl+C', 6000); }
+      if (await copyText(el.value)) toast('Clé copiée');
+      else { el.type = 'text'; el.select(); toast('Copie impossible ici : la clé est sélectionnée, faites Ctrl+C', 6000); }
     }
     if (ak.akregen) {
       const w = ak.akregen === 'write';

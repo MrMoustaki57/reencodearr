@@ -446,6 +446,11 @@ fichiers étaient refusés à la vérification (« langues audio differentes »)
   reconstruction, hors de sa plage horaire.
 - Le réglage « PC réveillé à la demande » du host s'appelle maintenant « PC géré par le service de réveil ».
 
+### Hub 1.48.1 : les boutons « Copier » marchent aussi en http
+
+- Clés d'API et commande d'installation d'un host : la copie marche quand le hub est ouvert par son adresse locale (`http://192.168.x.x`), où le navigateur bloque la méthode habituelle. La clé reste masquée.
+- « Copier » ne ferme plus la fenêtre de la commande d'installation.
+
 ### Hub 1.48.0 : fichiers abîmés confiés à Leanarr
 
 - Un seul outil choisit et remplace un fichier abîmé : Leanarr. Le hub tient la liste (`GET /api/v1/damaged`), bloque le

@@ -60,13 +60,31 @@ async function api(method, path, body) {
 const fmtEta = s => s == null ? '' : s < 90 ? 'moins de 2 min' : s < 3600 ? Math.round(s / 60) + ' min' : s < 48 * 3600 ? Math.floor(s / 3600) + ' h ' + String(Math.round(s % 3600 / 60)).padStart(2, '0') : Math.round(s / 86400) + ' jours';
 function toast(msg, ms = 3500) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, ms); }
 
+// navigator.clipboard n'existe qu'en HTTPS ou sur localhost : en http://<ip>, copie par un champ temporaire hors ecran.
+// Le champ va dans la fenetre ouverte s'il y en a une (hors d'elle, rien ne peut etre selectionne).
+async function copyText(text) {
+  if (!text) return false;
+  if (window.isSecureContext && navigator.clipboard) {
+    try { await navigator.clipboard.writeText(text); return true; } catch (e) {}
+  }
+  const back = document.activeElement, ta = document.createElement('textarea');
+  ta.value = text; ta.readOnly = true; ta.style.cssText = 'position:fixed;top:0;left:-9999px';
+  ($('dialog[open]') || document.body).appendChild(ta);
+  ta.focus({ preventScroll: true }); ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) {}
+  ta.remove(); back?.focus?.({ preventScroll: true });
+  return ok;
+}
+
+// bouton avec « run » : agit sans fermer la fenetre
 function dialog(html, buttons) {
   return new Promise(res => {
     $('#dlgBody').innerHTML = html;
     const box = $('#dlgActions'); box.innerHTML = '';
     for (const b of buttons) {
       const el = document.createElement('button'); el.className = 'btn ' + (b.cls || ''); el.textContent = b.label;
-      el.onclick = () => { $('#dlg').close(); res(b.value); }; box.appendChild(el);
+      el.onclick = () => { if (b.run) return b.run(el); $('#dlg').close(); res(b.value); }; box.appendChild(el);
     }
     $('#dlg').onclose = () => res(null);
     $('#dlg').showModal();
@@ -818,7 +836,10 @@ $('#addHost').onclick = async () => {
       <p>${where}</p>${once}
       <code class="cmd">${esc(r.command)}</code>
       <p class="hint">L'agent se connecte à ${esc(r.url)} (il n'ouvre aucun port). ${r.remote ? 'Host à distance : pensez à lui fixer une taille maximale de fichier dans « Réglages du host » une fois installé.' : 'Si cette adresse n\'est pas joignable depuis la machine, renseignez « URL publique du hub » dans Paramètres puis regénérez la commande.'}</p>`,
-      [{ label: 'Copier', value: 'copy', cls: 'primary' }, { label: 'Fermer', value: null }]).then(v => { if (v === 'copy') navigator.clipboard?.writeText(r.command).then(() => toast('Commande copiée')); });
+      [{ label: 'Copier', cls: 'primary', run: async b => {
+        if (await copyText(r.command)) { b.textContent = 'Commande copiée'; return; }
+        getSelection().selectAllChildren($('#dlgBody .cmd')); b.textContent = 'Copie impossible : faites Ctrl+C';
+      } }, { label: 'Fermer', value: null }]);
   } catch (e) { toast(e.message); }
 };
 
@@ -1214,8 +1235,8 @@ $('#settingsForm').onclick = async e => {
     if (ak.akshow) { const k = $('#' + ak.akshow); k.type = k.type === 'password' ? 'text' : 'password'; e.target.textContent = k.type === 'password' ? 'Afficher' : 'Masquer'; }
     if (ak.akcopy) {
       const el = $('#' + ak.akcopy);
-      try { await navigator.clipboard.writeText(el.value); toast('Clé copiée'); }
-      catch (err) { el.type = 'text'; el.select(); toast('Copie impossible ici : la clé est sélectionnée, faites Ctrl+C', 6000); }
+      if (await copyText(el.value)) toast('Clé copiée');
+      else { el.type = 'text'; el.select(); toast('Copie impossible ici : la clé est sélectionnée, faites Ctrl+C', 6000); }
     }
     if (ak.akregen) {
       const w = ak.akregen === 'write';

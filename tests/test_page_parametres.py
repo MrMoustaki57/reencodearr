@@ -35,4 +35,9 @@ print('  ok  : tous les réglages du hub sont envoyés')
 panes = re.findall(r"^  \['(\w+)', ", js[js.index('const PANES'):js.index('const PANE_STORE')], re.M)
 bodies = re.findall(r'^    (\w+):$', form, re.M)
 assert panes == bodies and len(panes) == 9, (panes, bodies)
+
+# hub ouvert en http://<ip> : navigator.clipboard absent, toute copie doit passer par copyText et son repli
+copy = js[js.index('async function copyText('):js.index('function dialog(')]
+assert "execCommand('copy')" in copy and not re.search(r'navigator\.clipboard\??\.', js.replace(copy, '')), 'copie sans repli http'
+print('  ok  : les boutons Copier marchent aussi en http')
 print('tests page Paramètres : OK')

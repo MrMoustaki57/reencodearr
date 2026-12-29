@@ -437,6 +437,11 @@ E-AC3. Réglage : Paramètres → Encodage, « Ajouter une piste audio compatibl
 La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
 fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
 
+### Hub 1.48.1 : les boutons « Copier » marchent aussi en http
+
+- Clés d'API et commande d'installation d'un host : la copie marche quand le hub est ouvert par son adresse locale (`http://192.168.x.x`), où le navigateur bloque la méthode habituelle. La clé reste masquée.
+- « Copier » ne ferme plus la fenêtre de la commande d'installation.
+
 ### Hub 1.48.0 : fichiers abîmés confiés à Leanarr
 
 - Un seul outil choisit et remplace un fichier abîmé : Leanarr. Le hub tient la liste (`GET /api/v1/damaged`), bloque le

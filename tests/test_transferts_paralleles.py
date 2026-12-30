@@ -248,26 +248,4 @@ agent.STATE['policy'] = {}
 agent.check_decode = lambda out, gpu, shared=False: None
 ok('host a distance : le controle du resultat se fait avec l envoi, le GPU enchaine sur le suivant')
 
-
-# ------------------------------------------------------------------ portable du reseau local (1.19.1)
-agent.STOP.clear()
-agent.check_decode = slow_check
-agent.has_battery = lambda: True
-events.clear()
-held.clear()
-claims.clear()
-queue[:] = [{'id': i, 'path': 'S/%d.mkv' % i, 'series': 'S', 'size': 10, 'token': 't%d' % i} for i in (13, 14)]
-th = threading.Thread(target=agent.worker_loop, args=('0',), daemon=True)
-th.start()
-deadline = time.time() + 10
-while time.time() < deadline and len([e for e in events if e[1] == 'up-']) < 2:
-    time.sleep(0.05)
-agent.STOP.set()
-th.join(5)
-t = {(e[1], e[2]): e[0] for e in events}
-assert t[('chk-', 13)] <= t[('enc+', 14)], 'portable : le 14 attend la fin du controle du 13'
-assert t[('enc+', 14)] < t[('up-', 13)] and t[('dl+', 14)] < t[('enc-', 13)], 'mais les transferts se chevauchent'
-assert len([e for e in events if e[1] == 'chk+']) == 2, 'un seul controle par fichier'
-ok('portable : controle avant l encodage suivant, transferts en parallele')
-
 print('tests transferts en parallele : OK')

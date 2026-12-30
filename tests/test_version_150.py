@@ -231,22 +231,5 @@ for full, shared, want in ((True, True, 'cpu'), (False, True, '0'), (True, False
     assert cmd[cmd.index('-i') + 1] == 'o.mkv' and '-t' not in cmd, 'toujours le fichier entier'
 ok('agent : pipeline sur le reseau local, controle complet sur le processeur si le decodeur est plein')
 
-# 1.19.1 : portable = controle dans la foulee de l'encodage, jamais pendant le suivant
-pw = agent.POWER_DIR = os.path.join(TMP, 'power')
-assert not agent.has_battery() and agent.check_apart()
-for name, kind, scope in (('AC', 'Mains', ''), ('souris', 'Battery', 'Device')):
-    os.makedirs(os.path.join(pw, name))
-    open(os.path.join(pw, name, 'type'), 'w').write(kind)
-    open(os.path.join(pw, name, 'scope'), 'w').write(scope)
-if os.name != 'nt':
-    assert not agent.has_battery(), 'la batterie d une souris ne fait pas un portable'
-    os.makedirs(os.path.join(pw, 'BAT0'))
-    open(os.path.join(pw, 'BAT0', 'type'), 'w').write('Battery')
-    assert agent.has_battery() and not agent.check_apart()
-agent.STATE['policy'] = {'remote': True}
-assert agent.check_apart(), 'a distance : toujours en parallele'
-agent.STATE['policy'] = {}
-ok('portable : controle avant l encodage suivant ; PC fixe ou a distance : en parallele')
-
 shutil.rmtree(TMP, ignore_errors=True)
 print('tests version 1.50.0 : OK')

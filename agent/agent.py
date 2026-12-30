@@ -48,7 +48,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.19.1'
+VERSION = '1.19.0'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -435,21 +435,6 @@ def on_ac():
         return 'Discharging' not in battery
     except Exception:
         return None
-
-
-def has_battery():
-    """PC portable ? False si on ne sait pas."""
-    try:
-        if os.name == 'nt':
-            import ctypes
-            st = (ctypes.c_ubyte * 12)()        # SYSTEM_POWER_STATUS : BatteryFlag est le deuxieme octet
-            if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(st)):
-                return False
-            return not st[1] & 128              # 128 : pas de batterie, 255 : inconnu
-        return any(_read(os.path.join(POWER_DIR, n, 'type')) == 'Battery'
-                   and _read(os.path.join(POWER_DIR, n, 'scope')) != 'Device' for n in os.listdir(POWER_DIR))
-    except Exception:
-        return False
 
 
 def _read(path):
@@ -3323,17 +3308,10 @@ def prefetch(gpu, reserve, box):
     _track(t, False)
 
 
-def check_apart():
-    """Controler le resultat pendant l'encodage suivant ? Pas sur un portable (agent 1.19.1) : processeur, puces video et
-    refroidissement y sont partages, et controle et encodages s'y ralentissent l'un l'autre. A distance, si : le reseau
-    est lent et ce mode y a deja fait ses preuves."""
-    return bool((STATE.get('policy') or {}).get('remote')) or not has_battery()
-
-
-def send_bg(task, check=True):
-    """Thread : controle (sauf s'il est deja fait) puis envoie le resultat pendant que le GPU encode le suivant."""
+def send_bg(task):
+    """Thread : controle puis envoie le resultat pendant que le GPU encode deja le fichier suivant."""
     try:
-        if not check or task.verify(shared=True):
+        if task.verify(shared=True):
             task.send()
     finally:
         task.close()
@@ -3391,8 +3369,7 @@ def worker_loop(gpu):
                     th.start()
                     pre = (th, box)
                 # en parallele, le controle se fait avec l'envoi : le GPU passe tout de suite au fichier suivant
-                apart = overlap and check_apart()
-                if not task.encode(check=not apart):
+                if not task.encode(check=not overlap):
                     task.close()
                 elif overlap:
                     if sending:         # au plus un envoi en arriere-plan par GPU
@@ -3400,7 +3377,7 @@ def worker_loop(gpu):
                     status_move(gpu, '%s envoi' % gpu)
                     task.key = '%s envoi' % gpu
                     _track(task, True)
-                    sending = threading.Thread(target=send_bg, args=(task, apart), daemon=True)
+                    sending = threading.Thread(target=send_bg, args=(task,), daemon=True)
                     sending.start()
                 else:
                     task.send()

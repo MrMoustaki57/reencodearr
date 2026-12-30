@@ -20,6 +20,9 @@ DEFAULTS = {
                 # GPU AMD (VAAPI sous Linux, AMF sous Windows ; agent >= 1.9.0) : QP constant
                 'amd_qp': 24},
     'replace_mode': 'replace',        # replace = supprime l'original ; quarantine = le garde dans .quarantaine
+    # originaux gardes en quarantaine (hub 1.50.0, voir originals) : effaces apres days jours (0 = jamais, a la main) ;
+    # sous min_free_gb Go libres, ils ne sont plus gardes
+    'keep_original': {'days': 2, 'min_free_gb': 1000},
     'rename': {'enabled': True, 'strip_tag': True, 'pad3': False},
     'tolerance_s': 2.0,
     'min_gain_pct': 5,
@@ -46,7 +49,7 @@ DEFAULTS = {
     # copie quotidienne de la sauvegarde vers un second support (hub 1.37.0) : dossier monte dans le conteneur
     # (partage NFS du Synology), keep copies gardees ; vide = pas de copie
     'backup_copy': {'dir': '', 'keep': 4},
-    'vmaf': {'every': 20, 'seconds': 20, 'min_score': 87, 'keep_below': True},
+    'vmaf': {'every': 1, 'seconds': 20, 'min_score': 87, 'keep_below': True},
     'scan': {'level': 'quick', 'concurrency': 2},
     # fin du suivi automatique : desactivee par defaut (choix explicite de l'utilisateur), voir sonarr.on_series_progress
     # protect (hub 1.38.0) : series / films reencodes passes sur une copie de leur profil sans mise a niveau, voir arrguard
@@ -126,6 +129,10 @@ CREATE TABLE IF NOT EXISTS damaged(
   id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, series TEXT NOT NULL, size INTEGER, mtime INTEGER,
   defect TEXT NOT NULL, share REAL, detail TEXT, probe TEXT, status TEXT NOT NULL, found REAL, updated REAL,
   hold_until REAL, new_arr_id INTEGER, new_name TEXT, last_check TEXT, bad_files TEXT DEFAULT '[]');
+CREATE TABLE IF NOT EXISTS originals(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER, path TEXT NOT NULL, new_path TEXT NOT NULL, dest TEXT NOT NULL,
+  size INTEGER, moved REAL, stuck INTEGER DEFAULT 0);
+CREATE INDEX IF NOT EXISTS originals_moved ON originals(moved);
 CREATE UNIQUE INDEX IF NOT EXISTS damaged_live ON damaged(path) WHERE status IN ('open','replacing','checking');
 CREATE INDEX IF NOT EXISTS damaged_series ON damaged(series, status);
 """
@@ -181,6 +188,9 @@ def init(path):
         _conn.execute('ALTER TABLE jobs ADD COLUMN src_codec TEXT')
     if 'trial' not in {r[1] for r in _conn.execute('PRAGMA table_info(jobs)')}:       # hub 1.45.0 : essai en pause
         _conn.execute('ALTER TABLE jobs ADD COLUMN trial INTEGER DEFAULT 0')
+    if 'better' not in {r[1] for r in _conn.execute('PRAGMA table_info(jobs)')}:      # hub 1.50.0 : 2e essai
+        # 1 : note VMAF trop basse au premier essai, reencode une fois en meilleure qualite
+        _conn.execute('ALTER TABLE jobs ADD COLUMN better INTEGER DEFAULT 0')
     if 'holes' not in {r[1] for r in _conn.execute('PRAGMA table_info(episodes)')}:   # hub 1.48.0 : toute la bibliotheque
         _conn.execute('ALTER TABLE episodes ADD COLUMN holes REAL')     # NULL : pas encore regarde ; sinon part vide
     _conn.execute('CREATE INDEX IF NOT EXISTS ep_holes ON episodes(path) WHERE holes IS NULL')

@@ -54,7 +54,7 @@ agent.slot_ok = lambda g: True
 agent.STATE.update(enabled=True, paused=False, updating=False, gpus=['0'], waiting=None, local_pause=False,
                    policy={}, only_hot=False)
 agent.direct_source = lambda job: None
-agent.check_decode = lambda out, gpu: None
+agent.check_decode = lambda out, gpu, shared=False: None
 agent.build_cmd = lambda *a: []
 agent.PIPELINE_MIN_S = 0.05
 agent.KeepAlive.every = 0.05
@@ -177,7 +177,7 @@ assert [f[2] for f in fails] == [6] and fails[0][3]['requeue'] is True, events
 assert ('enc+', 6) not in t or not [e for e in events if e[1] == 'enc+' and e[2] == 6]
 ok('host desactive : le fichier telecharge d avance est rendu au hub sans compter comme un echec')
 
-# ------------------------------------------------------------------ source rapide : un job a la fois
+# ------------------------------------------------------------------ source rapide : en parallele aussi (1.19.0)
 agent.STOP.clear()
 agent.STATE['enabled'] = True
 agent.PIPELINE_MIN_S = 60
@@ -194,8 +194,8 @@ while time.time() < deadline and len([e for e in events if e[1] == 'up-']) < 2:
 agent.STOP.set()
 th.join(5)
 t = {(e[1], e[2]): e[0] for e in events}
-assert t[('up-', 7)] < t[('dl+', 8)] and not any(claims), (events, claims)
-ok('source rapide (reseau local) : un job a la fois, comme avant')
+assert t[('dl+', 8)] < t[('up-', 7)] and any(claims), (events, claims)
+ok('source rapide (reseau local) : en parallele aussi (agent 1.19.0)')
 
 # ------------------------------------------------------------------ host a distance : toujours en parallele (1.15.1)
 agent.STOP.clear()
@@ -218,7 +218,7 @@ agent.STATE['policy'] = {}
 ok('host a distance : le fichier suivant arrive pendant l encodage meme si le telechargement est rapide')
 
 # ------------------------------------------------------------------ controle du resultat en arriere-plan (1.15.2)
-def slow_check(out, gpu):
+def slow_check(out, gpu, shared=False):
     jid = [j for j, src in cmd_dest.items() if os.path.dirname(src) == os.path.dirname(out)][-1]
     ev('chk+', jid)
     time.sleep(0.3)
@@ -245,7 +245,7 @@ assert t[('enc+', 12)] < t[('chk-', 11)], 'le 12 s encode pendant le controle du
 assert t[('chk-', 11)] <= t[('up+', 11)] and t[('chk-', 12)] <= t[('up+', 12)], 'controle avant envoi'
 assert sorted(e[2] for e in events if e[1] == 'up-') == [11, 12], events
 agent.STATE['policy'] = {}
-agent.check_decode = lambda out, gpu: None
+agent.check_decode = lambda out, gpu, shared=False: None
 ok('host a distance : le controle du resultat se fait avec l envoi, le GPU enchaine sur le suivant')
 
 print('tests transferts en parallele : OK')

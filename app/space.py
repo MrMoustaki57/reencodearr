@@ -4,7 +4,7 @@ date de fin estimee au debit des dernieres 24 h. Alerte au-dela de space.alert_p
 import os
 import time
 
-from . import config, db, jobs
+from . import config, db, jobs, originals
 
 _CACHE = {'t': 0, 'v': None}
 
@@ -57,7 +57,11 @@ def info(force=False):
 def alert():
     """Texte d'alerte si un disque des medias depasse le seuil, sinon None."""
     v = info()
-    full = [d for d in v['disks'] if v['alert_pct'] and d['pct'] >= v['alert_pct']]
+    # les originaux gardes quelques jours s'effacent seuls (et plus tot si la place manque) : ils ne comptent pas ;
+    # retires du premier disque seulement, celui de l'alerte
+    kept = originals.kept_size() if originals.days() else 0
+    full = [d for i, d in enumerate(v['disks']) if v['alert_pct']
+            and d['pct'] - (100 * kept / d['total'] if i == 0 else 0) >= v['alert_pct']]
     if not full:
         return None
     d = full[0]

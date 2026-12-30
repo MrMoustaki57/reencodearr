@@ -575,6 +575,22 @@ Pour un PC GPU partagé avec d'autres programmes, qui dort quand personne n'en a
   veille ne déclenche pas d'alerte « hors ligne » ; un PC qui ne se réveille pas (3 min sans réponse) envoie une
   alerte, une fois par jour au plus.
 
+### Hub 1.50.0 / agent 1.19.0 : qualité contrôlée partout, originaux gardés, PC sans temps mort
+
+- **Mesure de qualité recalée.** Le même instant demandé à deux fichiers ne donne pas toujours la même image (MP4 et TS
+  surtout) : la note VMAF comparait parfois une image à sa voisine et refusait un fichier sain. Le hub cale d'abord les
+  deux extraits image par image. S'il n'y arrive pas (images manquantes), il essaie un autre extrait, puis renonce à la mesure.
+- **Chaque fichier est mesuré** (réglage « un fichier sur » à 1 par défaut ; une installation existante garde sa valeur).
+  Sous le score minimal, le fichier est réencodé **une fois** en meilleure qualité (`high_delta`) ; si la note reste trop
+  basse, l'original est gardé.
+- **Originaux gardés quelques jours** : avec « Garder l'original quelque temps », l'original remplacé va dans
+  `.quarantaine/originaux` et s'efface tout seul après 2 jours (réglable, 0 = jamais). Il n'est effacé que si son remplaçant est
+  en place. Bouton « Originaux gardés » dans Paramètres pour en remettre un. Sous 1000 Go libres (réglable), les plus anciens
+  partent en avance, puis les nouveaux ne sont plus gardés. Le reste de la quarantaine n'est jamais effacé automatiquement.
+- **Transferts et contrôle pendant l'encodage, sur tous les PC** (avant : hosts à distance seulement) : la carte
+  enchaîne sur le fichier suivant. Le contrôle reste un décodage complet ; si le décodeur de la carte NVIDIA est plein, il
+  se fait sur le processeur, en priorité basse. Les statistiques ne comptent plus deux fois le temps de fichiers simultanés.
+
 ### Hub 1.42.1 / agent 1.17.1 : sous-titres ARIB, jaquettes, sources illisibles
 
 - Les sous-titres que le MKV ne peut pas contenir (télétexte DVB) sont ignorés par l'agent **et** par le contrôle du hub. Les sous-titres ARIB et DVB l'étaient aussi, à tort, jusqu'à la version 1.45.1. Avant, le hub les comptait et refusait un résultat sain (« sous-titres 1 -> 0 », One Piece).
@@ -613,7 +629,7 @@ Pour un PC GPU partagé avec d'autres programmes, qui dort quand personne n'en a
 - **Métriques Prometheus** : `GET /metrics` (sans connexion, réseau local seulement ; jamais exposé par le relais) :
   file par état, place gagnée / restante, débit, disque, hosts (en ligne, en cours, terminés, place gagnée, agent en
   retard), échecs ouverts par cause, VMAF des 7 derniers jours. Désactivable dans Paramètres.
-- **Captures avant / après** : pour chaque fichier mesuré par VMAF (1 sur 20), 3 images de l'original et du résultat
+- **Captures avant / après** : pour chaque fichier mesuré par VMAF (un sur 20 au plus, ou note basse), 3 images de l'original et du résultat
   aux mêmes instants (20, 50 et 80 % du fichier), prises juste après la mesure (quelques secondes, jamais bloquant).
   File d'attente → bouton « Qualité ». Gardées 30 jours.
 
@@ -666,7 +682,7 @@ signale) au lieu de bloquer le hub ; la copie étant relue et vérifiée, une é
 
 ### Contrôle de qualité VMAF
 
-Paramètres → Contrôle et remplacement : un fichier sur N (20 par défaut, 0 = jamais) est comparé à son original avant le
+Paramètres → Contrôle et remplacement : un fichier sur N (1 par défaut : tous, 0 = jamais) est comparé à son original avant le
 remplacement, sur un extrait de 20 s pris aux deux cinquièmes du fichier. VMAF note l'image de 0 à 100 ; vers 93 et
 plus, la différence ne se voit pas. Sous le score minimal (87 par défaut), l'original est conservé et le fichier
 apparaît comme « ignoré », avec son score ; décochez « Sous ce score, garder l'original » pour remplacer quand même

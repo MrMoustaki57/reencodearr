@@ -63,7 +63,7 @@ os.environ['FAKE_VMAF'] = '94.567'
 assert vmaf.score('/o.mkv', '/e.mkv', 1500, {'seconds': 20}) == 94.57
 args = json.load(open(os.environ['FAKE_VMAF_ARGS']))
 assert args[args.index('-i') + 1] == '/e.mkv' and args[args.index('-i', args.index('-i') + 1) + 1] == '/o.mkv'
-assert args.count('600.0') == 2 and 'libvmaf' in args[args.index('-lavfi') + 1]
+assert args.count('600.0') == 2 and 'setpts=PTS-STARTPTS' in args[args.index('-lavfi') + 1] and 'libvmaf' in args[args.index('-lavfi') + 1]
 os.environ['FAKE_VMAF'] = 'fail'
 assert vmaf.score('/o.mkv', '/e.mkv', 1500) is None
 ok('mesure : encode compare a l original sur le meme extrait ; echec de mesure = None')
@@ -92,6 +92,13 @@ else:
     db.set_settings({'vmaf': {'every': 1, 'min_score': 87, 'keep_below': True}})
     os.environ['FAKE_VMAF'] = '80'
     jid, src = make(1)
+    jobs.finalize(jid)
+    r = db.one('SELECT status,error,vmaf FROM jobs WHERE id=?', (jid,))
+    assert r['status'] == 'queued' and 'meilleure qualite' in r['error'] and r['vmaf'] is None, dict(r)
+    j = db.one('SELECT better, attempts FROM jobs WHERE id=?', (jid,))
+    q0, q1 = (jobs.quality_for('S', db.get_settings(), x) for x in (0, j['better']))
+    assert j['better'] == 1 and j['attempts'] == 0 and q1['cq'] == q0['cq'] - 4 and q1['qsv_quality'] == q0['qsv_quality'] - 4
+    db.run("UPDATE jobs SET status='verifying' WHERE id=?", (jid,))        # second resultat, toujours mauvais
     jobs.finalize(jid)
     r = db.one('SELECT status,error,vmaf FROM jobs WHERE id=?', (jid,))
     assert r['status'] == 'skipped' and 'VMAF 80.0' in r['error'] and r['vmaf'] == 80.0, dict(r)

@@ -48,7 +48,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.18.7'
+VERSION = '1.19.0'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -944,9 +944,9 @@ def must_yield():
     return bool(STATE.get('waiting')) and not STATE.get('only_hot') and (STATE.get('policy') or {}).get('interrupt', True)
 
 
-def popen_priority():
+def popen_priority(force=False):
     """Options de subprocess pour faire tourner ffmpeg en priorite basse (le PC reste fluide pour l'utilisateur)."""
-    if not (STATE.get('policy') or {}).get('low_priority'):
+    if not force and not (STATE.get('policy') or {}).get('low_priority'):
         return {}
     if os.name == 'nt':
         return {'creationflags': 0x00004000}        # BELOW_NORMAL_PRIORITY_CLASS
@@ -1342,21 +1342,46 @@ def decode_errors(stderr):
     return [ln for ln in (stderr or '').splitlines() if ln.strip() and not HARMLESS.search(ln.strip())]
 
 
-def run_guarded(cmd, gpu=''):
+def run_guarded(cmd, gpu='', low=False):
     """subprocess.run, mais suspendu pendant un jeu (le controle decode sur la carte graphique) et arrete si un
     autre programme prend la carte gpu (le controle est alors refait sur le processeur)."""
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8',
-                         errors='replace')
+                         errors='replace', **(popen_priority(True) if low else {}))
     with GameGuard(p), CardWatch(p, gpu):
         out, err = p.communicate()
     return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
 
-def check_decode(out, gpu):
-    """Decodage video complet du resultat. L'audio est copie tel quel : on ne le decode pas."""
+DECODER_FULL = 85        # % d'occupation du decodeur a partir duquel le controle passe sur le processeur
+
+
+def decoder_busy(gpu, tries=3):
+    """Decodeur video de cette carte NVIDIA deja plein (encodage du fichier suivant) ? False si on ne sait pas."""
+    seen = []
+    for i in range(tries):
+        if i and STOP.wait(1):
+            return False
+        try:
+            out = run_bounded(['nvidia-smi', '-i', str(gpu), '--query-gpu=utilization.decoder',
+                               '--format=csv,noheader,nounits'], 15, capture_output=True, text=True, encoding='utf-8',
+                              errors='replace').stdout
+            seen.append(int(out.strip()))
+        except Exception:
+            return False
+    return sum(seen) / len(seen) >= DECODER_FULL
+
+
+def check_decode(out, gpu, shared=False):
+    """Decodage video complet du resultat. L'audio est copie tel quel : on ne le decode pas. shared : la carte encode
+    deja le fichier suivant ; si son decodeur est plein, le controle se fait sur le processeur, en priorite basse et
+    sur la moitie des coeurs, pour ne pas ralentir l'encodage."""
     if card_taken(gpu):
         gpu = 'cpu'
-    cmd = [CFG['ffmpeg'], '-v', 'error', '-nostdin']
+    elif shared and str(gpu).isdigit() and decoder_busy(gpu):
+        gpu = 'cpu'
+    soft = {'low': True} if shared else {}
+    threads = ['-threads', str(max(1, (os.cpu_count() or 2) // 2))] if shared else []
+    cmd = [CFG['ffmpeg'], '-v', 'error', '-nostdin'] + (threads if gpu == 'cpu' else [])
     if gpu == QSV:
         cmd += ['-hwaccel', 'qsv']
     elif gpu == VAAPI:
@@ -1366,9 +1391,10 @@ def check_decode(out, gpu):
     elif gpu != 'cpu':
         cmd += ['-hwaccel', 'cuda', '-hwaccel_device', gpu]
     cmd += LOCAL_ONLY + ['-i', out, '-map', '0:v:0', '-f', 'null', '-']
-    p = run_guarded(cmd, gpu)
+    p = run_guarded(cmd, gpu, **(soft if gpu == 'cpu' else {}))
     if (p.returncode != 0 or decode_errors(p.stderr)) and gpu != 'cpu':   # on retente sans acceleration
-        p = run_guarded([CFG['ffmpeg'], '-v', 'error', '-nostdin'] + LOCAL_ONLY + ['-i', out, '-map', '0:v:0', '-f', 'null', '-'])
+        p = run_guarded([CFG['ffmpeg'], '-v', 'error', '-nostdin'] + threads + LOCAL_ONLY
+                        + ['-i', out, '-map', '0:v:0', '-f', 'null', '-'], **soft)
     errs = decode_errors(p.stderr)
     if p.returncode == 0 and not errs:
         return None
@@ -2809,7 +2835,10 @@ class Task:
             direct = direct_source(job)
             free = shutil.disk_usage(self.work).free
             if free < (job.get('size') or 0) * (1 if direct else 2) + reserve + (2 << 30):
-                return self.fail('espace disque insuffisant sur %s' % CFG['dir'])
+                why = 'espace disque insuffisant sur %s' % CFG['dir']
+                if reserve:         # fichier pris d'avance : la place reviendra apres l'encodage en cours, rien a compter
+                    self.yielded['why'] = why
+                return self.fail(why)
             log('job %d : %s (GPU %s)' % (job['id'], job['path'], self.gpu))
             if direct:
                 self.src = direct        # lu sur le partage des medias : pas de telechargement depuis le hub
@@ -2824,8 +2853,9 @@ class Task:
                 # en plusieurs connexions, un lien lent peut passer sous le seuil : on ne repasse en une seule
                 # connexion que si le telechargement a ete franchement rapide
                 SPEED['slow'] = self.dl_seconds >= (PIPELINE_MIN_S / 3 if slow else PIPELINE_MIN_S)
-                # host a distance ou lien lent : le fichier suivant arrive et le precedent repart pendant l'encodage
-                self.pipeline = remote or SPEED['slow'] or self.dl_seconds >= PIPELINE_MIN_S
+                # le fichier suivant arrive et le precedent repart pendant l'encodage
+                # (et, depuis 1.19.0, sur le reseau local aussi : la carte n'attend plus les transferts ni le controle)
+                self.pipeline = True
             return True
         except Exception as e:
             return self.fail(str(e)[:250])
@@ -2887,7 +2917,7 @@ class Task:
         except Exception as e:
             return self.fail(str(e)[:250])
 
-    def verify(self):
+    def verify(self, shared=False):
         """Decode tout le resultat avant l'envoi. True si le fichier est bon."""
         job, gpu, out = self.job, self.gpu, self.out
         try:
@@ -2895,7 +2925,7 @@ class Task:
             # le controle decode tout le film (plus de 10 min pour un 4K) : sans signe de vie, le bail expire et
             # le hub refuse ensuite l'envoi du resultat (job Resident Evil, 3125 a 3129)
             with KeepAlive(self.report, 'check', lambda: 99) as ka:
-                bad = check_decode(out, gpu)
+                bad = check_decode(out, gpu, shared) if shared else check_decode(out, gpu)
             if ka.cancel.is_set():
                 return self.fail('annule')
             if bad:
@@ -2933,7 +2963,8 @@ TRANSFERS = set()       # jobs telecharges d'avance ou en cours d'envoi en arrie
 # plus de PIPELINE_MIN_S secondes (host a distance), l'agent telecharge le fichier suivant et envoie le precedent
 # pendant qu'il encode. Le GPU n'attend plus le reseau. Depuis 1.15.1 : toujours pour un host a distance (le
 # telechargement en 4 connexions passait sous le seuil et le pipeline ne se declenchait plus). Depuis 1.15.2 : le
-# controle du resultat (decodage complet) se fait aussi en arriere-plan, avant l'envoi.
+# controle du resultat (decodage complet) se fait aussi en arriere-plan, avant l'envoi. Depuis 1.19.0 : pour toutes les
+# sources telechargees ; PIPELINE_MIN_S ne sert plus qu'a choisir le telechargement en plusieurs connexions.
 PIPELINE_MIN_S = 60
 SPEED = {'slow': False}     # dernier telechargement lent : le suivant se fait en plusieurs connexions
 
@@ -3280,7 +3311,7 @@ def prefetch(gpu, reserve, box):
 def send_bg(task):
     """Thread : controle puis envoie le resultat pendant que le GPU encode deja le fichier suivant."""
     try:
-        if task.verify():
+        if task.verify(shared=True):
             task.send()
     finally:
         task.close()

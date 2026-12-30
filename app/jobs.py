@@ -68,10 +68,11 @@ def _cancel_queued(series):
     return len(rows)
 
 
-def quality_for(series, s):
-    """Reglages de qualite envoyes a l'agent : ceux des Parametres, abaisses de high_delta en « qualite haute »."""
+def quality_for(series, s, better=False):
+    """Reglages de qualite envoyes a l'agent : ceux des Parametres, abaisses de high_delta en « qualite haute ».
+    better : second essai d'un fichier mal note, abaisses encore d'autant."""
     q = dict(s['quality'])
-    if group_mode(series) == 'high':
+    for _ in range((group_mode(series) == 'high') + bool(better)):
         d = int(s.get('high_delta') or 4)
         for k in ('cq', 'cpu_crf', 'qsv_quality', 'amd_qp'):
             if isinstance(q.get(k), (int, float)):
@@ -215,12 +216,20 @@ def prioritize_job(job_id, force=False):
         # Interrompt l'encodage le moins avance (le moins de travail perdu). L'envoi du resultat n'est pas
         # interrompu. Son lot est fixe des maintenant pour qu'il repasse juste derriere le fichier force.
         # Le controle final ('check') n'est pas interruptible : on n'y touche pas.
-        v = c.execute("SELECT id FROM jobs WHERE status IN ('claimed','encoding') AND cancel=0 "
-                      "AND phase NOT IN ('check','ready') "
-                      "ORDER BY phase='encode',progress,started DESC LIMIT 1").fetchone()
-        if not v:
+        by = {}
+        for r in c.execute("SELECT id,host_id,gpu,phase,progress FROM jobs WHERE status IN ('claimed','encoding') "
+                           "AND cancel=0 AND phase!='check' ORDER BY phase!='encode',started,id").fetchall():
+            by.setdefault((r['host_id'], r['gpu']), []).append(r)
+        # le premier de chaque GPU est celui qu'il traite ; les suivants sont pris d'avance (agent >= 1.15.0)
+        by = {k: g for k, g in by.items() if g[0]['phase'] != 'ready'}
+        if not by:
             return {'ok': True, 'preempted': None}
+        group = min(by.values(), key=lambda g: (g[0]['phase'] == 'encode', g[0]['progress'] or 0, -g[0]['id']))
+        v = group[0]
         c.execute('UPDATE jobs SET cancel=2,batch=?,urgent=1 WHERE id=?', (head - 1, v['id']))
+        # les fichiers pris d'avance sur ce GPU retournent aussi en file, sinon ils passeraient avant le fichier force
+        for r in group[1:]:
+            c.execute('UPDATE jobs SET cancel=2 WHERE id=?', (r['id'],))
         return {'ok': True, 'preempted': v['id']}
 
 
@@ -598,15 +607,32 @@ WINDOW = 20         # repartition : choix parmi les 20 premiers fichiers de la f
 _SPEED = {'t': 0, 'cls': {}}
 
 
+def busy_seconds(rows):
+    """Temps pendant lequel au moins un fichier etait en cours, pour des couples (debut, fin) : depuis l'agent 1.19.0,
+    un PC telecharge et envoie pendant qu'il encode ; additionner les durees compterait deux fois le meme temps."""
+    total, end = 0.0, 0.0
+    for a, b in sorted((a, b) for a, b in rows if a and b and b > a):
+        if b > end:
+            total += b - max(a, end)
+            end = b
+    return total
+
+
 def host_speed_class(host_id, c=None):
     """'fast', 'slow' ou '' : debit d'un host (Go de source traites par heure, transferts compris) compare aux
     autres, sur les 7 derniers jours. Un host a distance au reseau lent ressort lent, comme un vieux GPU."""
     now = time.time()
     if now - _SPEED['t'] > 600:
         q = (c.execute if c else lambda sql, a: db.q(sql, a))
-        rows = q("SELECT host_id, SUM(src_size) s, SUM(finished-started) t, COUNT(*) n FROM jobs WHERE status='done' "
-                 "AND finished>? AND started IS NOT NULL GROUP BY host_id", (now - 7 * 86400,))
-        rates = {r['host_id']: r['s'] / r['t'] for r in rows if r['t'] and r['n'] >= 5}
+        by = {}
+        for r in q("SELECT host_id, gpu, src_size, started, finished FROM jobs WHERE status='done' "
+                   "AND finished>? AND started IS NOT NULL", (now - 7 * 86400,)):
+            by.setdefault(r['host_id'], {}).setdefault(r['gpu'], []).append(r)
+        rates = {}
+        for h, gpus in by.items():
+            t = sum(busy_seconds([(r['started'], r['finished']) for r in g]) for g in gpus.values())
+            if t and sum(map(len, gpus.values())) >= 5:
+                rates[h] = sum(r['src_size'] or 0 for g in gpus.values() for r in g) / t
         cls = {}
         if len(rates) >= 2:
             vals = sorted(rates.values())
@@ -744,7 +770,7 @@ def claim(host, gpu, ahead=False):
                 'kind': 'movie' if movie else 'series',
                 # disques fragiles : pas de lecture directe, elle durerait tout l'encodage et echapperait au plafond
                 'rel': '' if disks.fragile(s) else j['path'][len(config.MOVIE_PREFIX):] if movie else j['path'],
-                'duration': probe.get('duration', 0), 'quality': quality_for(j['series'], s), 'video_kbps': kbps, 'token': token,
+                'duration': probe.get('duration', 0), 'quality': quality_for(j['series'], s, j['better']), 'video_kbps': kbps, 'token': token,
                 'audio_compat': s.get('audio_compat') or {}}
 
 
@@ -1065,6 +1091,15 @@ def _fail_final(job_id, reason):
         _record_permanent_failure(j, reason)
 
 
+def retry_better(job_id, j, score):
+    """Note VMAF sous le minimum : le fichier repart une fois en file avec une meilleure qualite (hub 1.50.0). Le
+    second resultat est toujours mesure ; s'il est encore sous le minimum, l'original est garde."""
+    why = 'VMAF %.1f trop bas : nouvel essai en meilleure qualite' % score
+    journal.warn('vmaf', 'job %d (%s) : %s' % (job_id, j['path'].rsplit('/', 1)[-1], why))
+    db.run("UPDATE jobs SET status='queued',host_id=NULL,gpu=NULL,progress=0,phase='',speed='',cancel=0,out_size=NULL,"
+           "vmaf=NULL,better=1,attempts=MAX(attempts-1,0),error=? WHERE id=? AND status='verifying'", (why, job_id))
+
+
 def _skip(job_id, j, reason):
     """Resultat valide mais sans interet : ce n'est ni une erreur ni un episode defectueux."""
     journal.warn('replace', 'job %d (%s) ignore : %s' % (job_id, j['path'].rsplit('/', 1)[-1], reason))
@@ -1196,11 +1231,14 @@ def finalize(job_id):
             'grossirait le fichier de %.0f %%' % -gain if gain < 0 else 'ne ferait gagner que %.0f %%' % gain))
 
     if j['vmaf'] is None:       # deja mesure si le remplacement a attendu la fin d'une lecture
-        score, keep = vmaf.check(job_id, src, staged, sa['duration'])
+        score, keep = vmaf.check(job_id, src, staged, sa['duration'], force=bool(j['better']))
+        if keep and not j['better'] and not j['cancel']:
+            return retry_better(job_id, j, score)
         if score is not None:
             db.run('UPDATE jobs SET vmaf=? WHERE id=?', (score, job_id))
             try:
-                vmaf.captures(job_id, src, staged, sa['duration'])
+                if vmaf.wants_captures(job_id, score):
+                    vmaf.captures(job_id, src, staged, sa['duration'])
             except Exception as e:      # jamais d'echec du remplacement a cause des captures
                 journal.warn('vmaf', 'captures impossibles : %s' % e)
         if keep:
@@ -1211,7 +1249,11 @@ def finalize(job_id):
     target = os.path.join(os.path.dirname(src), target_name)
     if os.path.exists(target) and os.path.normpath(target) != os.path.normpath(src):
         return _fail_final(job_id, 'un fichier du meme nom existe deja : ' + target_name)
-    replace_file(src, staged, target, s['replace_mode'], library.quarantine_dest(j['path'], 'originaux'))
+    from . import originals
+    mode, dest = originals.mode(s, src), originals.dest_for(j['path'])
+    if mode == 'quarantine':
+        originals.note(job_id, j['path'], library.rel_of(target, library.is_movie(j['path'])), dest, st.st_size)
+    replace_file(src, staged, target, mode, dest)
     bandwidth.refresh(src, target)
 
     new_rel = library.rel_of(target, library.is_movie(j['path']))
@@ -1227,7 +1269,7 @@ def finalize(job_id):
     db.run('DELETE FROM arr_links WHERE path IN (?,?)', (j['path'], new_rel))
     journal.info('replace', 'job %d OK : %s -> %s (%.2f -> %.2f Go, %+.0f %%), original %s' % (
         job_id, os.path.basename(j['path']), target_name, st.st_size / 1e9, nst.st_size / 1e9, -gain,
-        'conserve en quarantaine' if s['replace_mode'] == 'quarantine' else 'supprime'))
+        'conserve en quarantaine' if mode == 'quarantine' else 'supprime'))
     _series_hook(group)
     from . import arrguard
     arrguard.rescan(group)
@@ -1292,6 +1334,7 @@ def purge_quarantine():
     info = quarantine_info()
     for root in library.quarantine_roots():
         shutil.rmtree(root, ignore_errors=True)
+    db.run('DELETE FROM originals')
     QUARANTINE.update(files=0, size=0, t=time.time(), alerted=False)
     return info
 
@@ -1303,11 +1346,14 @@ QUARANTINE = {'files': 0, 'size': 0, 't': 0.0, 'alerted': False}
 def quarantine_alert():
     """Texte d'alerte si la quarantaine depasse le seuil reglable (Go), sinon ''."""
     limit = db.get_settings()['quarantine_alert_gb']
-    if not limit or QUARANTINE['size'] < limit * 1e9:
+    from . import originals
+    kept = originals.kept_size() if originals.days() else 0     # effaces tout seuls : rien a vider a la main
+    n = QUARANTINE['files'] - (db.one('SELECT COUNT(*) n FROM originals')['n'] if kept else 0)
+    size = QUARANTINE['size'] - kept
+    if not limit or n <= 0 or size < limit * 1e9:
         return ''
-    n = QUARANTINE['files']
     return 'La quarantaine occupe %.0f Go (%d fichier%s), au-delà du seuil de %d Go : videz-la dans Paramètres si les ' \
-           'encodages vous conviennent.' % (QUARANTINE['size'] / 1e9, n, 's' if n > 1 else '', limit)
+           'encodages vous conviennent.' % (size / 1e9, n, 's' if n > 1 else '', limit)
 
 
 def quarantine_check():

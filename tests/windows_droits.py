@@ -82,6 +82,11 @@ def user_do(fn, *a):
         ctypes.windll.kernel32.CloseHandle(tok)
 
 
+def users_rights(path):
+    out = subprocess.run([agent.icacls_path(), path], capture_output=True, text=True).stdout
+    return sorted(ln.split('Users:', 1)[1].strip() for ln in out.splitlines() if 'Users:' in ln)
+
+
 def check_control(setup):
     """L'agent efface ce qu'il lit dans control : ce dossier ne doit jamais mener ailleurs."""
     ctl, other = os.path.join(D, 'control'), os.path.join(os.environ['SystemDrive'] + os.sep, 'rh-vise')
@@ -101,6 +106,18 @@ def check_control(setup):
     assert os.path.exists(victim), 'fichier efface a travers le lien'
     agent.ensure_tray()
     assert not agent.is_link(ctl) and os.path.exists(victim), 'lien non remplace'
+    # installation d'avant la 1.18.6, ou passee par la 1.18.6 : anciens droits encore poses sur le dossier
+    want = ['(OI)(IO)(M)', '(RX,WD)']
+    for keep in (True, False):
+        if not keep:
+            shutil.rmtree(ctl)
+            os.makedirs(ctl)
+        subprocess.run([agent.icacls_path(), ctl, '/grant', '*S-1-5-32-545:(OI)(CI)M'], check=True, capture_output=True)
+        assert '(OI)(CI)(M)' in users_rights(ctl), users_rights(ctl)
+        if keep:
+            assert not user_link('control', other), 'dossier non vide transformable en lien'
+        agent.ensure_tray()
+        assert users_rights(ctl) == want, users_rights(ctl)
     assert not user_link('control', other) and not agent.is_link(ctl), 'control transformable en lien'
     note = os.path.join(ctl, agent.CONTROL_NOTE)
     assert user_do(os.remove, note) == 'NON' and write('control\\' + agent.CONTROL_NOTE) == 'NON', 'fichier de garde modifiable'

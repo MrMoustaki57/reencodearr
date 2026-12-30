@@ -48,7 +48,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.18.6'
+VERSION = '1.18.7'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -3084,7 +3084,9 @@ def protect_control(d):
         os.rmdir(control)       # retire le lien, pas le dossier vise
     os.makedirs(control, exist_ok=True)
     _icacls(control, '/setowner', ADMINS_SID)
-    _icacls(control, '/inheritance:r', '/grant:r', SYSTEM_SID + ':(OI)(CI)F', ADMINS_SID + ':(OI)(CI)F', USERS_SID + ':(RX)')
+    _icacls(control, '/inheritance:r', '/grant:r', SYSTEM_SID + ':(OI)(CI)F', ADMINS_SID + ':(OI)(CI)F')
+    # /grant:r garde une ancienne ligne dont l'heritage est different : on retire d'abord tout ce qu'ont les utilisateurs
+    _icacls(control, '/remove:g', USERS_SID)
     note = os.path.join(control, CONTROL_NOTE)
     if not is_link(control):
         with open(note, 'w', encoding='utf-8') as f:

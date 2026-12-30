@@ -18,12 +18,17 @@ import time
 from . import config, db, journal, library
 
 FFMPEG = os.environ.get('FFMPEG_VMAF', '/usr/local/bin/ffmpeg-vmaf')
-TIMEOUT_S = 900
+TIMEOUT_S = 180         # par commande, pour un extrait de 20 s (30 s environ en temps normal)
 _AVAILABLE = {}
 
 
 def conf():
     return db.get_settings().get('vmaf') or {}
+
+
+def limit(length):
+    """Temps maximal d'une commande : les verifications passent une par une, une mesure figee retient toute la file."""
+    return max(TIMEOUT_S, 9 * float(length or 0))
 
 
 def available():
@@ -61,13 +66,14 @@ POSITIONS = (0.4, 0.6, 0.2)     # extrait suivant si le precedent n'est pas comp
 
 
 def _thumbs(path, start, length):
-    """Toutes les images de l'extrait, en vignettes grises (liste de bytes) ; [] si l'extraction echoue."""
+    """Toutes les images de l'extrait, en vignettes grises (liste de bytes) ; [] si l'extraction echoue.
+    TimeoutExpired remonte : une lecture trop lente ne doit pas faire comparer des images mal calees."""
     cmd = [FFMPEG, '-hide_banner', '-nostdin', '-loglevel', 'error', '-ss', str(start), '-t', str(length)] \
         + library.LOCAL_ONLY + ['-i', path, '-map', '0:v:0', '-fps_mode', 'passthrough',
                                 '-vf', 'scale=%d:%d:flags=area,format=gray' % (THUMB_W, THUMB_H), '-f', 'rawvideo', '-']
     try:
-        r = subprocess.run(cmd, capture_output=True, timeout=TIMEOUT_S)
-    except (OSError, subprocess.SubprocessError):
+        r = subprocess.run(cmd, capture_output=True, timeout=limit(length))
+    except OSError:
         return []
     n = THUMB_W * THUMB_H
     return [r.stdout[i:i + n] for i in range(0, len(r.stdout) - n + 1, n)] if r.returncode == 0 else []
@@ -137,8 +143,19 @@ def _extract_at(duration, seconds, pos):
 
 
 def score(original, encoded, duration, c=None):
-    """Score VMAF moyen de l'extrait (float), ou None si la mesure est impossible."""
+    """Score VMAF moyen de l'extrait (float), ou None si la mesure est impossible. Une mesure trop longue (disques
+    ralentis) est refaite une fois."""
     c = c or conf()
+    for again in (True, False):
+        try:
+            return _score(original, encoded, duration, c)
+        except subprocess.TimeoutExpired as e:
+            journal.warn('vmaf', 'mesure trop longue sur %s (plus de %.0f s)%s' % (
+                os.path.basename(encoded), e.timeout, ' : nouvel essai' if again else ''))
+    return None
+
+
+def _score(original, encoded, duration, c):
     name = os.path.basename(encoded)
     shift, frames, seen = None, 0, []
     for pos in POSITIONS:
@@ -166,13 +183,15 @@ def score(original, encoded, duration, c=None):
                '-ss', str(start), '-t', str(length)] + library.LOCAL_ONLY + ['-i', encoded,
                '-ss', str(start), '-t', str(length)] + library.LOCAL_ONLY + ['-i', original,
                '-lavfi', graph(metric, shift, frames), '-f', 'null', '-']
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_S)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=limit(length))
         if r.returncode != 0:
             journal.warn('vmaf', 'mesure impossible sur %s : %s' % (name, (r.stderr or '').strip()[-200:]))
             return None
         with open(log) as f:
             data = json.load(f)
         return round(float(data['pooled_metrics']['vmaf']['mean']), 2)
+    except subprocess.TimeoutExpired:
+        raise
     except Exception as e:      # jamais d'echec du remplacement a cause de la mesure
         journal.warn('vmaf', 'mesure impossible sur %s : %s' % (name, str(e)[:200]))
         return None
@@ -201,6 +220,9 @@ def check(job_id, original, encoded, duration, force=False):
         return None, None
     s = score(original, encoded, duration, c)
     if s is None:
+        journal.warn('vmaf', '%s : remplace SANS note de qualite, a verifier a l oeil%s' % (
+            os.path.basename(original), ' (original garde en quarantaine)'
+            if db.get_settings()['replace_mode'] == 'quarantine' else ''))
         return None, None
     try:
         low = float(c.get('min_score') or 0)

@@ -348,9 +348,10 @@ def main():
     check(r['ok'] and r['preempted'] == victim, 'forcer sans GPU libre : interrompt l encodage en cours')
     check(wait(lambda: any(j['id'] == target['id'] and j['status'] in ('claimed', 'encoding') for j in g_jobs()), timeout=60, step=0.3),
           'le fichier force est lance sur le GPU libere')
-    qlog = [l['message'] for l in reversed(api('GET', '/api/logs?source=queue&limit=500')['logs'])]
-    i_int = next((i for i, m in enumerate(qlog) if 'job %d interrompu pour un fichier force' % victim in m), None)
-    check(i_int is not None, 'l encodage interrompu est remis en file (journal)')
+    # le fichier force peut etre reserve d'avance avant que l'agent ait fini d'arreter l'encodage : attendre la ligne
+    check(wait(lambda: any('job %d interrompu pour un fichier force' % victim in l['message']
+                           for l in api('GET', '/api/logs?source=queue&limit=500')['logs']), timeout=60, step=0.3),
+          'l encodage interrompu est remis en file (journal)')
     api('POST', '/api/jobs/%d/prioritize' % target['id'], {}, expect=409)
     check(wait(lambda: series_by('ShowG')['hevc'] == 4, timeout=480), 'les 4 episodes de ShowG finissent')
     done = [j for j in api('GET', '/api/queue')['jobs'] if j['series'] == 'ShowG' and j['status'] == 'done']

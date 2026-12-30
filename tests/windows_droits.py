@@ -7,6 +7,7 @@ import ctypes
 import os
 import secrets
 import shutil
+import struct
 import subprocess
 import sys
 from ctypes import wintypes
@@ -36,6 +37,86 @@ def as_user(name, mode):
         if not adv.RevertToSelf():
             os._exit(3)
         ctypes.windll.kernel32.CloseHandle(tok)
+
+
+def user_link(name, target):
+    """Le compte ordinaire essaie de transformer un dossier en jonction, sur place. Vrai s'il y arrive."""
+    adv, k32 = ctypes.WinDLL('advapi32', use_last_error=True), ctypes.WinDLL('kernel32', use_last_error=True)
+    k32.CreateFileW.restype = wintypes.HANDLE
+    tok = wintypes.HANDLE()
+    if not adv.LogonUserW(USER, '.', PW, 2, 0, ctypes.byref(tok)) or not adv.ImpersonateLoggedOnUser(tok):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        # FILE_WRITE_DATA puis FILE_WRITE_ATTRIBUTES ; OPEN_EXISTING, BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+        for access in (0x2, 0x100):
+            h = k32.CreateFileW(os.path.join(D, name), access, 7, None, 3, 0x02200000, None)
+            if h in (None, wintypes.HANDLE(-1).value):
+                continue
+            sub, shown = ('\\??\\' + target).encode('utf-16-le'), target.encode('utf-16-le')
+            body = struct.pack('<HHHH', 0, len(sub), len(sub) + 2, len(shown)) + sub + b'\0\0' + shown + b'\0\0'
+            buf, n = struct.pack('<IHH', 0xA0000003, len(body), 0) + body, wintypes.DWORD()
+            ok = k32.DeviceIoControl(wintypes.HANDLE(h), 0x900A4, buf, len(buf), None, 0, ctypes.byref(n), None)
+            k32.CloseHandle(wintypes.HANDLE(h))
+            if ok:
+                return True
+        return False
+    finally:
+        if not adv.RevertToSelf():
+            os._exit(3)
+        k32.CloseHandle(tok)
+
+
+def user_do(fn, *a):
+    adv = ctypes.WinDLL('advapi32', use_last_error=True)
+    tok = wintypes.HANDLE()
+    if not adv.LogonUserW(USER, '.', PW, 2, 0, ctypes.byref(tok)) or not adv.ImpersonateLoggedOnUser(tok):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        fn(*a)
+        return 'OUI'
+    except OSError:
+        return 'NON'
+    finally:
+        if not adv.RevertToSelf():
+            os._exit(3)
+        ctypes.windll.kernel32.CloseHandle(tok)
+
+
+def check_control(setup):
+    """L'agent efface ce qu'il lit dans control : ce dossier ne doit jamais mener ailleurs."""
+    ctl, other = os.path.join(D, 'control'), os.path.join(os.environ['SystemDrive'] + os.sep, 'rh-vise')
+    os.makedirs(other)
+    victim = os.path.join(other, 'precieux.json')
+    with open(victim, 'w') as f:
+        f.write('{}')
+    # droits d'avant la 1.18.6
+    shutil.rmtree(ctl)
+    os.makedirs(ctl)
+    subprocess.run([agent.icacls_path(), ctl, '/grant', '*S-1-5-32-545:(OI)(CI)M'], check=True, capture_output=True)
+    print(setup, ': control avant :', user_link('control', other), os.path.isjunction(ctl))
+    if not os.path.isjunction(ctl):
+        os.rmdir(ctl)
+        subprocess.run(['cmd', '/c', 'mklink', '/J', ctl, other], check=True, capture_output=True)
+    agent.read_requests()
+    assert os.path.exists(victim), 'fichier efface a travers le lien'
+    agent.ensure_tray()
+    assert not agent.is_link(ctl) and os.path.exists(victim), 'lien non remplace'
+    assert not user_link('control', other) and not agent.is_link(ctl), 'control transformable en lien'
+    note = os.path.join(ctl, agent.CONTROL_NOTE)
+    assert user_do(os.remove, note) == 'NON' and write('control\\' + agent.CONTROL_NOTE) == 'NON', 'fichier de garde modifiable'
+    assert user_do(os.rename, ctl, ctl + '2') == 'NON' and user_do(os.mkdir, os.path.join(ctl, 'd')) == 'NON'
+    # l'icone : creer, reecrire, effacer
+    p = os.path.join(ctl, agent.FULLSCREEN_FILE)
+    assert write('control\\' + agent.FULLSCREEN_FILE) == 'OUI' and write('control\\' + agent.FULLSCREEN_FILE) == 'OUI'
+    assert agent.fullscreen_app() == 'x' and user_do(os.remove, p) == 'OUI' and not os.path.exists(p)
+    assert write('control\\1.json') == 'OUI'
+    agent.read_requests()
+    assert os.listdir(ctl) == [agent.CONTROL_NOTE], os.listdir(ctl)
+    agent.ensure_tray()         # redemarrage de l'agent
+    assert write('control\\2.json') == 'OUI' and not agent.is_link(ctl)
+    print(subprocess.run([agent.icacls_path(), ctl], capture_output=True, text=True).stdout)
+    shutil.rmtree(other)
+    print(setup, ': control OK')
 
 
 def write(name):
@@ -77,6 +158,7 @@ def check(setup):
           "Unregister-ScheduledTask rh-sys -Confirm:$false" % (sys.executable, os.path.join(D, 't.py')))
     subprocess.run(['powershell.exe', '-NoProfile', '-Command', ps], check=True, timeout=120)
     assert open(sysout).read() == 'u' * 30, 'SYSTEM ne lit plus config.json'
+    check_control(setup)
     print(setup, ': OK')
 
 

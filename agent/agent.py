@@ -48,7 +48,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.18.5'
+VERSION = '1.18.6'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -1782,8 +1782,14 @@ def apply_request(req):
             LOCAL['notice'] = 'Hub injoignable, réglages non enregistrés : %s' % str(e)[:120]
 
 
+def is_link(path):
+    return os.path.islink(path) or getattr(os.path, 'isjunction', lambda p: False)(path)
+
+
 def read_requests():
     folder = os.path.join(CFG.get('dir') or '.', 'control')
+    if is_link(folder):         # l'agent efface ce qu'il lit : seulement dans son propre dossier
+        return
     try:
         names = sorted(n for n in os.listdir(folder) if n.endswith('.json'))
     except OSError:
@@ -1791,12 +1797,12 @@ def read_requests():
     for n in names[:20]:
         path = os.path.join(folder, n)
         try:
-            if os.path.getsize(path) <= 4096:
+            if not is_link(path) and os.path.getsize(path) <= 4096:
                 with open(path, encoding='utf-8-sig') as f:
                     req = json.load(f)
             else:
                 req = None
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             req = None
         try:
             os.remove(path)
@@ -2154,10 +2160,8 @@ def ensure_tray():
     if not same_ico:
         with open(ico, 'wb') as f:
             f.write(LOGO_ICO)
-    control = os.path.join(CFG['dir'], 'control')
-    os.makedirs(control, exist_ok=True)
-    try:    # les utilisateurs du PC (S-1-5-32-545) peuvent y deposer leurs demandes, et seulement la
-        subprocess.run([icacls_path(), control, '/grant', '*S-1-5-32-545:(OI)(CI)M'], capture_output=True, timeout=60)
+    try:    # les utilisateurs du PC peuvent y deposer leurs demandes, et seulement la
+        protect_control(CFG['dir'])
     except (OSError, subprocess.SubprocessError) as e:
         log('icone : droits du dossier control : %s' % e)
     ps = stop_old + ("$a = New-ScheduledTaskAction -Execute '%s' -Argument '%s'; "
@@ -3065,6 +3069,32 @@ def protect_dir(d):
     except Exception as e:      # jamais d'agent arrete pour une question de droits
         log('droits du dossier de l agent : %s' % e)
         return False
+
+
+CONTROL_NOTE = 'LISEZMOI.txt'
+
+
+def protect_control(d):
+    """control\\ : les utilisateurs du PC y creent, modifient et effacent leurs fichiers, sans aucun droit sur le
+    dossier lui-meme. Le fichier CONTROL_NOTE, qu'ils ne peuvent pas effacer, le garde non vide : Windows refuse de
+    transformer un dossier non vide en lien."""
+    control = os.path.join(d, 'control')
+    if is_link(control):
+        log('droits : le dossier control etait un lien, remplace')
+        os.rmdir(control)       # retire le lien, pas le dossier vise
+    os.makedirs(control, exist_ok=True)
+    _icacls(control, '/setowner', ADMINS_SID)
+    _icacls(control, '/inheritance:r', '/grant:r', SYSTEM_SID + ':(OI)(CI)F', ADMINS_SID + ':(OI)(CI)F', USERS_SID + ':(RX)')
+    note = os.path.join(control, CONTROL_NOTE)
+    if not is_link(control):
+        with open(note, 'w', encoding='utf-8') as f:
+            f.write("Demandes de l'icone Reencodearr, lues puis effacees par l'agent. Ne pas supprimer ce fichier.\n")
+        _icacls(note, '/setowner', ADMINS_SID)
+        _icacls(note, '/inheritance:r', '/grant:r', SYSTEM_SID + ':F', ADMINS_SID + ':F', USERS_SID + ':R')
+    if is_link(control):
+        raise OSError('control est un lien')
+    _icacls(control, '/grant', USERS_SID + ':(RX,WD)')
+    _icacls(control, '/grant', USERS_SID + ':(OI)(IO)M')
 
 
 def write_private(path, text):

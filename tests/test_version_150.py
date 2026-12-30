@@ -152,6 +152,30 @@ if shutil.which('ffmpeg') and shutil.which('ffprobe'):
 assert jobs.busy_seconds([(0, 5)]) == 0 and jobs.busy_seconds([(10, 20), (15, 30), (40, 50), (41, 42)]) == 30
 ok('fichiers qui se chevauchent : le temps n est compte qu une fois')
 
+# ------------------------------------------------------------------ 1.50.1 : mesure figee
+assert vmaf.limit(20) == 180 and vmaf.limit(120) == 1080
+real, calls = (vmaf.subprocess.run, vmaf._AVAILABLE.copy()), []
+
+
+def slow(cmd, **k):
+    calls.append(k['timeout'])
+    raise subprocess.TimeoutExpired(cmd, k['timeout'])
+
+
+vmaf.subprocess.run = slow
+try:
+    vmaf._AVAILABLE[vmaf.FFMPEG] = True
+    n0 = db.one("SELECT COALESCE(MAX(id),0) n FROM logs")['n']
+    assert vmaf.check(1, '/x/orig.mkv', '/x/enc.mkv', 1500, force=True) == (None, None)
+finally:
+    vmaf.subprocess.run = real[0]
+    vmaf._AVAILABLE.clear()
+    vmaf._AVAILABLE.update(real[1])
+assert calls == [180, 180], calls
+msgs = [x['message'] for x in db.q('SELECT message FROM logs WHERE id>? ORDER BY id', (n0,))]
+assert len(msgs) == 3 and 'nouvel essai' in msgs[0] and 'orig.mkv : remplace SANS note' in msgs[2], msgs
+ok('mesure figee : arretee a 3 min, refaite une fois, fichier sans note signale')
+
 # ------------------------------------------------------------------ forcer un fichier : les fichiers pris d'avance aussi
 db.run('DELETE FROM jobs')
 now = time.time()

@@ -575,6 +575,12 @@ Pour un PC GPU partagé avec d'autres programmes, qui dort quand personne n'en a
   veille ne déclenche pas d'alerte « hors ligne » ; un PC qui ne se réveille pas (3 min sans réponse) envoie une
   alerte, une fois par jour au plus.
 
+### Hub 1.50.1 : une mesure figée ne retient plus la file
+
+- Une mesure de qualité est arrêtée après 3 min (15 avant), puis refaite une fois. Les vérifications passent une par une :
+  une lecture figée faisait attendre tous les fichiers suivants.
+- Un fichier remplacé sans note est signalé au Journal (source « vmaf ») : « remplacé SANS note de qualité ».
+
 ### Hub 1.50.0 / agent 1.19.0 : qualité contrôlée partout, originaux gardés, PC sans temps mort
 
 - **Mesure de qualité recalée.** Le même instant demandé à deux fichiers ne donne pas toujours la même image (MP4 et TS

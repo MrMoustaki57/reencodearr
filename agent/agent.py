@@ -48,7 +48,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.19.2'
+VERSION = '1.19.3'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -3401,8 +3401,10 @@ def worker_loop(gpu):
                 if not task.encode(check=not overlap):
                     task.close()
                 elif overlap:
-                    if sending:         # au plus un envoi en arriere-plan par GPU
-                        sending.join()
+                    if sending and sending.is_alive():      # au plus un envoi en arriere-plan par GPU
+                        # attente signalee au hub (1.19.3) : elle peut depasser le bail et l'encodage etait perdu
+                        with KeepAlive(task.report, 'check', lambda: 99):
+                            sending.join()
                     status_move(gpu, '%s envoi' % gpu)
                     task.key = '%s envoi' % gpu
                     _track(task, True)

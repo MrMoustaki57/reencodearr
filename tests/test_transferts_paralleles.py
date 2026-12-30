@@ -249,6 +249,45 @@ agent.STATE['policy'] = {}
 agent.check_decode = lambda out, gpu, shared=False: None
 ok('host a distance : le controle du resultat se fait avec l envoi, le GPU enchaine sur le suivant')
 
+# ------------------------------------------------------------------ 1.19.3 : attente de l'envoi precedent signalee au hub
+beats = []
+
+
+def slow_upload(job, path, report):
+    ev('up+', job['id'])
+    time.sleep(1.5 if job['id'] == 15 else 0.05)
+    ev('up-', job['id'])
+    with lock:
+        held.discard(job['id'])
+
+
+def beat_call(method, path, body=None, timeout=30, job=None):
+    if path.endswith('/progress'):
+        beats.append((time.time(), int(path.split('/')[4])))
+    return fake_call(method, path, body, timeout, job)
+
+
+agent.STOP.clear()
+agent.check_decode = lambda out, gpu, shared=False: None
+agent.upload, agent.call = slow_upload, beat_call
+events.clear()
+held.clear()
+queue[:] = [{'id': i, 'path': 'S/%d.mkv' % i, 'series': 'S', 'size': 10, 'token': 't%d' % i} for i in (15, 16)]
+th = threading.Thread(target=agent.worker_loop, args=('0',), daemon=True)
+th.start()
+deadline = time.time() + 10
+while time.time() < deadline and len([e for e in events if e[1] == 'up-']) < 2:
+    time.sleep(0.05)
+agent.STOP.set()
+th.join(5)
+t = {(e[1], e[2]): e[0] for e in events}
+a, b = t[('enc-', 16)], t[('up-', 15)]
+assert b - a > 0.6, 'le 16 doit attendre l envoi du 15, sinon ce test ne prouve rien'
+gaps = [a] + sorted(x for x, j in beats if j == 16 and a <= x <= b) + [b]
+assert max(y - x for x, y in zip(gaps, gaps[1:])) < 0.4, ('signes de vie manquants', gaps)
+agent.upload, agent.call = fake_upload, fake_call
+ok('encodage fini qui attend l envoi precedent : signes de vie au hub')
+
 # ------------------------------------------------------------------ 1.19.2 : disque menage
 SIZE = 3 << 20
 

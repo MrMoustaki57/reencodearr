@@ -71,6 +71,14 @@ seen = []
 agent.run_ffmpeg({'duration': 100, 'fps': 25}, [sys.executable, '-c', fake],
                  lambda pct, phase, speed: seen.append((pct, speed)) and False)
 assert seen and abs(seen[0][0] - 10.0) < 0.01 and seen[0][1].endswith('x'), seen
+# 1.19.2 : out_time_us fige alors que les images avancent ; une position normale n'est pas touchee
+for frame, us, want, speed_kept in ((1250, 1500000, 50.0, False), (1500, 60000000, 60.0, True)):
+    fake = ('print("frame=%d\\nout_time_us=%d\\nspeed=0.03x\\nprogress=continue", flush=True)' % (frame, us))
+    seen = []
+    agent.run_ffmpeg({'duration': 100, 'fps': 25}, [sys.executable, '-c', fake],
+                     lambda pct, phase, speed: seen.append((pct, speed)) and False)
+    got = [x for x in seen if x[0] > 0]
+    assert got and abs(got[0][0] - want) < 0.01 and (got[0][1] == '0.03x') == speed_kept, (want, seen)
 assert agent.frame_rate({'avg_frame_rate': '24000/1001'}) > 23.9 and agent.frame_rate({'avg_frame_rate': '0/0'}) == 0
 
 # ------------------------------------------------------------------ vrai fichier (ffmpeg requis)

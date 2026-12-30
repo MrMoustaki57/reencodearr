@@ -63,10 +63,9 @@ if shutil.which('ffmpeg') and shutil.which('ffprobe'):
             shift = vmaf.align(a, b)
             assert shift is not None
             frames = min(len(a) - max(0, -shift), len(b) - max(0, shift))
-        r = subprocess.run([FF, '-hide_banner', '-nostdin', '-ss', str(start), '-t', '12', '-i', enc, '-ss', str(start),
-                            '-t', '12', '-i', orig, '-lavfi', vmaf.graph('ssim', shift, frames), '-f', 'null', '-'],
-                           capture_output=True, text=True, check=True)
-        return float(re.search(r'All:([\d.]+)', r.stderr).group(1))
+        good, err = vmaf.compare(enc, orig, start, 12, 'ssim', shift, frames)
+        assert good, err
+        return float(re.search(r'All:([\d.]+)', err).group(1))
 
     old_bad = 0
     ff('-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=24000/1001:d=26,rotate=0.3*sin(t):c=gray', '-c:v', 'libx264',
@@ -80,6 +79,17 @@ if shutil.which('ffmpeg') and shutil.which('ffprobe'):
             assert ssim(enc, src, start, True) > 0.97, (ext, start)
     assert old_bad >= 2, 'le defaut d avant doit se voir sans le calage, sinon ce test ne prouve rien'
     ok('MKV, MP4 et TS : la note reste haute apres calage (%d mesures sur 6 fausses sans lui)' % old_bad)
+
+    # 1.50.2 : toutes les images de la partie commune sont comparees, et rien ne reste ouvert derriere
+    a, b = vmaf._thumbs(enc, 8.0, 12), vmaf._thumbs(src, 8.0, 12)
+    sh = vmaf.align(a, b)
+    n = min(len(a) - max(0, -sh), len(b) - max(0, sh))
+    stats = os.path.join(TMP, 'ssim.log')
+    for _ in range(8):
+        assert vmaf.compare(enc, src, 8.0, 12, 'ssim=stats_file=' + stats, sh, n)[0]
+        assert len(open(stats).read().splitlines()) == n
+    assert not vmaf.compare(os.path.join(TMP, 'absent.mkv'), src, 8.0, 12, 'ssim', sh, n)[0]
+    ok('comparaison en trois processus : %d images sur %d a chaque fois, fichier illisible = echec net' % (n, n))
 
     # -------------------------------------------------------------- originaux gardes
     os.makedirs(os.path.join(TMP, 'series', 'S', 'Season 01'))

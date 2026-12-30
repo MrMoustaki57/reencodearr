@@ -575,6 +575,11 @@ Pour un PC GPU partagé avec d'autres programmes, qui dort quand personne n'en a
   veille ne déclenche pas d'alerte « hors ligne » ; un PC qui ne se réveille pas (3 min sans réponse) envoie une
   alerte, une fois par jour au plus.
 
+### Hub 1.50.2 : la mesure de qualité ne se fige plus
+
+- Chaque fichier est décodé par son propre ffmpeg, et un troisième compare les images. Avec un seul ffmpeg, la mesure
+  restait parfois figée à la fin de l'extrait et perdait les dernières images.
+
 ### Hub 1.50.1 : une mesure figée ne retient plus la file
 
 - Une mesure de qualité est arrêtée après 3 min (15 avant), puis refaite une fois. Les vérifications passent une par une :

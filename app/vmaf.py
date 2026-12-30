@@ -124,15 +124,63 @@ def align(enc, orig):
     return s
 
 
-def graph(metric, shift=None, frames=0):
+def graph(metric, by_number):
     """Filtre de comparaison : [0] = encode (distordu), [1] = original (reference), meme taille et meme format de
-    pixels. shift : images appariees par leur numero apres calage, et non par leur horodatage."""
-    pre = ['setpts=PTS-STARTPTS'] * 2
-    if shift is not None:
-        a, b = max(0, -shift), max(0, shift)
-        pre = ['trim=start_frame=%d:end_frame=%d,settb=1/25,setpts=N' % (x, x + frames) for x in (a, b)]
+    pixels. by_number : images appariees par leur numero (extraits deja cales), et non par leur horodatage."""
+    if by_number:           # deja a la meme taille ; sans scale2ref, qui perd les dernieres images (ffmpeg 7.1)
+        return '[0:v:0]settb=1/25,setpts=N[d];[1:v:0]settb=1/25,setpts=N[r];[d][r]' + metric
+    pre = 'setpts=PTS-STARTPTS'
     return ('[0:v:0]%s,format=yuv420p10le[d];[1:v:0]%s,format=yuv420p10le[r];'
-            '[d][r]scale2ref=flags=bicubic[d2][r2];[d2][r2]%s' % (pre[0], pre[1], metric))
+            '[d][r]scale2ref=flags=bicubic[d2][r2];[d2][r2]%s' % (pre, pre, metric))
+
+
+def compare(encoded, original, start, length, metric, shift=None, frames=0):
+    """Lance la comparaison ; renvoie (reussie, stderr). TimeoutExpired si elle depasse limit(length).
+
+    Extraits cales : chaque fichier est decode par son propre ffmpeg, qui ecrit exactement frames images dans un tube ;
+    un troisieme lit les deux tubes. Un seul ffmpeg avec les deux fichiers et trim se figeait environ une fois sur 17
+    (ffmpeg 7.1 : un decodeur attend pour toujours un filtre deja termine) et perdait les dernieres images."""
+    base = [FFMPEG, '-hide_banner', '-nostdin', '-loglevel', 'error']
+    lim = limit(length)
+    if shift is None:
+        cut = ['-ss', str(start), '-t', str(length)] + library.LOCAL_ONLY
+        r = subprocess.run(base[:3] + ['-loglevel', 'info' if metric == 'ssim' else 'error'] + cut + ['-i', encoded]
+                           + cut + ['-i', original, '-lavfi', graph(metric, False), '-f', 'null', '-'],
+                           capture_output=True, text=True, timeout=lim)
+        return r.returncode == 0, r.stderr or ''
+    v = next((x for x in (library.ffprobe(original) or {}).get('streams') or [] if x.get('codec_type') == 'video'), {})
+    if not v.get('width') or not v.get('height'):
+        return False, 'taille de l original illisible'
+    size = 'scale=%d:%d:flags=bicubic,' % (v['width'], v['height'])     # sans effet si la taille est deja la bonne
+    procs, pipes = [], []
+    try:
+        for path, first in ((encoded, max(0, -shift)), (original, max(0, shift))):
+            p = subprocess.Popen(base + ['-ss', str(start), '-t', str(length)] + library.LOCAL_ONLY + [
+                '-i', path, '-map', '0:v:0', '-fps_mode', 'passthrough', '-vf',
+                'trim=start_frame=%d,settb=1/25,setpts=N,%sformat=yuv420p10le,setsar=1' % (first, size), '-frames:v', str(frames),
+                '-strict', '-1', '-f', 'yuv4mpegpipe', '-'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL)
+            procs.append(p)
+            pipes.append(p.stdout)
+        cmd = base[:3] + ['-loglevel', 'info' if metric == 'ssim' else 'error']
+        for f in pipes:
+            cmd += ['-protocol_whitelist', 'pipe', '-f', 'yuv4mpegpipe', '-i', 'pipe:%d' % f.fileno()]
+        m = subprocess.Popen(cmd + ['-lavfi', graph(metric, True), '-f', 'null', '-'], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                             pass_fds=[f.fileno() for f in pipes])
+        procs.append(m)
+        for f in pipes:
+            f.close()               # seul le troisieme lit : s'il s'arrete, les deux autres s'arretent aussi
+        _, err = m.communicate(timeout=lim)
+        ok = m.returncode == 0
+        for p in procs[:2]:
+            ok = p.wait(timeout=30) == 0 and ok
+        return ok, err or ''
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
 
 
 def _extract_at(duration, seconds, pos):
@@ -179,13 +227,9 @@ def _score(original, encoded, duration, c):
     try:
         metric = 'libvmaf=n_subsample=2:n_threads=%d:log_fmt=json:log_path=%s' % (
             max(1, min(8, (os.cpu_count() or 2) // 2)), log.replace(':', r'\:'))
-        cmd = [FFMPEG, '-hide_banner', '-nostdin', '-loglevel', 'error',
-               '-ss', str(start), '-t', str(length)] + library.LOCAL_ONLY + ['-i', encoded,
-               '-ss', str(start), '-t', str(length)] + library.LOCAL_ONLY + ['-i', original,
-               '-lavfi', graph(metric, shift, frames), '-f', 'null', '-']
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=limit(length))
-        if r.returncode != 0:
-            journal.warn('vmaf', 'mesure impossible sur %s : %s' % (name, (r.stderr or '').strip()[-200:]))
+        ok, err = compare(encoded, original, start, length, metric, shift, frames)
+        if not ok:
+            journal.warn('vmaf', 'mesure impossible sur %s : %s' % (name, err.strip()[-200:]))
             return None
         with open(log) as f:
             data = json.load(f)

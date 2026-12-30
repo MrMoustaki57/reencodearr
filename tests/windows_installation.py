@@ -65,8 +65,10 @@ class Hub(http.server.BaseHTTPRequestHandler):
 
 
 def ps(cmd):
+    # la CI lance ce test depuis PowerShell 7 : sans ses modules, que PowerShell 5.1 prendrait pour les siens
+    env = {k: v for k, v in os.environ.items() if k.upper() != 'PSMODULEPATH'}
     p = subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', cmd],
-                       capture_output=True, text=True, errors='replace', timeout=400)
+                       capture_output=True, text=True, errors='replace', timeout=400, env=env)
     return p.stdout + p.stderr
 
 

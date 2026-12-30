@@ -575,6 +575,11 @@ Pour un PC GPU partagé avec d'autres programmes, qui dort quand personne n'en a
   veille ne déclenche pas d'alerte « hors ligne » ; un PC qui ne se réveille pas (3 min sans réponse) envoie une
   alerte, une fois par jour au plus.
 
+### Hub 1.50.3 / agent 1.19.1 : contrôle et encodage séparés sur un PC portable
+
+- Sur un PC portable du réseau local, le contrôle du résultat attend la fin de l'encodage et retient le suivant, comme
+  avant la 1.19.0 : les deux ensemble se ralentissaient. Les transferts restent simultanés.
+
 ### Hub 1.50.2 : la mesure de qualité ne se fige plus
 
 - Chaque fichier est décodé par son propre ffmpeg, et un troisième compare les images. Avec un seul ffmpeg, la mesure

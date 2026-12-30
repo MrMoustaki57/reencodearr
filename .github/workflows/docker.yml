@@ -58,6 +58,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python tests/windows_droits.py
+      - run: python tests/windows_installation.py
 
   build:
     name: ${{ matrix.image }}${{ matrix.suffix }}

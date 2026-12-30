@@ -1718,8 +1718,9 @@ function Install-Agent {
 function Register-Agent {
   $out = Invoke-Native $Py @($Agent, 'register', '--hub', $Hub, '--code', $Code, '--name', $env:COMPUTERNAME,
                               '--ffmpeg', $script:Ff, '--dir', $Dir)
+  $rc = $LASTEXITCODE
   $out | Write-Host
-  if ($LASTEXITCODE -ne 0) { throw 'Enregistrement aupres du hub refuse.' }
+  if ($rc -ne 0) { throw "Enregistrement aupres du hub impossible : $(@($out | Where-Object { $_ })[-1])" }
 }
 
 function Stop-Agent {
@@ -1751,15 +1752,21 @@ $boot = @'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
 $ReencodearrBoot = $true
-# hub injoignable (relais coupe, hub arrete...) : apres 3 essais, l'agent deja installe demarre quand meme ; il
-# rejoint le hub tout seul des qu'il revient (avant hub 1.44.2, il ne demarrait jamais et l'icone disait 'Agent arrete')
+# hub injoignable (relais coupe, hub arrete...) : apres 3 essais, l'agent deja inscrit demarre quand meme ; il
+# rejoint le hub tout seul des qu'il revient. Sans config.json il n'est pas inscrit et ne peut rien faire : on
+# retente l'inscription sans fin. Chaque erreur est notee dans boot.log.
 $fails = 0
+$log = Join-Path $PSScriptRoot 'boot.log'
 while ($true) {
   try { Invoke-Expression (Invoke-RestMethod -UseBasicParsing -Uri '__HUB__/enroll/__CODE__/windows') }
   catch {
-    Write-Host $_
+    $err = "$(Get-Date -Format 'dd/MM HH:mm:ss') $_" -replace '/enroll/[^/\s]+', '/enroll/***'
+    Write-Host $err
+    if ((Test-Path $log) -and (Get-Item $log).Length -gt 200KB) { Remove-Item $log -Force -ErrorAction SilentlyContinue }
+    Add-Content -Path $log -Value $err -Encoding UTF8 -ErrorAction SilentlyContinue
     $fails++
-    if ($fails -ge 3 -and (Test-Path (Join-Path $PSScriptRoot 'run.ps1'))) { & (Join-Path $PSScriptRoot 'run.ps1') }
+    if ($fails -ge 3 -and (Test-Path (Join-Path $PSScriptRoot 'config.json')) -and
+        (Test-Path (Join-Path $PSScriptRoot 'run.ps1'))) { & (Join-Path $PSScriptRoot 'run.ps1') }
     Start-Sleep -Seconds 30
   }
 }
@@ -1790,8 +1797,29 @@ $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) 
 $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger (New-ScheduledTaskTrigger -AtStartup) `
   -Settings $settings -Principal $principal -Force | Out-Null
+$BootLog = Join-Path $Dir 'boot.log'
+Remove-Item $BootLog -Force -ErrorAction SilentlyContinue
+$started = Get-Date
 Start-ScheduledTask -TaskName $TaskName
 Write-Host "Agent installe dans $Dir (tache planifiee '$TaskName', compte SYSTEM, au demarrage)."
+if ($Reusable) {
+  # c'est la tache qui inscrit la machine : ne pas annoncer un succes avant d'avoir vu config.json ecrit
+  Write-Host 'Inscription aupres du hub...'
+  $conf = Join-Path $Dir 'config.json'
+  $done = $false
+  for ($i = 0; $i -lt 45 -and -not $done; $i++) {
+    Start-Sleep -Seconds 2
+    $done = (Test-Path $conf) -and (Get-Item $conf).LastWriteTime -ge $started
+  }
+  if (-not $done) {
+    $why = if (Test-Path $BootLog) { Get-Content $BootLog -Tail 1 -Encoding UTF8 } else { 'aucune erreur notee pour l instant' }
+    Write-Host "ATTENTION : la machine n'est pas encore inscrite aupres du hub, l'agent ne travaille pas." -ForegroundColor Yellow
+    Write-Host "Derniere erreur : $why" -ForegroundColor Yellow
+    Write-Host "Nouvel essai toutes les 30 secondes, sans rien faire. Journal des essais : $BootLog"
+    return
+  }
+  Write-Host 'Machine inscrite aupres du hub.' -ForegroundColor Green
+}
 Write-Host "Il apparait dans l'onglet Hosts du hub. Journal : $Dir\agent.log"
 """
 
@@ -1829,6 +1857,11 @@ async def agent_file():
     return FileResponse(AGENT_FILE, media_type='text/x-python')
 
 
+def _real_gpus(info):
+    """GPU actives d'office sur un nouveau host : tous, sauf le worker CPU."""
+    return [str(g['id']) for g in info.get('gpus') or [] if str(g['id']) != 'cpu']
+
+
 @app.post('/api/agent/register')
 async def agent_register(request: Request):
     b = await _json(request)
@@ -1858,9 +1891,11 @@ async def agent_register(request: Request):
         name = '%s-%d' % (base, i)
     token = security.new_host_token()
     pol = json.dumps({'remote': True}) if key.get('remote') else '{}'
+    info = _clean_info(b.get('info'))
+    # l'agent annonce ses GPU des l'inscription : on les active ici, le premier heartbeat ne les verrait plus comme nouveaux
+    gpus = json.dumps(_real_gpus(info))
     hid = db.run('INSERT INTO hosts(name,token_hash,enabled,gpus_enabled,info,last_seen,created,policy) '
-                 'VALUES(?,?,?,?,?,?,?,?)', (name, security.sha(token), 1, '[]', json.dumps(_clean_info(b.get('info'))),
-                                             time.time(), time.time(), pol))
+                 'VALUES(?,?,?,?,?,?,?,?)', (name, security.sha(token), 1, gpus, json.dumps(info), time.time(), time.time(), pol))
     if key['reusable']:
         security.bind_code(code, hid)
     journal.info('agent', 'nouveau host enregistre : %s (id %d)%s%s' % (
@@ -1875,7 +1910,7 @@ async def agent_heartbeat(request: Request, host=Depends(agent)):
     first = not json.loads(host['info'] or '{}').get('gpus') and info.get('gpus')
     gpus_enabled = host['gpus_enabled']
     if first:   # premiere detection : on active les vrais GPU (pas le worker CPU)
-        gpus_enabled = json.dumps([str(g['id']) for g in info['gpus'] if str(g['id']) != 'cpu'])
+        gpus_enabled = json.dumps(_real_gpus(info))
     old = json.loads(host['info'] or '{}')
     if info.get('nvenc') is False and old.get('nvenc_error') != info.get('nvenc_error'):
         journal.error('agent', '%s : NVENC ne fonctionne pas : %s' % (host['name'], info.get('nvenc_error')))

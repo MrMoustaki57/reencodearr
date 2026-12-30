@@ -88,6 +88,16 @@ def main():
         assert status(lambda: script(code)) == 404, 'code ordinaire consomme'
         print('  ok  : commande Windows ordinaire servie, usage unique')
 
+        # 1 bis. GPU annonces des l'inscription : coches d'office (sauf le CPU), et toujours la apres le premier heartbeat
+        r = api('POST', '/api/hosts/enroll', {'os': 'windows'})
+        gpus = [{'id': i, 'name': i, 'mem_total': 1, 'mem_used': 0} for i in ('0', 'qsv', 'cpu')]
+        t = api('POST', '/api/agent/register', {'code': re.search(r'/enroll/([^/]+)/windows', r['command']).group(1),
+                                                'name': 'PORTABLE', 'info': {'version': '1.19.4', 'gpus': gpus}})
+        hb = api('POST', '/api/agent/heartbeat', {'info': {'version': '1.19.4', 'gpus': gpus}}, token=t['token'])
+        assert hb['gpus_enabled'] == ['0', 'qsv'], hb
+        api('DELETE', '/api/hosts/%d' % t['host_id'])
+        print('  ok  : GPU annonces a l inscription coches d office, sauf le CPU')
+
         # 2. commande reutilisable : premier demarrage
         r = api('POST', '/api/hosts/enroll', {'os': 'windows', 'reusable': True})
         assert r['reusable'] and r['expires_in'] == 7 * 86400

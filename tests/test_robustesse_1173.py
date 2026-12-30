@@ -114,7 +114,7 @@ with open(os.path.join(D, 'boot.ps1'), 'w') as f:
     f.write(old)
 assert agent.ensure_boot_fallback() is True
 new = open(os.path.join(D, 'boot.ps1')).read()
-assert "-Uri '%s'" % url in new and 'PSScriptRoot' in new and "'run.ps1'" in new and '$fails -ge 3' in new, new
+assert "-Uri '%s'" % url in new and 'PSScriptRoot' in new and "'run.ps1'" in new and '$fails -ge 3' in new and "'config.json'" in new and 'boot.log' in new, new
 assert new.isascii()
 assert agent.ensure_boot_fallback() is False and open(os.path.join(D, 'boot.ps1')).read() == new, 'une seule fois'
 # la migration d'adresse (set_hub) remplace toujours l'adresse dans le nouveau boot.ps1

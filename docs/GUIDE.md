@@ -575,6 +575,15 @@ Pour un PC GPU partagé avec d'autres programmes, qui dort quand personne n'en a
   veille ne déclenche pas d'alerte « hors ligne » ; un PC qui ne se réveille pas (3 min sans réponse) envoie une
   alerte, une fois par jour au plus.
 
+### Hub 1.50.6 / agent 1.19.4 : installation Windows qui dit la vérité
+
+- **Commande Windows réutilisable.** L'installation annonçait « Agent installé » sans attendre l'inscription auprès du hub. Si
+  les trois premiers essais rataient, l'agent tournait en boucle sans jamais la retenter, et l'erreur n'était écrite
+  nulle part. L'installation attend maintenant l'inscription (90 s au plus) et affiche la dernière erreur ; la tâche
+  retente toutes les 30 s et note chaque erreur dans `C:\ProgramData\Reencodearr-agent\boot.log`.
+- **Cartes cochées d'office.** Sur un nouveau host, les GPU annoncés à l'inscription restaient décochés : aucun fichier
+  n'était pris. Ils sont maintenant activés (sauf le CPU). Les hosts existants ne changent pas.
+
 ### Hub 1.50.5 / agent 1.19.3 : encodage terminé jamais perdu
 
 - Un fichier encodé qui attend la fin de l'envoi précédent donne signe de vie au hub. Au-delà de 5 min, le hub le croyait

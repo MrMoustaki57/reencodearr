@@ -575,6 +575,12 @@ Pour un PC GPU partagé avec d'autres programmes, qui dort quand personne n'en a
   veille ne déclenche pas d'alerte « hors ligne » ; un PC qui ne se réveille pas (3 min sans réponse) envoie une
   alerte, une fois par jour au plus.
 
+### Hub 1.50.7 / agent 1.19.5 : « PC inutilisé » reconnu sous Windows
+
+- La condition « PC verrouillé ou inutilisé depuis N min » ne voyait que le verrouillage : pour la session de l'écran,
+  Windows ne donne pas l'heure de la dernière saisie à un service, et l'agent croyait le PC toujours utilisé. L'icône,
+  qui tourne dans la session, transmet maintenant l'inactivité à l'agent. Si elle est fermée, l'onglet Hosts le dit.
+
 ### Hub 1.50.6 / agent 1.19.4 : installation Windows qui dit la vérité
 
 - **Commande Windows réutilisable.** L'installation annonçait « Agent installé » sans attendre l'inscription auprès du hub. Si

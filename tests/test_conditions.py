@@ -200,6 +200,25 @@ assert (off('SessionFlags'), off('UserName'), off('DomainName'), off('LastInputT
 assert ctypes.sizeof(InfoEx) >= 208
 ok('WTSINFOEXW : decalages lus par l agent conformes a la structure Windows')
 
+# ------------------------------------------------------------------ agent : inactivite transmise par l'icone (1.19.5)
+D195 = tempfile.mkdtemp(prefix='rh-idle-')
+os.makedirs(os.path.join(D195, 'control'))
+old_dir, agent.CFG['dir'] = agent.CFG.get('dir'), D195
+F195 = os.path.join(D195, 'control', 'idle-1.state')
+assert agent.tray_idle(1) is None, 'icone jamais lancee'
+for text, want in (('600', 10), ('\ufeff90', 1.5), ('abc', None), ('', None), ('1' * 40, None)):
+    with open(F195, 'w', encoding='utf-8') as f:
+        f.write(text)
+    got = agent.tray_idle(1)
+    assert got is None if want is None else abs(got - want) < 0.1, (text, got)
+with open(F195, 'w') as f:
+    f.write('600')
+assert agent.tray_idle(2) is None, 'autre session'
+os.utime(F195, (time.time() - 60, time.time() - 60))
+assert agent.tray_idle(1) is None, 'icone fermee : fichier perime'
+agent.CFG['dir'] = old_dir
+ok('inactivite ecrite par l icone : lue si recente, inconnue sinon')
+
 # ------------------------------------------------------------------ agent : evaluation et rendu
 agent.on_ac = lambda: False
 agent.user_active = lambda m: False

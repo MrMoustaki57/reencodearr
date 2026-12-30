@@ -48,7 +48,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.19.4'
+VERSION = '1.19.5'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -445,6 +445,23 @@ def _read(path):
         return ''
 
 
+IDLE_MAX_AGE_S = 30
+
+
+def tray_idle(session):
+    """Minutes sans clavier ni souris dans cette session, ecrites par l'icone dans control\\idle-<session>.state.
+    None si l'icone ne tourne pas (fichier absent ou vieux) : inactivite inconnue."""
+    path = os.path.join(CFG.get('dir') or '.', 'control', 'idle-%d.state' % session)
+    try:
+        age = time.time() - os.path.getmtime(path)
+        if not -5 <= age <= IDLE_MAX_AGE_S or os.path.getsize(path) > 32:
+            return None
+        with open(path, encoding='utf-8-sig') as f:
+            return (int(f.read().strip()) + max(0, age)) / 60
+    except (OSError, ValueError):
+        return None
+
+
 def _windows_sessions():
     """Sessions Windows ouvertes : liste de (verrouillee, minutes d'inactivite ou None). Lu depuis le compte SYSTEM
     (WTSSessionInfoEx), qui ne voit pas directement le clavier de l'utilisateur."""
@@ -479,7 +496,8 @@ def _windows_sessions():
             if not user:
                 continue
             last, now = int.from_bytes(raw[192:200], 'little'), int.from_bytes(raw[200:208], 'little')
-            idle = (now - last) / 6e8 if last and now >= last else None
+            # Windows donne 0 pour la session de l'ecran (mesure sur deux PC) : l'icone, elle, voit le clavier
+            idle = (now - last) / 6e8 if last and now >= last else tray_idle(si.SessionId)
             out.append((flags == 0, idle))      # WTS_SESSIONSTATE_LOCK = 0, UNLOCK = 1
     finally:
         wts.WTSFreeMemory(ptr)
@@ -514,6 +532,8 @@ def user_active(idle_minutes):
         sessions = _windows_sessions() if os.name == 'nt' else _linux_sessions()
     except Exception:
         return None
+    # session ouverte dont l'inactivite est inconnue : on la suppose utilisee, et on dit pourquoi
+    STATE['idle_unknown'] = any(not locked and idle is None for locked, idle in sessions)
     for locked, idle in sessions:
         if not locked and (idle is None or idle < idle_minutes):
             return True
@@ -581,7 +601,8 @@ def check_conditions(pol):
         busy = user_active(pol.get('idle_minutes') or 10)
         state['user'] = busy
         if busy:
-            reasons.append('PC utilise')
+            reasons.append('PC utilise' + (' (inactivite inconnue : icone Reencodearr fermee)'
+                                           if os.name == 'nt' and STATE.get('idle_unknown') else ''))
     hot = False
     if pol.get('max_temp'):
         t = temperature()
@@ -2400,6 +2421,17 @@ namespace Reencodearr {
     [DllImport("shell32.dll")] public static extern int SetCurrentProcessExplicitAppUserModelID([MarshalAs(UnmanagedType.LPWStr)] string id);
   }
 
+  // agent 1.19.5 : secondes sans clavier ni souris dans cette session ; l'agent (compte SYSTEM) ne peut pas le voir
+  public static class Idle {
+    [StructLayout(LayoutKind.Sequential)] struct Info { public uint Size; public uint Time; }
+    [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref Info i);
+    public static long Seconds() {
+      Info i = new Info(); i.Size = (uint)Marshal.SizeOf(typeof(Info));
+      if (!GetLastInputInfo(ref i)) return -1;
+      return unchecked((uint)Environment.TickCount - i.Time) / 1000;
+    }
+  }
+
   // agent 1.17.0 : application en plein ecran (jeu) dans cette session ; l'agent (compte SYSTEM) ne peut pas le voir
   public static class Game {
     [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
@@ -2685,8 +2717,20 @@ function Report-Game {
   } catch { }
 }
 
+$script:idleNext = [datetime]::MinValue
+function Report-Idle {
+  # inactivite de cette session : l'agent la lit dans control\idle-<session>.state (condition « PC inutilise »)
+  if ((Get-Date) -lt $script:idleNext) { return }
+  $script:idleNext = (Get-Date).AddSeconds(5)
+  try {
+    $n = [Reencodearr.Idle]::Seconds()
+    if ($n -ge 0) { [System.IO.File]::WriteAllText((Join-Path $Dir "control\idle-$([System.Diagnostics.Process]::GetCurrentProcess().SessionId).state"), "$n") }
+  } catch { }
+}
+
 function Refresh {
   Report-Game
+  Report-Idle
   $st = Read-Json 'status.json'
   $s = 'absent'; $w = "l'agent ne donne plus de nouvelles"; $jobs = @(); $paused = $false
   $now = ((Get-Date).ToUniversalTime() - [DateTime]'1970-01-01').TotalSeconds

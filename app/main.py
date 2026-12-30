@@ -187,7 +187,9 @@ async def _json(request, strict=True):
             raise HTTPException(413, 'corps trop volumineux')
     try:
         b = json.loads(bytes(raw))
-    except ValueError:
+        if b'\\u' in raw:       # demi-caractere (\\ud800) : impossible a enregistrer ou a comparer ensuite
+            json.dumps(b, ensure_ascii=False).encode()
+    except (ValueError, RecursionError):    # RecursionError : listes imbriquees par milliers
         b = None
     if not isinstance(b, dict):
         if strict:
@@ -1971,6 +1973,18 @@ async def agent_result_status(job_id: int, request: Request, host=Depends(agent)
     return {'received': jobs.chunk_size(jobs.chunk_part(job_id, _token(request))), 'chunk_max': CHUNK_MAX}
 
 
+_UPLOADS = {}               # job -> envoi en cours
+
+
+def _write_upload(job_id, me, f, chunk):
+    """Un seul envoi ecrit a la fois pour un job : le plus recent. Un ancien envoi reste ouvert ne peut ni remplir le
+    disque a cote, ni modifier un fichier deja recu et en cours de verification."""
+    if _UPLOADS.get(job_id) is not me:
+        raise ConnectionError('envoi remplace par un plus recent')
+    f.write(chunk)
+    f.flush()                # rien en attente qui serait ecrit apres coup
+
+
 CHUNK_MAX = 256 << 20       # taille maximale d'un morceau (l'agent envoie 64 Mo : passe aussi les relais limites a 100 Mo)
 
 
@@ -1986,6 +2000,7 @@ async def _result_chunk(j, request, host, offset):
     if offset > have:
         return JSONResponse({'detail': 'reprendre a %d' % have, 'received': have}, status_code=416)
     received = 0
+    _UPLOADS[j['id']] = me = object()
     try:
         with open(part, 'r+b' if have else 'wb') as f:
             f.seek(offset)
@@ -1995,7 +2010,7 @@ async def _result_chunk(j, request, host, offset):
                 if received > CHUNK_MAX or offset + received > total:
                     raise IOError('morceau trop volumineux')
                 await disks.throttle(len(chunk))
-                f.write(chunk)
+                _write_upload(j['id'], me, f, chunk)
     except IOError as e:
         if 'volumineux' in str(e):
             jobs._rm(part)
@@ -2003,6 +2018,9 @@ async def _result_chunk(j, request, host, offset):
         raise HTTPException(400, 'envoi interrompu')
     except Exception:
         raise HTTPException(400, 'envoi interrompu')
+    if _UPLOADS.get(j['id']) is not me:
+        raise HTTPException(400, 'envoi interrompu')
+    del _UPLOADS[j['id']]
     have = offset + received
     if have < total:
         return {'received': have}
@@ -2026,6 +2044,7 @@ async def agent_result(job_id: int, request: Request, host=Depends(agent)):
         raise HTTPException(413, 'resultat trop volumineux')
     part = jobs.upload_part(job_id)
     received = 0
+    _UPLOADS[job_id] = me = object()
     try:
         with open(part, 'wb') as f:
             async for chunk in request.stream():
@@ -2033,7 +2052,10 @@ async def agent_result(job_id: int, request: Request, host=Depends(agent)):
                 if received > limit:
                     raise IOError('resultat trop volumineux')
                 await disks.throttle(len(chunk))
-                f.write(chunk)
+                _write_upload(job_id, me, f, chunk)
+        if _UPLOADS.get(job_id) is not me:
+            raise ConnectionError('envoi remplace par un plus recent')
+        del _UPLOADS[job_id]
         if expected and expected.isdigit() and received != int(expected):
             raise IOError('%d octets recus sur %s' % (received, expected))
     except Exception:

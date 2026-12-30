@@ -92,7 +92,7 @@ def hand_over_failures(ids):
 
 def _defect(error):
     """(type, detail, part manquante) d'apres un message d'echec."""
-    m = re.search(r'environ (\d+) % du contenu manque', error)
+    m = re.search(r'environ (\d{1,3}) % du contenu manque', error)
     return ('holes', error, int(m.group(1)) / 100) if m else ('damaged', error)
 
 

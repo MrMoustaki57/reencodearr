@@ -110,10 +110,9 @@ def parse_since(v):
     except ValueError:
         pass
     try:
-        d = datetime.fromisoformat(v.replace('Z', '+00:00').replace('z', '+00:00'))
-    except ValueError:
+        return datetime.fromisoformat(v.replace('Z', '+00:00').replace('z', '+00:00')).timestamp()
+    except (ValueError, OverflowError, OSError):    # illisible, ou date hors du calendrier (an 1)
         return None
-    return d.timestamp()
 
 
 def resolution(w, h):

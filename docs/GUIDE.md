@@ -575,6 +575,11 @@ Pour un PC GPU partagé avec d'autres programmes, qui dort quand personne n'en a
   veille ne déclenche pas d'alerte « hors ligne » ; un PC qui ne se réveille pas (3 min sans réponse) envoie une
   alerte, une fois par jour au plus.
 
+### Hub 1.50.5 / agent 1.19.3 : encodage terminé jamais perdu
+
+- Un fichier encodé qui attend la fin de l'envoi précédent donne signe de vie au hub. Au-delà de 5 min, le hub le croyait
+  abandonné et le faisait réencoder.
+
 ### Hub 1.50.4 / agent 1.19.2 : disque dur ménagé, avancement juste
 
 - Le fichier suivant se télécharge à 20 Mo/s au plus pendant un encodage, puis à plein débit si la carte attend. Un PC à deux

@@ -48,7 +48,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.19.0'
+VERSION = '1.19.2'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -1299,10 +1299,13 @@ def _follow_ffmpeg(job, p, report):
             elif k == 'progress' and dur:
                 # une piece jointe dans la sortie (sans horodatage) fait passer out_time_us et speed a N/A avec
                 # ffmpeg 8.1 : la position se deduit alors du nombre d'images encodees (job 3131, bloque a 0 %)
-                pos = out_s if out_s is not None else (frame / fps if fps else None)
+                by_frame = frame / fps if fps else None
+                # out_time_us peut aussi rester fige sur une piste (sous-titres) alors que la video avance (1.19.2)
+                stuck = out_s is None or (by_frame is not None and by_frame > out_s * 1.5 + 10)
+                pos = by_frame if stuck else out_s
                 if pos is not None:
                     cur['pct'] = min(99.0, pos / dur * 100)
-                    if not speed.rstrip('x').replace('.', '', 1).isdigit() and time.time() > start:
+                    if (stuck or not speed.rstrip('x').replace('.', '', 1).isdigit()) and time.time() > start:
                         speed = '%.2fx' % (pos / (time.time() - start))
                 if pos is not None and time.time() - last > 5:
                     last = time.time()
@@ -1402,6 +1405,9 @@ def check_decode(out, gpu, shared=False):
 
 
 
+CHECK_LOCK = threading.Lock()       # un seul controle en arriere-plan a la fois : deux GPU, un seul disque
+
+
 class KeepAlive:
     """Garde le bail du job pendant un transfert, meme si le debit s'effondre : le hub ne doit pas croire
     l'agent mort et redonner le job a un autre worker pendant que celui-ci ecrit encore."""
@@ -1476,8 +1482,12 @@ def _transient(e):
     return isinstance(e, (urllib.error.URLError, OSError, http.client.HTTPException, TimeoutError))
 
 
-def download(job, dest, report):
-    """Telecharge la source ; apres une coupure, reprend ou il en etait (requete Range) au lieu de tout refaire."""
+GENTLE_RATE = 20e6       # octets/s d'un telechargement d'avance : un disque dur deja lu par un encodage et un controle s'effondre
+
+
+def download(job, dest, report, hurry=None):
+    """Telecharge la source ; apres une coupure, reprend ou il en etait (requete Range) au lieu de tout refaire.
+    hurry : telechargement d'avance, limite a GENTLE_RATE tant que cet evenement n'est pas leve (la carte attend)."""
     total = job.get('size') or 0
     st = {'done': 0}
     tries = 0
@@ -1501,8 +1511,11 @@ def download(job, dest, report):
                         chunk = r.read(1 << 20)
                         if not chunk:
                             break
+                        t1 = time.time()
                         f.write(chunk)
                         st['done'] += len(chunk)
+                        if hurry is not None and not hurry.is_set():
+                            hurry.wait(max(0.0, len(chunk) / GENTLE_RATE - (time.time() - t1)))
                 if not total or st['done'] >= total:
                     break
                 raise http.client.IncompleteRead(b'', total - st['done'])
@@ -2826,7 +2839,7 @@ class Task:
             status_done(self.key, self.job, self.outcome)
 
     # -- etapes
-    def prepare(self, reserve=0):
+    def prepare(self, reserve=0, hurry=None):
         """Source prete (lue sur le partage ou telechargee). False si le job est abandonne (deja signale au hub)."""
         job = self.job
         os.makedirs(self.work, exist_ok=True)
@@ -2848,11 +2861,16 @@ class Task:
                 # host a distance (ou deja lent) : plusieurs connexions a la fois
                 remote = bool((STATE.get('policy') or {}).get('remote'))
                 slow = remote or SPEED['slow']
-                (download_parallel if slow else download)(job, self.src, self.report)
+                if hurry is not None and not remote:        # d'avance, reseau local : sans se presser
+                    slow = False
+                    download(job, self.src, self.report, hurry=hurry)
+                else:
+                    (download_parallel if slow else download)(job, self.src, self.report)
                 self.downloaded, self.dl_seconds = True, time.time() - t0
                 # en plusieurs connexions, un lien lent peut passer sous le seuil : on ne repasse en une seule
                 # connexion que si le telechargement a ete franchement rapide
-                SPEED['slow'] = self.dl_seconds >= (PIPELINE_MIN_S / 3 if slow else PIPELINE_MIN_S)
+                if hurry is None or remote:
+                    SPEED['slow'] = self.dl_seconds >= (PIPELINE_MIN_S / 3 if slow else PIPELINE_MIN_S)
                 # le fichier suivant arrive et le precedent repart pendant l'encodage
                 # (et, depuis 1.19.0, sur le reseau local aussi : la carte n'attend plus les transferts ni le controle)
                 self.pipeline = True
@@ -2925,7 +2943,16 @@ class Task:
             # le controle decode tout le film (plus de 10 min pour un 4K) : sans signe de vie, le bail expire et
             # le hub refuse ensuite l'envoi du resultat (job Resident Evil, 3125 a 3129)
             with KeepAlive(self.report, 'check', lambda: 99) as ka:
-                bad = check_decode(out, gpu, shared) if shared else check_decode(out, gpu)
+                if shared:              # attente sous KeepAlive : le bail du fichier ne doit pas expirer
+                    while not CHECK_LOCK.acquire(timeout=1):
+                        if ka.cancel.is_set() or STOP.is_set():
+                            return self.fail('annule')
+                    try:
+                        bad = check_decode(out, gpu, shared)
+                    finally:
+                        CHECK_LOCK.release()
+                else:
+                    bad = check_decode(out, gpu)
             if ka.cancel.is_set():
                 return self.fail('annule')
             if bad:
@@ -3297,7 +3324,7 @@ def prefetch(gpu, reserve, box):
     t = Task(job, gpu, '%s suivant' % gpu)
     _track(t, True)
     try:
-        if t.prepare(reserve=reserve):
+        if t.prepare(reserve=reserve, hurry=box.setdefault('hurry', threading.Event())):
             t.wait_gpu()
             box['task'] = t
             return
@@ -3321,6 +3348,7 @@ def send_bg(task):
 def drop_prefetch(pre):
     """Pause, conditions, mise a jour : le fichier telecharge d'avance retourne au hub."""
     th, box = pre
+    box['hurry'].set()
     th.join()
     t = box.get('task')
     if t:
@@ -3343,6 +3371,7 @@ def worker_loop(gpu):
         task, worked = None, False
         try:
             if pre:
+                pre[1]['hurry'].set()       # la carte attend : plein debit
                 pre[0].join()
                 task = pre[1].get('task')
                 pre = None
@@ -3363,7 +3392,7 @@ def worker_loop(gpu):
                 worked = True
                 overlap = task.downloaded and task.pipeline
                 if overlap:
-                    box = {}
+                    box = {'hurry': threading.Event()}
                     th = threading.Thread(target=prefetch, args=(gpu, (task.job.get('size') or 0) * 2, box),
                                           daemon=True)
                     th.start()

@@ -87,7 +87,7 @@ def fake_call(method, path, body=None, timeout=30, job=None):
     return {}
 
 
-def fake_download(job, dest, report):
+def fake_download(job, dest, report, hurry=None):
     ev('dl+', job['id'])
     report(0, 'download', '')
     time.sleep(0.3)
@@ -121,6 +121,7 @@ def fake_upload(job, path, report):
 
 
 agent.Task.__init__ = task_init
+real_download = agent.download
 agent.call = fake_call
 agent.download = fake_download
 agent.run_ffmpeg = fake_ffmpeg
@@ -247,5 +248,73 @@ assert sorted(e[2] for e in events if e[1] == 'up-') == [11, 12], events
 agent.STATE['policy'] = {}
 agent.check_decode = lambda out, gpu, shared=False: None
 ok('host a distance : le controle du resultat se fait avec l envoi, le GPU enchaine sur le suivant')
+
+# ------------------------------------------------------------------ 1.19.2 : disque menage
+SIZE = 3 << 20
+
+
+class Src:
+    status = 200
+
+    def __init__(self):
+        self.left = SIZE
+
+    def read(self, n):
+        n = min(n, self.left)
+        self.left -= n
+        return b'z' * n
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+agent.STOP.clear()
+agent.download = real_download
+agent.urllib.request.urlopen, real_open = (lambda *a, **k: Src()), agent.urllib.request.urlopen
+agent.GENTLE_RATE = 5e6
+dest, took = os.path.join(TMP, 'src.mkv'), []
+for hurry in (threading.Event(), None, threading.Event()):
+    if took and hurry:
+        threading.Timer(0.1, hurry.set).start()
+    t0 = time.time()
+    agent.download({'id': 99, 'size': SIZE, 'token': 't'}, dest, lambda *a: False, hurry=hurry)
+    took.append(time.time() - t0)
+    assert os.path.getsize(dest) == SIZE
+agent.urllib.request.urlopen = real_open
+assert took[0] > 0.5 and took[1] < 0.3 and took[2] < took[0] - 0.2, took
+ok('telechargement d avance limite, plein debit si la carte attend')
+
+now, most, beats = [0], [0], []
+
+
+def one_check(out, gpu, shared=False):
+    now[0] += 1
+    most[0] = max(most)
+    most.append(now[0])
+    time.sleep(0.4)
+    now[0] -= 1
+    return None
+
+
+agent.check_decode = one_check
+ts = [agent.Task({'id': 90 + i, 'path': 'x.mkv', 'size': 1, 'token': 't'}, str(i), str(i)) for i in range(2)]
+for x in ts:
+    x.report = lambda pct, phase, speed='', me=x: beats.append((time.time(), me.job['id'])) and False
+res = []
+ws = [threading.Thread(target=lambda x=x: res.append(x.verify(shared=True))) for x in ts]
+t0 = time.time()
+for w in ws:
+    w.start()
+for w in ws:
+    w.join()
+assert res == [True, True] and max(most) == 1, (res, most)
+for i in (90, 91):
+    assert len([1 for b, j in beats if j == i]) >= 4, 'signes de vie pendant l attente du controle'
+for x in ts:
+    x.close()
+ok('deux GPU : un controle a la fois, bail garde pendant l attente')
 
 print('tests transferts en parallele : OK')

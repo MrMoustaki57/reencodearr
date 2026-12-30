@@ -575,6 +575,12 @@ Pour un PC GPU partagé avec d'autres programmes, qui dort quand personne n'en a
   veille ne déclenche pas d'alerte « hors ligne » ; un PC qui ne se réveille pas (3 min sans réponse) envoie une
   alerte, une fois par jour au plus.
 
+### Hub 1.50.4 / agent 1.19.2 : disque dur ménagé, avancement juste
+
+- Le fichier suivant se télécharge à 20 Mo/s au plus pendant un encodage, puis à plein débit si la carte attend. Un PC à deux
+  puces vidéo ne contrôle qu'un fichier à la fois en arrière-plan. Un disque dur s'effondrait avec cinq gros fichiers ouverts.
+- L'avancement ne reste plus figé (1,5 %) quand une piste de sous-titres bloque la position donnée par ffmpeg.
+
 ### Hub 1.50.2 : la mesure de qualité ne se fige plus
 
 - Chaque fichier est décodé par son propre ffmpeg, et un troisième compare les images. Avec un seul ffmpeg, la mesure

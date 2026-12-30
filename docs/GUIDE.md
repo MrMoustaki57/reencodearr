@@ -437,6 +437,10 @@ E-AC3. Réglage : Paramètres → Encodage, « Ajouter une piste audio compatibl
 La langue est lue même quand le fichier l'écrit « LANGUAGE » en majuscules (hub 1.37.1 / agent 1.16.1) : avant, ces
 fichiers étaient refusés à la vérification (« langues audio differentes ») et pouvaient être relancés.
 
+### Hub 1.49.2 / agent 1.18.7 : droits du dossier `control`
+
+- Windows : les anciens droits du dossier `control` sont retirés avant de poser les nouveaux.
+
 ### Hub 1.49.1 / agent 1.18.6 : durcissement
 
 - Une demande mal formée (texte invalide, listes imbriquées, date hors calendrier) reçoit une erreur 400 claire.

@@ -1,9 +1,9 @@
 """Controle de qualite VMAF sur un echantillon (hub 1.33.0).
 
-Un fichier sur vmaf.every (par defaut 1 sur 20) est compare a son original avant le remplacement, sur un extrait de
+Un fichier sur vmaf.every (tous par defaut depuis le hub 1.50.0) est compare a son original avant le remplacement, sur un extrait de
 vmaf.seconds secondes pris aux deux cinquiemes du fichier. Le score (0 a 100, 93 et plus = differences invisibles
 en pratique) est garde dans jobs.vmaf, note au Journal et resume dans le bilan de la semaine. Sous vmaf.min_score,
-l'original est conserve si vmaf.keep_below est actif ; sinon on remplace quand meme et on previent.
+le fichier est reencode une fois en meilleure qualite (jobs.retry_better), puis l'original est conserve si vmaf.keep_below est actif ; sinon on remplace quand meme et on previent.
 
 Le ffmpeg de Debian n'a pas libvmaf : l'image du hub embarque un ffmpeg statique a part (FFMPEG_VMAF). Sans lui, le
 controle est simplement saute ; une erreur de mesure ne bloque jamais un remplacement.
@@ -55,32 +55,126 @@ def excerpt(duration, seconds):
     return round(min(duration * 0.4, duration - seconds - 5), 1), seconds
 
 
+THUMB_W, THUMB_H = 48, 27       # vignettes grises du calage : assez pour reconnaitre une image, rapides a comparer
+ALIGN_WIN = 48                  # fenetre comparee (une image sur trois)
+POSITIONS = (0.4, 0.6, 0.2)     # extrait suivant si le precedent n'est pas comparable (images perdues au milieu)
+
+
+def _thumbs(path, start, length):
+    """Toutes les images de l'extrait, en vignettes grises (liste de bytes) ; [] si l'extraction echoue."""
+    cmd = [FFMPEG, '-hide_banner', '-nostdin', '-loglevel', 'error', '-ss', str(start), '-t', str(length)] \
+        + library.LOCAL_ONLY + ['-i', path, '-map', '0:v:0', '-fps_mode', 'passthrough',
+                                '-vf', 'scale=%d:%d:flags=area,format=gray' % (THUMB_W, THUMB_H), '-f', 'rawvideo', '-']
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    n = THUMB_W * THUMB_H
+    return [r.stdout[i:i + n] for i in range(0, len(r.stdout) - n + 1, n)] if r.returncode == 0 else []
+
+
+def _diff(a, b):
+    return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+
+
+def _window(frames, lo, hi, w):
+    """Debut de la fenetre de w images la plus mouvementee entre lo et hi : un plan fixe ne permet pas de caler."""
+    move = [_diff(frames[i], frames[i + 1]) for i in range(lo, hi - 1)]
+    best = max(range(0, max(1, len(move) - w + 1), max(1, w // 4)), key=lambda i: sum(move[i:i + w]))
+    return lo + best
+
+
+def align(enc, orig):
+    """Decalage s tel que l'image i du fichier encode correspond a l'image i + s de l'original, ou None si les deux
+    extraits ne se suivent pas image par image. Le meme instant demande aux deux fichiers ne donne pas toujours la
+    meme image (MP4 et TS dont la video demarre apres le son, horodatages arrondis du MKV) : un decalage d'une seule
+    image faisait tomber la note d'un fichier sain de 95 a 60."""
+    n = min(len(enc), len(orig))
+    w = min(ALIGN_WIN, n // 3)
+    if w < 8:
+        return 0
+    picks = range(0, w, 3)
+
+    def cost(i0, k):
+        return sum(_diff(enc[i0 + i], orig[k + i]) for i in picks) / len(picks)
+
+    # une fenetre du milieu de l'encode, cherchee dans tout l'extrait de l'original : un TS peut se positionner a plus
+    # de 2 s de l'instant demande
+    i0 = min(_window(enc, n // 3, max(n // 3 + w, 2 * n // 3), w), len(enc) - w)
+    c = {k - i0: cost(i0, k) for k in range(len(orig) - w + 1)}
+    low = min(c.values())
+    if low > max(3.0, sorted(c.values())[len(c) // 2] / 2):
+        return None         # rien ne ressemble nettement a cette fenetre
+    s = min((x for x in c if c[x] <= low * 1.05 + 0.02), key=abs)
+    # le debut et la fin de la partie commune doivent donner le meme decalage : sinon des images manquent dans l'un
+    # des deux fichiers et la suite serait comparee a cote
+    first, last = max(0, -s), min(len(enc), len(orig) - s) - w
+    if last - first < w:
+        return None
+    for i in (first, last):
+        near = [cost(i, i + x) for x in range(s - 6, s + 7) if 0 <= i + x <= len(orig) - w]
+        if cost(i, i + s) > min(near) * 1.3 + 0.3:
+            return None
+    return s
+
+
+def graph(metric, shift=None, frames=0):
+    """Filtre de comparaison : [0] = encode (distordu), [1] = original (reference), meme taille et meme format de
+    pixels. shift : images appariees par leur numero apres calage, et non par leur horodatage."""
+    pre = ['setpts=PTS-STARTPTS'] * 2
+    if shift is not None:
+        a, b = max(0, -shift), max(0, shift)
+        pre = ['trim=start_frame=%d:end_frame=%d,settb=1/25,setpts=N' % (x, x + frames) for x in (a, b)]
+    return ('[0:v:0]%s,format=yuv420p10le[d];[1:v:0]%s,format=yuv420p10le[r];'
+            '[d][r]scale2ref=flags=bicubic[d2][r2];[d2][r2]%s' % (pre[0], pre[1], metric))
+
+
+def _extract_at(duration, seconds, pos):
+    start, length = excerpt(duration, seconds)
+    if start:
+        start = round(max(0.0, min(float(duration) * pos, float(duration) - length - 5)), 1)
+    return start, length
+
+
 def score(original, encoded, duration, c=None):
     """Score VMAF moyen de l'extrait (float), ou None si la mesure est impossible."""
     c = c or conf()
-    start, length = excerpt(duration, c.get('seconds'))
+    name = os.path.basename(encoded)
+    shift, frames, seen = None, 0, []
+    for pos in POSITIONS:
+        start, length = _extract_at(duration, c.get('seconds'), pos)
+        if start in seen:
+            continue
+        seen.append(start)
+        enc, orig = _thumbs(encoded, start, length), _thumbs(original, start, length)
+        if min(len(enc), len(orig)) < 10:       # vignettes impossibles : comparaison par horodatage, comme avant
+            shift = None
+            break
+        shift = align(enc, orig)
+        if shift is not None:
+            frames = min(len(enc) - max(0, -shift), len(orig) - max(0, shift))
+            break
+    else:
+        journal.warn('vmaf', 'mesure impossible sur %s : images de l original et du resultat impossibles a caler' % name)
+        return None
     fd, log = tempfile.mkstemp(prefix='vmaf-', suffix='.json')
     os.close(fd)
     try:
-        # [0] = encode (distordu), [1] = original (reference) ; meme taille et meme format de pixels pour libvmaf
-        graph = ('[0:v:0]setpts=PTS-STARTPTS,format=yuv420p10le[d];[1:v:0]setpts=PTS-STARTPTS,format=yuv420p10le[r];'
-                 '[d][r]scale2ref=flags=bicubic[d2][r2];'
-                 '[d2][r2]libvmaf=n_subsample=2:n_threads=%d:log_fmt=json:log_path=%s' % (
-                     max(1, min(8, (os.cpu_count() or 2) // 2)), log.replace(':', r'\:')))
+        metric = 'libvmaf=n_subsample=2:n_threads=%d:log_fmt=json:log_path=%s' % (
+            max(1, min(8, (os.cpu_count() or 2) // 2)), log.replace(':', r'\:'))
         cmd = [FFMPEG, '-hide_banner', '-nostdin', '-loglevel', 'error',
                '-ss', str(start), '-t', str(length)] + library.LOCAL_ONLY + ['-i', encoded,
                '-ss', str(start), '-t', str(length)] + library.LOCAL_ONLY + ['-i', original,
-               '-lavfi', graph, '-f', 'null', '-']
+               '-lavfi', graph(metric, shift, frames), '-f', 'null', '-']
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_S)
         if r.returncode != 0:
-            journal.warn('vmaf', 'mesure impossible sur %s : %s' % (os.path.basename(encoded),
-                                                                    (r.stderr or '').strip()[-200:]))
+            journal.warn('vmaf', 'mesure impossible sur %s : %s' % (name, (r.stderr or '').strip()[-200:]))
             return None
         with open(log) as f:
             data = json.load(f)
         return round(float(data['pooled_metrics']['vmaf']['mean']), 2)
     except Exception as e:      # jamais d'echec du remplacement a cause de la mesure
-        journal.warn('vmaf', 'mesure impossible sur %s : %s' % (os.path.basename(encoded), str(e)[:200]))
+        journal.warn('vmaf', 'mesure impossible sur %s : %s' % (name, str(e)[:200]))
         return None
     finally:
         try:
@@ -89,10 +183,21 @@ def score(original, encoded, duration, c=None):
             pass
 
 
-def check(job_id, original, encoded, duration):
-    """Pour finalize : (score ou None, raison de garder l'original ou None)."""
+def wants_captures(job_id, value, c=None):
+    """Captures avant / apres : pour chaque fichier mesure tant que c'est un echantillon ; quand tous les fichiers sont
+    mesures, seulement 1 sur 20 et ceux qui sont sous le minimum."""
+    c = c or conf()
+    try:
+        return int(c.get('every') or 0) != 1 or job_id % 20 == 0 or value < float(c.get('min_score') or 0)
+    except (TypeError, ValueError):
+        return True
+
+
+def check(job_id, original, encoded, duration, force=False):
+    """Pour finalize : (score ou None, raison de garder l'original ou None). force : second essai d'un fichier mal
+    note, toujours mesure."""
     c = conf()
-    if not wanted(job_id, c) or not available():
+    if not (force or wanted(job_id, c)) or not available():
         return None, None
     s = score(original, encoded, duration, c)
     if s is None:

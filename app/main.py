@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import agents, arrguard, backup, bandwidth, config, damaged, db, disks, jobs, journal, library, metrics, notify, posters, pretest, publicapi, radarr, retry, security, sonarr, space, truenas, vmaf, wake
+from . import agents, arrguard, backup, bandwidth, config, damaged, db, disks, jobs, journal, library, metrics, notify, originals, posters, pretest, publicapi, radarr, retry, security, sonarr, space, truenas, vmaf, wake
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AGENT_FILE = os.path.join(os.path.dirname(HERE), 'agent', 'agent.py')
@@ -66,6 +66,7 @@ async def lifespan(app):
     wake.start_background()
     publicapi.start_background()
     damaged.start_background()
+    originals.start_background()
     yield
     try:                    # arret du hub : les annonces Jellyfin groupees en attente partent quand meme
         await asyncio.wait_for(asyncio.to_thread(bandwidth.flush_refresh, None, True), 30)
@@ -480,7 +481,7 @@ def quality_samples(user=Depends(ui)):
     """Derniers fichiers mesures par VMAF, avec leurs captures avant / apres."""
     rows = db.q("SELECT id, series, path, vmaf, finished, status, src_size, out_size FROM jobs WHERE vmaf IS NOT NULL "
                 "ORDER BY finished DESC LIMIT 100")
-    return {'min_score': (db.get_settings().get('vmaf') or {}).get('min_score'),
+    return {'min_score': (db.get_settings().get('vmaf') or {}).get('min_score'), 'every': vmaf.conf().get('every'),
             'jobs': [{'id': r['id'], 'series': library.display(r['series']), 'file': r['path'].rsplit('/', 1)[-1],
                       'vmaf': r['vmaf'], 'finished': r['finished'], 'status': r['status'], 'in_size': r['src_size'],
                       'out_size': r['out_size'], 'captures': vmaf.capture_list(r['id'])} for r in rows]}
@@ -795,12 +796,16 @@ def _host_stats(week):
                 "SUM(j.status='done' AND j.src_size>0 AND j.out_size>0) n, "
                 "SUM(CASE WHEN j.status='done' AND j.out_size>0 THEN j.src_size-j.out_size ELSE 0 END) saved, "
                 "SUM(CASE WHEN j.status='done' AND j.out_size>0 THEN j.src_size ELSE 0 END) src, "
-                "SUM(CASE WHEN j.status='done' AND j.out_size>0 AND j.started>0 THEN j.finished-j.started ELSE 0 END) busy, "
                 "SUM(j.status='failed') failed, SUM(j.status='skipped') skipped, "
                 "SUM(j.status='done' AND j.out_size>0 AND j.finished>?) wn, "
                 "SUM(CASE WHEN j.status='done' AND j.out_size>0 AND j.finished>? THEN j.src_size-j.out_size ELSE 0 END) wsaved "
                 "FROM jobs j WHERE j.host_id IS NOT NULL AND j.status IN ('done','failed','skipped') "
                 "GROUP BY j.host_id, COALESCE(j.gpu,'')", (week, week))
+    times = {}
+    for r in db.q("SELECT host_id, COALESCE(gpu,'') gpu, started, finished FROM jobs WHERE host_id IS NOT NULL "
+                  "AND status='done' AND src_size>0 AND out_size>0 AND started>0"):
+        times.setdefault((r['host_id'], r['gpu']), []).append((r['started'], r['finished']))
+    rows = [dict(r, busy=jobs.busy_seconds(times.get((r['host_id'], r['gpu']), []))) for r in rows]
     hosts = {h['id']: dict(h) for h in db.q('SELECT id,name,info FROM hosts')}
 
     def gpu_name(hid, gpu):
@@ -1122,6 +1127,11 @@ def _clean_settings(b):
                 b[k] = _coerce(d, b[k])
     except (TypeError, ValueError, OverflowError):
         raise HTTPException(400, 'valeur invalide dans les parametres')
+    ko = b.get('keep_original')
+    if isinstance(ko, dict):
+        for k, hi in (('days', 60), ('min_free_gb', 100000)):
+            if k in ko:
+                ko[k] = max(0, min(hi, ko[k]))
     if 'quarantine_alert_gb' in b:
         b['quarantine_alert_gb'] = max(0, min(100000, b['quarantine_alert_gb']))
     q = b.get('quality')
@@ -1443,6 +1453,21 @@ def purge(request: Request, user=Depends(ui)):
     info = jobs.purge_quarantine()
     journal.warn('action', '%s vide la quarantaine : %d fichier(s) supprime(s) definitivement' % (user, info['files']))
     return info
+
+
+@app.get('/api/originals')
+def originals_list(user=Depends(ui)):
+    return originals.listing()
+
+
+@app.post('/api/originals/{oid}/restore')
+def originals_restore(oid: int, user=Depends(ui)):
+    try:
+        path = originals.restore(oid)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    journal.warn('action', '%s remet un original en place : %s' % (user, path))
+    return {'ok': True}
 
 
 # ------------------------------------------------------------------ hotes

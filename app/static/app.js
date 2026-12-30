@@ -570,9 +570,25 @@ async function openQuality(id) {
     if (back) return openQuality();
     return;
   }
-  const rows = d.jobs.map(x => `<tr data-q="${x.id}" class="${x.captures.length ? 'click' : ''}"><td>${esc(x.series)}</td><td>${esc(x.file)}</td><td class="${d.min_score && x.vmaf < d.min_score ? 'warn-txt' : ''}">${x.vmaf.toFixed(1)}</td><td>${x.finished ? new Date(x.finished * 1000).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : ''}</td><td>${x.captures.length ? '<button class="btn small" data-cmp="' + x.id + '">avant / après</button>' : ''}</td></tr>`).join('') || '<tr><td colspan="5">Aucune mesure pour l\'instant (un fichier sur 20 est mesuré).</td></tr>';
+  const rows = d.jobs.map(x => `<tr data-q="${x.id}" class="${x.captures.length ? 'click' : ''}"><td>${esc(x.series)}</td><td>${esc(x.file)}</td><td class="${d.min_score && x.vmaf < d.min_score ? 'warn-txt' : ''}">${x.vmaf.toFixed(1)}</td><td>${x.finished ? new Date(x.finished * 1000).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : ''}</td><td>${x.captures.length ? '<button class="btn small" data-cmp="' + x.id + '">avant / après</button>' : ''}</td></tr>`).join('') || '<tr><td colspan="5">Aucune mesure pour l\'instant.</td></tr>';
   setTimeout(() => document.querySelectorAll('[data-cmp]').forEach(b => b.onclick = () => { $('#dlg').close(); setTimeout(() => openQuality(+b.dataset.cmp), 0); }), 0);
-  await dialog(`<h3>Contrôle de qualité (VMAF)</h3><p class="hint">Un fichier sur 20 est comparé à son original avant le remplacement (environ 93 et plus : différence invisible). Les images avant / après sont gardées 30 jours.</p><table class="tbl"><tr><th>Série / film</th><th>Fichier</th><th>VMAF</th><th>Date</th><th></th></tr>${rows}</table>`, [{ label: 'Fermer', value: true }]);
+  await dialog(`<h3>Contrôle de qualité (VMAF)</h3><p class="hint">${d.every === 1 ? 'Chaque fichier' : d.every ? 'Un fichier sur ' + d.every : 'Aucun fichier'} est comparé à son original avant le remplacement (environ 93 et plus : différence invisible). Un fichier mal noté est réencodé une fois en meilleure qualité, puis l'original est gardé. Les images avant / après (un fichier mesuré sur 20 au moins, et tous les mal notés) sont gardées 30 jours.</p><table class="tbl"><tr><th>Série / film</th><th>Fichier</th><th>VMAF</th><th>Date</th><th></th></tr>${rows}</table>`, [{ label: 'Fermer', value: true }]);
+}
+async function openOriginals() {
+  const d = await api('GET', '/api/originals');
+  const when = t => new Date(t * 1000).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
+  const rows = d.files.map(x => `<tr><td>${esc(x.group)}</td><td>${esc(x.file)}</td><td>${fmtSize(x.size)}</td><td>${x.stuck ? '<span class="warn-txt">gardé : remplaçant introuvable</span>' : x.until ? when(x.until) : 'jamais'}</td><td><button class="btn small" data-orig="${x.id}">Remettre</button></td></tr>`).join('') || '<tr><td colspan="5">Aucun original gardé.</td></tr>';
+  setTimeout(() => document.querySelectorAll('[data-orig]').forEach(b => b.onclick = () => {
+    const f = d.files.find(x => x.id === +b.dataset.orig);
+    $('#dlg').close();
+    setTimeout(async () => {
+      try {
+        if (!await ask("Remettre l'original", `<b>${esc(f.file)}</b> reprend sa place et la version réencodée est supprimée.`, "Remettre l'original", true)) return;
+        await api('POST', `/api/originals/${f.id}/restore`); toast('Original remis en place');
+      } catch (e) { toast('Erreur : ' + e.message, 6000); }
+    }, 0);
+  }), 0);
+  await dialog(`<h3>Originaux gardés</h3><p class="hint">${d.n} fichier(s), ${fmtSize(d.size)}.${d.low ? ' <span class="warn-txt">Place insuffisante : les nouveaux originaux ne sont plus gardés.</span>' : ''}${d.n > d.files.length ? ' Les ' + d.files.length + ' plus récents sont affichés.' : ''}</p><table class="tbl"><tr><th>Série / film</th><th>Fichier</th><th>Taille</th><th>Effacé le</th><th></th></tr>${rows}</table>`, [{ label: 'Fermer', value: true }]);
 }
 $('#qualBtn').onclick = () => openQuality().catch(e => toast(e.message));
 $('#pauseBtn').onclick = async () => { await api('PUT', '/api/settings', { paused: !S.paused }); S.hash.queue = ''; loadQueue(); };
@@ -1031,18 +1047,20 @@ async function loadSettings(keep = false, except = []) {
       + card('Conditions pour accepter un fichier encodé', `
         ${field('Gain minimal exigé', numIn('gain', s.min_gain_pct, 0, 90, '%'))}
         ${field('Écart de durée toléré', numIn('tol', s.tolerance_s, 0, 3600, 'secondes', 0.5))}
-        ${field('Mesure VMAF : un fichier sur', numIn('vm_every', s.vmaf.every ?? 20, 0, 1000), "0 = jamais. Compare l'image encodée à l'original, de 0 à 100 ; à partir d'environ 93, la différence ne se voit pas. Scores au Journal (source « vmaf ») et dans le bilan du dimanche.")}
+        ${field('Mesure VMAF : un fichier sur', numIn('vm_every', s.vmaf.every ?? 1, 0, 1000), "1 = chaque fichier, 0 = jamais. Compare l'image encodée à l'original, de 0 à 100 ; à partir d'environ 93, la différence ne se voit pas. Scores au Journal (source « vmaf ») et dans le bilan du dimanche.")}
         ${field("Durée de l'extrait mesuré", numIn('vm_sec', s.vmaf.seconds ?? 20, 5, 120, 'secondes'))}
         ${field('Score VMAF minimal', numIn('vm_min', s.vmaf.min_score ?? 87, 0, 100))}
-        ${check('vm_keep', s.vmaf.keep_below ?? true, "Sous ce score, garder l'original")}`)
+        ${check('vm_keep', s.vmaf.keep_below ?? true, "Sous ce score, refaire une fois en meilleure qualité, puis garder l'original")}`)
       + card("Devenir de l'original et nom du fichier", `
-        ${field('Après un encodage validé', selIn('replace_mode', s.replace_mode, [['replace', "Supprimer l'original"], ['quarantine', "Garder l'original en quarantaine"]]), 'La quarantaine le range dans <code>.quarantaine/originaux</code>.')}
+        ${field('Après un encodage validé', selIn('replace_mode', s.replace_mode, [['replace', "Supprimer l'original tout de suite"], ['quarantine', "Garder l'original quelque temps"]]), 'Il est rangé dans <code>.quarantaine/originaux</code>, sur le même disque.')}
+        ${field("Effacer les originaux gardés après", numIn('ko_days', s.keep_original?.days ?? 2, 0, 60, 'jours'), "0 = jamais, à vider à la main. Un original n'est effacé que si son remplaçant est bien en place.")}
+        ${field('Ne plus en garder sous', numIn('ko_free', s.keep_original?.min_free_gb ?? 1000, 0, 100000, 'Go libres'), '0 = toujours garder.')}
         ${check('rn_en', s.rename.enabled, 'Renommer H264 / x264 en HEVC')}
         ${check('rn_tag', s.rename.strip_tag, 'Retirer le tag de release final', '-TG, -SUPPLY…')}
         ${check('rn_pad', s.rename.pad3, 'Normaliser E010 en E10')}`)
       + card('Quarantaine', `
         ${field('Alerte quand la quarantaine dépasse', numIn('q_alert', s.quarantine_alert_gb ?? 200, 0, 100000, 'Go'), '0 = jamais.')}
-        <div class="card-foot"><span class="hint">Quarantaine actuelle : ${d.quarantine.files} fichier(s), ${fmtSize(d.quarantine.size)}.</span><button class="btn small danger" type="button" id="purge" ${d.quarantine.files ? '' : 'disabled'}>Vider la quarantaine (définitif)</button></div>`),
+        <div class="card-foot"><span class="hint">Quarantaine actuelle : ${d.quarantine.files} fichier(s), ${fmtSize(d.quarantine.size)}.</span><button class="btn small" type="button" id="originals">Originaux gardés</button><button class="btn small danger" type="button" id="purge" ${d.quarantine.files ? '' : 'disabled'}>Vider la quarantaine (définitif)</button></div>`),
     disques:
       card("File d'attente", `
         ${field('Ordre de la file', selIn('q_order', s.queue_order === 'biggest' ? 'biggest' : 'order', [['order', 'Ordre de mise en file'], ['biggest', "Les plus gros fichiers d'abord"]]), "Les plus gros d'abord libèrent le plus de place vite.")}
@@ -1170,7 +1188,7 @@ $('#settingsForm').onclick = async e => {
     if (id === 'saveAll') {
       await api('PUT', '/api/settings', {
         quality: { cq: +$('#q_cq').value, preset: $('#q_preset').value, tune: $('#q_tune').value, lookahead: +$('#q_look').value, bframes: +$('#q_bf').value, cpu_crf: +$('#q_crf').value, cpu_preset: $('#q_cpu_preset').value, maxrate_pct: +$('#q_cap').value, qsv_quality: +$('#q_qsv').value, qsv_preset: $('#q_qsv_preset').value, amd_qp: +$('#q_amd').value },
-        replace_mode: $('#replace_mode').value,
+        replace_mode: $('#replace_mode').value, keep_original: { days: +$('#ko_days').value || 0, min_free_gb: +$('#ko_free').value || 0 },
         rename: { enabled: $('#rn_en').checked, strip_tag: $('#rn_tag').checked, pad3: $('#rn_pad').checked },
         tolerance_s: +$('#tol').value, min_gain_pct: +$('#gain').value, max_attempts: +$('#att').value,
         av1: { reencode: $('#av1_en').checked, max_growth_pct: +$('#av1_grow').value },
@@ -1255,6 +1273,7 @@ $('#settingsForm').onclick = async e => {
       const r = await api('POST', '/api/sessions/close-others'); toast(r.closed + ' autre(s) session(s) fermée(s)'); loadSessions();
     }
     if (id === 'pw_btn') { await api('POST', '/api/password', { old: $('#pw_old').value, new: $('#pw_new').value }); toast('Mot de passe changé, reconnexion…'); setTimeout(showLogin, 1200); }
+    if (id === 'originals') return openOriginals();
     if (id === 'purge') {
       if (!await ask('Vider la quarantaine', '<b>Tout le contenu de la quarantaine est supprimé définitivement.</b>', 'Supprimer définitivement', true)) return;
       const r = await api('DELETE', '/api/quarantine?confirm=yes'); toast(r.files + ' fichier(s) supprimé(s)'); loadSettings(true);

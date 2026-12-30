@@ -351,13 +351,15 @@ def main():
     qlog = [l['message'] for l in reversed(api('GET', '/api/logs?source=queue&limit=500')['logs'])]
     i_int = next((i for i, m in enumerate(qlog) if 'job %d interrompu pour un fichier force' % victim in m), None)
     check(i_int is not None, 'l encodage interrompu est remis en file (journal)')
-    after = [m for m in qlog[i_int:] if ' reserve par ' in m]
-    check(after and after[0].startswith('job %d ' % target['id']), 'le GPU libere prend le fichier force, pas celui interrompu')
     api('POST', '/api/jobs/%d/prioritize' % target['id'], {}, expect=409)
     check(wait(lambda: series_by('ShowG')['hevc'] == 4, timeout=480), 'les 4 episodes de ShowG finissent')
     done = [j for j in api('GET', '/api/queue')['jobs'] if j['series'] == 'ShowG' and j['status'] == 'done']
     check(len(done) == 4 and len({j['file'] for j in done}) == 4, '4 jobs termines, aucun doublon')
-    check([j['attempts'] for j in done if j['id'] == victim] == [1], 'l interruption ne compte pas comme une tentative')
+    # agent 1.19.0 : un fichier pris d'avance peut demarrer un instant avant d'etre annule a son tour ; c'est l'ordre d'arrivee qui compte
+    qlog = [l['message'] for l in reversed(api('GET', '/api/logs?source=replace&limit=500')['logs'])]
+    order = [i for m in qlog for i in [j['id'] for j in done] if m.startswith('job %d OK' % i)]
+    check(len(order) == 4 and order[0] == target['id'], 'le fichier force est termine avant tous les autres')
+    check([j['attempts'] for j in done] == [1] * 4, 'l interruption ne compte pas comme une tentative')
 
     print('Sources deja modernes ou deja compactes')
     api('PUT', '/api/settings', {'min_gain_pct': 99})          # avant la mise en file : aucun gain ne sera jamais suffisant

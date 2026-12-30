@@ -141,7 +141,7 @@ h1 = db.run("INSERT INTO hosts(name,token_hash,enabled,gpus_enabled,info,last_se
 for i, (gpu, st, src, out) in enumerate((('0', 'done', 1000, 400), ('0', 'done', 1000, 600), ('qsv', 'done', 500, 250),
                                          ('0', 'failed', 1000, 0))):
     db.run("INSERT INTO jobs(path,series,batch,status,created,started,finished,src_size,out_size,host_id,gpu) "
-           "VALUES(?,'St',1,?,?,?,?,?,?,?,?)", ('St/%d.mkv' % i, st, now, now - 600, now, src, out, h1, gpu))
+           "VALUES(?,'St',1,?,?,?,?,?,?,?,?)", ('St/%d.mkv' % i, st, now, now - 600 * (i + 1), now - 600 * i, src, out, h1, gpu))
 from fastapi.testclient import TestClient  # noqa: E402
 from app import main  # noqa: E402
 main.app.dependency_overrides[main.ui] = lambda: 'admin'

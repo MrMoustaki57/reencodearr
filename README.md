@@ -84,7 +84,8 @@ Une fiche de `items` :
   10 min (et revoit chaque lien toutes les 6 h) : un fichier tout juste remplacé reçoit son identifiant dans les
   15 min environ. Il reste `null` si Sonarr ou Radarr ne connaissent pas le fichier (bonus d'un film, série absente).
 - `path` est le chemin vu par le hub, `arrPath` celui vu par Sonarr ou Radarr.
-- `vmaf` : mesuré sur 1 fichier sur 20 seulement (réglage VMAF), sinon `null`. `codecBefore` est `null` pour les
+- `vmaf` : mesuré selon le réglage VMAF (chaque fichier par défaut depuis la version 1.50.0), `null` si le fichier n'a
+  pas été mesuré. `codecBefore` est `null` pour les
   fichiers réencodés avant la version 1.44.0 (le hub ne le gardait pas).
 - Un fichier remplacé depuis par Sonarr ou Radarr (autre version téléchargée) n'apparaît plus.
 

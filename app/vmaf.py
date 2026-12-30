@@ -127,7 +127,9 @@ def align(enc, orig):
 def graph(metric, by_number):
     """Filtre de comparaison : [0] = encode (distordu), [1] = original (reference), meme taille et meme format de
     pixels. by_number : images appariees par leur numero (extraits deja cales), et non par leur horodatage."""
-    pre = 'settb=1/25,setpts=N' if by_number else 'setpts=PTS-STARTPTS'
+    if by_number:           # deja a la meme taille ; sans scale2ref, qui perd les dernieres images (ffmpeg 7.1)
+        return '[0:v:0]settb=1/25,setpts=N[d];[1:v:0]settb=1/25,setpts=N[r];[d][r]' + metric
+    pre = 'setpts=PTS-STARTPTS'
     return ('[0:v:0]%s,format=yuv420p10le[d];[1:v:0]%s,format=yuv420p10le[r];'
             '[d][r]scale2ref=flags=bicubic[d2][r2];[d2][r2]%s' % (pre, pre, metric))
 
@@ -146,12 +148,16 @@ def compare(encoded, original, start, length, metric, shift=None, frames=0):
                            + cut + ['-i', original, '-lavfi', graph(metric, False), '-f', 'null', '-'],
                            capture_output=True, text=True, timeout=lim)
         return r.returncode == 0, r.stderr or ''
+    v = next((x for x in (library.ffprobe(original) or {}).get('streams') or [] if x.get('codec_type') == 'video'), {})
+    if not v.get('width') or not v.get('height'):
+        return False, 'taille de l original illisible'
+    size = 'scale=%d:%d:flags=bicubic,' % (v['width'], v['height'])     # sans effet si la taille est deja la bonne
     procs, pipes = [], []
     try:
         for path, first in ((encoded, max(0, -shift)), (original, max(0, shift))):
             p = subprocess.Popen(base + ['-ss', str(start), '-t', str(length)] + library.LOCAL_ONLY + [
                 '-i', path, '-map', '0:v:0', '-fps_mode', 'passthrough', '-vf',
-                'trim=start_frame=%d,settb=1/25,setpts=N,format=yuv420p10le' % first, '-frames:v', str(frames),
+                'trim=start_frame=%d,settb=1/25,setpts=N,%sformat=yuv420p10le,setsar=1' % (first, size), '-frames:v', str(frames),
                 '-strict', '-1', '-f', 'yuv4mpegpipe', '-'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL)
             procs.append(p)

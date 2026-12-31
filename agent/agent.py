@@ -48,7 +48,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.19.3'
+VERSION = '1.19.4'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -3214,15 +3214,21 @@ def set_hub(new):
 BOOT_PS1 = r"""$ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
 $ReencodearrBoot = $true
-# hub injoignable (relais coupe, hub arrete...) : apres 3 essais, l'agent deja installe demarre quand meme ; il
-# rejoint le hub tout seul des qu'il revient (avant hub 1.44.2, il ne demarrait jamais et l'icone disait 'Agent arrete')
+# hub injoignable (relais coupe, hub arrete...) : apres 3 essais, l'agent deja inscrit demarre quand meme ; il
+# rejoint le hub tout seul des qu'il revient. Sans config.json il n'est pas inscrit et ne peut rien faire : on
+# retente l'inscription sans fin. Chaque erreur est notee dans boot.log.
 $fails = 0
+$log = Join-Path $PSScriptRoot 'boot.log'
 while ($true) {
   try { Invoke-Expression (Invoke-RestMethod -UseBasicParsing -Uri '__URL__') }
   catch {
-    Write-Host $_
+    $err = "$(Get-Date -Format 'dd/MM HH:mm:ss') $_" -replace '/enroll/[^/\s]+', '/enroll/***'
+    Write-Host $err
+    if ((Test-Path $log) -and (Get-Item $log).Length -gt 200KB) { Remove-Item $log -Force -ErrorAction SilentlyContinue }
+    Add-Content -Path $log -Value $err -Encoding UTF8 -ErrorAction SilentlyContinue
     $fails++
-    if ($fails -ge 3 -and (Test-Path (Join-Path $PSScriptRoot 'run.ps1'))) { & (Join-Path $PSScriptRoot 'run.ps1') }
+    if ($fails -ge 3 -and (Test-Path (Join-Path $PSScriptRoot 'config.json')) -and
+        (Test-Path (Join-Path $PSScriptRoot 'run.ps1'))) { & (Join-Path $PSScriptRoot 'run.ps1') }
     Start-Sleep -Seconds 30
   }
 }
@@ -3232,7 +3238,7 @@ while ($true) {
 def ensure_boot_fallback():
     """Windows, cle reutilisable : boot.ps1 (ecrit a l'installation, jamais remplace ensuite) redemandait le script
     au hub sans fin avant de lancer l'agent. Les anciennes versions sont reecrites pour demarrer l'agent installe
-    quand le hub ne repond pas (agent 1.17.3), avec la meme adresse."""
+    quand le hub ne repond pas (1.17.3), retenter une inscription ratee et noter les erreurs (1.19.4), meme adresse."""
     p = os.path.join(CFG.get('dir') or '.', 'boot.ps1')
     try:
         with open(p, encoding='ascii', errors='replace') as f:
@@ -3240,7 +3246,7 @@ def ensure_boot_fallback():
     except OSError:
         return False
     m = re.search(r"-Uri '([^']+/enroll/[^'/]+/windows)'", text)
-    if not m or 'PSScriptRoot' in text:
+    if not m or 'boot.log' in text:
         return False
     try:
         with open(p, 'w', encoding='ascii', errors='replace') as f:

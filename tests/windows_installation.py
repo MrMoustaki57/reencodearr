@@ -95,6 +95,17 @@ def read(name):
         return ''
 
 
+# l'icone mesure l'inactivite de la session (code C# compile par PowerShell 5.1) ; le service, lui, recoit 0 de Windows
+asrc = open(os.path.join(ROOT, 'agent', 'agent.py'), encoding='utf-8').read()
+cs = re.search(r"\$cs = @'\n(.*?)\n'@", asrc, re.S).group(1)
+tmp = os.path.join(os.environ['TEMP'], 'rh-icone.cs')
+with open(tmp, 'w', encoding='utf-8-sig') as f:
+    f.write(cs)
+out = ps("Add-Type -TypeDefinition (Get-Content -Raw -Encoding UTF8 '%s') -ReferencedAssemblies System.Windows.Forms, "
+         "System.Drawing -ErrorAction Stop; 'inactif=' + [Reencodearr.Idle]::Seconds()" % tmp)
+assert re.search(r'inactif=\d+', out), out
+print('  ok  : l icone sait mesurer l inactivite (%s)' % out.strip())
+
 INSTALL = "irm '%s/enroll/%s/windows' | iex" % (URL, KEY)
 server = http.server.ThreadingHTTPServer(('127.0.0.1', PORT), Hub)
 threading.Thread(target=server.serve_forever, daemon=True).start()

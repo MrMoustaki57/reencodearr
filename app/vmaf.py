@@ -256,29 +256,57 @@ def wants_captures(job_id, value, c=None):
         return True
 
 
-def check(job_id, original, encoded, duration, force=False):
+RECHECK = 20            # le hub refait lui-meme une note de PC sur 20, pour verifier que les deux mesures se valent
+RECHECK_GAP = 2.0
+
+
+def ask_pc(j, host):
+    """Demander la note au PC qui encode ? Case « Controler la qualite sur ce PC » du host, cochee par defaut."""
+    from . import agents
+    return bool((j['better'] or wanted(j['id'])) and agents.policy(host)['vmaf_here'])
+
+
+def _trusted(job_id, pc, low):
+    """La note du PC suffit, sauf note basse (elle fait reencoder ou refuser le fichier) et un fichier sur RECHECK."""
+    return pc is not None and pc >= low and job_id % RECHECK != 0
+
+
+def check(job_id, original, encoded, duration, force=False, pc=None):
     """Pour finalize : (score ou None, raison de garder l'original ou None). force : second essai d'un fichier mal
-    note, toujours mesure."""
+    note, toujours mesure. pc : note deja mesuree par le PC qui a encode."""
     c = conf()
-    if not (force or wanted(job_id, c)) or not available():
-        return None, None
-    s = score(original, encoded, duration, c)
-    if s is None:
-        journal.warn('vmaf', '%s : remplace SANS note de qualite, a verifier a l oeil%s' % (
-            os.path.basename(original), ' (original garde en quarantaine)'
-            if db.get_settings()['replace_mode'] == 'quarantine' else ''))
+    if not (force or wanted(job_id, c)):
         return None, None
     try:
         low = float(c.get('min_score') or 0)
     except (TypeError, ValueError):
         low = 0
+    by = ''
+    if _trusted(job_id, pc, low):
+        s, by = pc, ' (mesure sur le PC)'
+    elif not available():
+        s = pc
+    else:
+        s = score(original, encoded, duration, c)
+        if s is None:
+            s = pc
+        elif pc is not None and abs(s - pc) > RECHECK_GAP:
+            journal.warn('vmaf', '%s : note du PC %.1f, note du hub %.1f ; celle du hub est gardee' % (
+                os.path.basename(original), pc, s))
+    if s is None and not available():
+        return None, None
+    if s is None:
+        journal.warn('vmaf', '%s : remplace SANS note de qualite, a verifier a l oeil%s' % (
+            os.path.basename(original), ' (original garde en quarantaine)'
+            if db.get_settings()['replace_mode'] == 'quarantine' else ''))
+        return None, None
     name = os.path.basename(original)
     if low and s < low:
         if c.get('keep_below', True):
             return s, 'qualite insuffisante (VMAF %.1f, minimum %.0f), l original est conserve' % (s, low)
         journal.warn('vmaf', '%s : VMAF %.1f sous le minimum %.0f (remplace quand meme)' % (name, s, low))
     else:
-        journal.info('vmaf', '%s : VMAF %.1f' % (name, s))
+        journal.info('vmaf', '%s : VMAF %.1f%s' % (name, s, by))
     return s, None
 
 

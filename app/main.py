@@ -2015,6 +2015,17 @@ async def agent_progress(job_id: int, request: Request, host=Depends(agent)):
     return {'cancel': cancel}
 
 
+@app.post('/api/agent/jobs/{job_id}/quality')
+async def agent_quality(job_id: int, request: Request, host=Depends(agent)):
+    """Note VMAF mesuree par le PC avant l'envoi (agent >= 1.20.0)."""
+    v = (await _json(request)).get('vmaf')
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 100:
+        raise HTTPException(400, 'vmaf : nombre de 0 a 100 attendu')
+    if not jobs.set_quality(job_id, host['id'], _token(request), float(v)):
+        raise HTTPException(409, 'job non attribue a cet hote')
+    return {'ok': True}
+
+
 def _result_limit(j):
     # Un resultat valide est plus petit que la source ; l'AV1 -> HEVC peut grossir de 1000 % au plus (reglage).
     # Au-dela, c'est un envoi anormal qui ne doit pas pouvoir remplir le disque du hub.

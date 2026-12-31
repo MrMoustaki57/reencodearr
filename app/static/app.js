@@ -726,6 +726,7 @@ function policyText(p) {
   if (p.max_temp) t.push(`sous ${p.max_temp} °C`);
   if (p.low_priority) t.push('priorité basse');
   if (p.game_pause !== false) t.push('pause pendant les jeux');
+  if (p.vmaf_here === false) t.push('qualité contrôlée par le hub');
   return t;
 }
 function limitsText(p) {
@@ -767,6 +768,7 @@ async function editPolicy(hs) {
     <label class="sort"><input type="checkbox" id="p_int" ${p.interrupt !== false ? 'checked' : ''}> Rendre le fichier en cours dès qu'une condition n'est plus remplie (il repart en file sans tentative perdue)</label>
     <label class="sort"><input type="checkbox" id="p_low" ${p.low_priority ? 'checked' : ''}> ffmpeg en priorité basse (le PC reste fluide pour son utilisateur)</label>
     <label class="sort"><input type="checkbox" id="p_game" ${p.game_pause !== false ? 'checked' : ''}> Pause pendant les jeux : l'encodage en cours est suspendu sur place (carte libérée, rien de perdu) et reprend 1 min 30 après le jeu (agent 1.17.0)</label>
+    <label class="sort"><input type="checkbox" id="p_vmaf" ${p.vmaf_here !== false ? 'checked' : ''}> Contrôler la qualité sur ce PC : la note VMAF est mesurée sur son processeur, en priorité basse, pendant que la carte encode le fichier suivant. Décochée, le hub s'en charge (agent 1.20.0)</label>
     <label>Autres programmes à traiter comme des jeux <input id="p_games" placeholder="eldenring.exe, cs2.exe" value="${esc(p.games || '')}" style="max-width:24em"></label>
     <label>Laisser la carte NVIDIA à un autre programme qui y occupe plus de (Mo, 0 = ne pas surveiller) <input id="p_share" type="number" min="0" max="100000" step="100" value="${esc(p.gpu_share_mb || 0)}"></label>
     <p class="hint">L'encodage en cours est arrêté pour libérer la mémoire, puis refait du début quand la carte est libre (agent 1.18.0).</p>
@@ -793,7 +795,7 @@ async function editPolicy(hs) {
     await api('PATCH', '/api/hosts/' + hs.id, { policy: {
       ac_only: $('#p_ac').checked, idle_only: $('#p_idle').checked, idle_minutes: parseInt($('#p_idle_min').value, 10) || 10,
       hours: $('#p_hours').value.trim(), weekend_all_day: $('#p_we').checked, max_temp: parseInt($('#p_temp').value, 10) || 0,
-      interrupt: $('#p_int').checked, low_priority: $('#p_low').checked, game_pause: $('#p_game').checked, games: $('#p_games').value.trim(), gpu_share_mb: parseInt($('#p_share').value, 10) || 0,
+      interrupt: $('#p_int').checked, low_priority: $('#p_low').checked, game_pause: $('#p_game').checked, vmaf_here: $('#p_vmaf').checked, games: $('#p_games').value.trim(), gpu_share_mb: parseInt($('#p_share').value, 10) || 0,
       max_source_gb: parseFloat($('#p_maxgb').value) || 0, max_height: parseInt($('#p_maxh').value, 10) || 0, remote: $('#p_remote').checked, wake: $('#p_wake').checked, wake_auto: p.wake_auto !== false, auto_update: $('#p_auto').checked,
       series_root: $('#p_sroot').value.trim(), movies_root: $('#p_mroot').value.trim() } });
     toast('Réglages enregistrés : le host les applique dans les 15 secondes.');

@@ -755,7 +755,7 @@ def claim(host, gpu, ahead=False):
             j, e = _pick(cands, host_speed_class(host['id'], c))
         token = secrets.token_hex(8)
         c.execute("UPDATE jobs SET status='claimed',host_id=?,gpu=?,started=?,lease_until=?,attempts=attempts+1,"
-                  "progress=0,phase='',speed='',error='',claim_token=? WHERE id=?",
+                  "progress=0,phase='',speed='',error='',vmaf_pc=NULL,claim_token=? WHERE id=?",
                   (host['id'], str(gpu), now, now + s['lease_s'], token, j['id']))
         probe = json.loads(e['probe'] or '{}')
         dur = probe.get('duration') or 0
@@ -771,7 +771,9 @@ def claim(host, gpu, ahead=False):
                 # disques fragiles : pas de lecture directe, elle durerait tout l'encodage et echapperait au plafond
                 'rel': '' if disks.fragile(s) else j['path'][len(config.MOVIE_PREFIX):] if movie else j['path'],
                 'duration': probe.get('duration', 0), 'quality': quality_for(j['series'], s, j['better']), 'video_kbps': kbps, 'token': token,
-                'audio_compat': s.get('audio_compat') or {}}
+                'audio_compat': s.get('audio_compat') or {},
+                # note de qualite mesuree par le PC (agent >= 1.20.0) ; absente, le hub la mesure a l'arrivee
+                **({'vmaf': {'seconds': vmaf.conf().get('seconds')}} if vmaf.ask_pc(j, host) else {})}
 
 
 def owns(j, host_id, token):
@@ -798,6 +800,16 @@ def progress(job_id, host_id, pct, phase, speed, token=None):
         c.execute('UPDATE jobs SET status=?,progress=?,phase=?,speed=?,lease_until=? WHERE id=?',
                   (status, pct, phase, speed, time.time() + db.get_settings()['lease_s'], job_id))
         return bool(j['cancel'])
+
+
+def set_quality(job_id, host_id, token, score):
+    """Note VMAF mesuree par le PC, avant l'envoi. False si le job ne lui appartient plus."""
+    with db.tx() as c:
+        j = c.execute('SELECT * FROM jobs WHERE id=?', (job_id,)).fetchone()
+        if not owns(j, host_id, token) or j['status'] not in RUNNING:
+            return False
+        c.execute('UPDATE jobs SET vmaf_pc=? WHERE id=?', (score, job_id))
+        return True
 
 
 def _record_permanent_failure(j, reason):
@@ -1231,7 +1243,7 @@ def finalize(job_id):
             'grossirait le fichier de %.0f %%' % -gain if gain < 0 else 'ne ferait gagner que %.0f %%' % gain))
 
     if j['vmaf'] is None:       # deja mesure si le remplacement a attendu la fin d'une lecture
-        score, keep = vmaf.check(job_id, src, staged, sa['duration'], force=bool(j['better']))
+        score, keep = vmaf.check(job_id, src, staged, sa['duration'], force=bool(j['better']), pc=j['vmaf_pc'])
         if keep and not j['better'] and not j['cancel']:
             return retry_better(job_id, j, score)
         if score is not None:

@@ -44,6 +44,12 @@ jobs:
           for t in tests/test_*.py; do
             echo "::group::$t"; python "$t"; echo "::endgroup::"
           done
+      - name: Note VMAF de l'agent et du hub, avec le ffmpeg des agents
+        timeout-minutes: 10
+        run: |
+          url=$(grep -o "https://github.com/BtbN[^']*linux64[^']*tar.xz" app/main.py)
+          mkdir -p /tmp/ff && curl -fsSL --retry 3 "$url" | tar -xJ -C /tmp/ff --strip-components=2 --wildcards '*/bin/ffmpeg' '*/bin/ffprobe'
+          python tests/vmaf_reel.py /tmp/ff/ffmpeg
       - name: Test de bout en bout (hub + deux agents CPU)
         timeout-minutes: 15
         run: python tests/e2e.py
@@ -59,6 +65,13 @@ jobs:
           python-version: '3.12'
       - run: python tests/windows_droits.py
       - run: python tests/windows_installation.py
+      - name: Note VMAF de l'agent, avec le ffmpeg des agents
+        shell: pwsh
+        run: |
+          $url = [regex]::Match((Get-Content app/main.py -Raw), "https://github.com/BtbN[^']*win64[^']*zip").Value
+          Invoke-WebRequest $url -OutFile "$env:RUNNER_TEMP\ff.zip"
+          Expand-Archive "$env:RUNNER_TEMP\ff.zip" "$env:RUNNER_TEMP\ff"
+          python tests/vmaf_reel.py (Get-ChildItem "$env:RUNNER_TEMP\ff" -Recurse -Filter ffmpeg.exe).FullName
 
   build:
     name: ${{ matrix.image }}${{ matrix.suffix }}

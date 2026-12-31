@@ -188,6 +188,8 @@ def init(path):
         _conn.execute('ALTER TABLE jobs ADD COLUMN src_codec TEXT')
     if 'trial' not in {r[1] for r in _conn.execute('PRAGMA table_info(jobs)')}:       # hub 1.45.0 : essai en pause
         _conn.execute('ALTER TABLE jobs ADD COLUMN trial INTEGER DEFAULT 0')
+    if 'vmaf_pc' not in {r[1] for r in _conn.execute('PRAGMA table_info(jobs)')}:     # hub 1.51.0 : note mesuree par le PC
+        _conn.execute('ALTER TABLE jobs ADD COLUMN vmaf_pc REAL')
     if 'better' not in {r[1] for r in _conn.execute('PRAGMA table_info(jobs)')}:      # hub 1.50.0 : 2e essai
         # 1 : note VMAF trop basse au premier essai, reencode une fois en meilleure qualite
         _conn.execute('ALTER TABLE jobs ADD COLUMN better INTEGER DEFAULT 0')

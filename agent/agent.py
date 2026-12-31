@@ -48,7 +48,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = '1.19.5'
+VERSION = '1.20.0'
 CFG = {}
 STOP = threading.Event()
 # ffmpeg ne lit que des fichiers locaux : une source piegee (liste de lecture deguisee en video) ne peut pas lui
@@ -1424,6 +1424,251 @@ def check_decode(out, gpu, shared=False):
         return None
     return '\n'.join(errs)[:200] or p.stderr.strip()[:200] or 'erreur de decodage'
 
+
+
+# ------------------------------------------------------------------ note de qualite sur le PC (agent 1.20.0)
+# Le PC a deja l'original et le resultat : il mesure lui-meme le VMAF, sur le processeur, en priorite basse et sur la
+# moitie des coeurs. Le hub ne le demande que si le host l'accepte (reglage vmaf_here) ; sans note envoyee (ffmpeg sans
+# libvmaf, jeu en cours, mesure trop longue), il la fait comme avant. Memes extraits et meme calage que app/vmaf.py :
+# les fonctions excerpt, _diff, _window et align y sont identiques (verifie par tests/test_controle_pc.py).
+THUMB_W, THUMB_H = 48, 27
+ALIGN_WIN = 48
+POSITIONS = (0.4, 0.6, 0.2)
+VMAF_LIMIT_S = 240
+_VMAF_OK = {}
+
+
+def vmaf_ready():
+    """libvmaf present dans le ffmpeg de l'agent ? (la variante jellyfin-ffmpeg ne l'a pas forcement)"""
+    ff = CFG['ffmpeg']
+    if ff not in _VMAF_OK:
+        try:
+            out = subprocess.run([ff, '-hide_banner', '-filters'], capture_output=True, text=True, encoding='utf-8',
+                                 errors='replace', timeout=60)
+            _VMAF_OK[ff] = ' libvmaf ' in out.stdout
+        except (OSError, subprocess.SubprocessError):
+            return False
+    return _VMAF_OK[ff]
+
+
+def excerpt(duration, seconds):
+    """(debut, longueur) de l'extrait : aux deux cinquiemes, ou tout le fichier s'il est court."""
+    seconds = max(5.0, float(seconds or 20))
+    duration = float(duration or 0)
+    if duration <= seconds + 10:
+        return 0.0, duration or seconds
+    return round(min(duration * 0.4, duration - seconds - 5), 1), seconds
+
+
+def _diff(a, b):
+    return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+
+
+def _window(frames, lo, hi, w):
+    """Debut de la fenetre de w images la plus mouvementee entre lo et hi : un plan fixe ne permet pas de caler."""
+    move = [_diff(frames[i], frames[i + 1]) for i in range(lo, hi - 1)]
+    best = max(range(0, max(1, len(move) - w + 1), max(1, w // 4)), key=lambda i: sum(move[i:i + w]))
+    return lo + best
+
+
+def align(enc, orig):
+    """Decalage s tel que l'image i du fichier encode correspond a l'image i + s de l'original, ou None si les deux
+    extraits ne se suivent pas image par image. Le meme instant demande aux deux fichiers ne donne pas toujours la
+    meme image (MP4 et TS dont la video demarre apres le son, horodatages arrondis du MKV) : un decalage d'une seule
+    image faisait tomber la note d'un fichier sain de 95 a 60."""
+    n = min(len(enc), len(orig))
+    w = min(ALIGN_WIN, n // 3)
+    if w < 8:
+        return 0
+    picks = range(0, w, 3)
+
+    def cost(i0, k):
+        return sum(_diff(enc[i0 + i], orig[k + i]) for i in picks) / len(picks)
+
+    # une fenetre du milieu de l'encode, cherchee dans tout l'extrait de l'original : un TS peut se positionner a plus
+    # de 2 s de l'instant demande
+    i0 = min(_window(enc, n // 3, max(n // 3 + w, 2 * n // 3), w), len(enc) - w)
+    c = {k - i0: cost(i0, k) for k in range(len(orig) - w + 1)}
+    low = min(c.values())
+    if low > max(3.0, sorted(c.values())[len(c) // 2] / 2):
+        return None         # rien ne ressemble nettement a cette fenetre
+    s = min((x for x in c if c[x] <= low * 1.05 + 0.02), key=abs)
+    # le debut et la fin de la partie commune doivent donner le meme decalage : sinon des images manquent dans l'un
+    # des deux fichiers et la suite serait comparee a cote
+    first, last = max(0, -s), min(len(enc), len(orig) - s) - w
+    if last - first < w:
+        return None
+    for i in (first, last):
+        near = [cost(i, i + x) for x in range(s - 6, s + 7) if 0 <= i + x <= len(orig) - w]
+        if cost(i, i + s) > min(near) * 1.3 + 0.3:
+            return None
+    return s
+
+
+class VmafStop(Exception):
+    """Mesure abandonnee : jeu, fichier annule, arret de l'agent ou temps depasse. Le hub s'en charge."""
+
+
+def _vmaf_popen(cmd, **kw):
+    return subprocess.Popen(cmd, **dict(popen_priority(True), stderr=subprocess.DEVNULL, **kw))
+
+
+class VmafWatch:
+    """Arrete les ffmpeg de la mesure des que stop() est vrai ou que le temps est depasse."""
+
+    def __init__(self, procs, stop, end):
+        self.procs, self.stop, self.end = procs, stop, end
+        self.done, self.why = threading.Event(), ''
+
+    def __enter__(self):
+        self.t = threading.Thread(target=self.run, daemon=True, name='vmaf-guard')
+        self.t.start()
+        return self
+
+    def run(self):
+        while True:             # un premier controle tout de suite : une etape peut durer moins d'une demi-seconde
+            why = self.stop() or ('mesure trop longue' if time.time() > self.end else '')
+            if why:
+                self.why = why
+                self.kill()
+                return
+            if self.done.wait(0.5):
+                return
+
+    def kill(self):
+        for p in self.procs:
+            if p.poll() is None:
+                try:
+                    p.kill()
+                except OSError:
+                    pass
+
+    def __exit__(self, kind, exc, tb):
+        self.done.set()
+        self.t.join(5)
+        self.kill()
+        for p in self.procs:
+            for f in (p.stdin, p.stdout):
+                try:
+                    if f:
+                        f.close()
+                except OSError:
+                    pass
+            p.wait()
+        if self.why:
+            raise VmafStop(self.why) from None
+
+
+def _read_exact(f, n):
+    """n octets d'un tube, ou None s'il s'arrete avant."""
+    data = f.read(n)
+    return data if data is not None and len(data) == n else None
+
+
+def _vmaf_threads():
+    return max(1, (os.cpu_count() or 2) // 2)
+
+
+def _vmaf_decoder(path, start, length, vf, extra):
+    return _vmaf_popen([CFG['ffmpeg'], '-hide_banner', '-nostdin', '-loglevel', 'error', '-threads', str(_vmaf_threads()),
+                        '-ss', str(start), '-t', str(length)] + LOCAL_ONLY
+                       + ['-i', path, '-map', '0:v:0', '-fps_mode', 'passthrough', '-vf', vf] + extra
+                       + ['-f', 'rawvideo', '-'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+
+
+def _thumbs(path, start, length, stop, end):
+    p = _vmaf_decoder(path, start, length, 'scale=%d:%d:flags=area,format=gray' % (THUMB_W, THUMB_H), [])
+    out, n = [], THUMB_W * THUMB_H
+    with VmafWatch([p], stop, end):
+        while True:
+            t = _read_exact(p.stdout, n)
+            if t is None:
+                break
+            out.append(t)
+        if p.wait() != 0:
+            return []
+    return out
+
+
+def vmaf_compare(encoded, original, start, length, metric, shift, frames, size, stop, end, cwd=None):
+    """Compare frames images des deux extraits cales. Deux ffmpeg decodent, l'agent alterne leurs images (encode,
+    original, encode...) dans l'entree unique d'un troisieme, qui les separe par leur numero : marche aussi sous
+    Windows, ou un programme ne recoit pas de tube en plus de son entree."""
+    w, h = size
+    n = (w * h + 2 * ((w + 1) // 2) * ((h + 1) // 2)) * 2         # yuv420p10le
+    procs = []
+    try:
+        for path, first in ((encoded, max(0, -shift)), (original, max(0, shift))):
+            procs.append(_vmaf_decoder(path, start, length, 'trim=start_frame=%d,settb=1/25,setpts=N,scale=%d:%d:'
+                                       'flags=bicubic,format=yuv420p10le' % (first, w, h), ['-frames:v', str(frames)]))
+        graph = ("[0:v]split[a][b];[a]select='not(mod(n,2))',settb=1/25,setpts=N[d];"
+                 "[b]select='mod(n,2)',settb=1/25,setpts=N[r];[d][r]" + metric)
+        m = _vmaf_popen([CFG['ffmpeg'], '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'pipe',
+                         '-f', 'rawvideo', '-pix_fmt', 'yuv420p10le', '-s', '%dx%d' % (w, h), '-r', '25', '-i', 'pipe:0',
+                         '-lavfi', graph, '-f', 'null', '-'], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, cwd=cwd)
+        procs.append(m)
+    except BaseException:
+        for p in procs:
+            p.kill()
+            p.wait()
+        raise
+    with VmafWatch(procs, stop, end):
+        sent = 0
+        try:
+            for _ in range(frames):
+                pair = [_read_exact(p.stdout, n) for p in procs[:2]]
+                if None in pair:
+                    break
+                for x in pair:
+                    m.stdin.write(x)
+                sent += 1
+            m.stdin.close()
+        except (OSError, ValueError):
+            return False
+        return sent == frames and m.wait() == 0
+
+
+def measure_vmaf(encoded, original, duration, seconds, stop, work):
+    """Note VMAF de l'extrait, ou None si elle est impossible ici : le hub la fera."""
+    if not vmaf_ready():
+        return None
+    end = time.time() + max(VMAF_LIMIT_S, 9 * float(seconds or 0))
+    log_name = 'vmaf.json'
+    try:
+        p = run_bounded([ffprobe_path(), '-v', 'error'] + LOCAL_ONLY + ['-select_streams', 'v:0', '-show_entries',
+                        'stream=width,height', '-of', 'json', original], 60, capture_output=True, text=True,
+                        encoding='utf-8', errors='replace')
+        v = (json.loads(p.stdout or '{}').get('streams') or [{}])[0]
+        if not v.get('width') or not v.get('height'):
+            return None
+        shift, seen = None, []
+        for pos in POSITIONS:
+            start, length = excerpt(duration, seconds)
+            if start:
+                start = round(max(0.0, min(float(duration) * pos, float(duration) - length - 5)), 1)
+            if start in seen:
+                continue
+            seen.append(start)
+            enc, orig = _thumbs(encoded, start, length, stop, end), _thumbs(original, start, length, stop, end)
+            if min(len(enc), len(orig)) < 10:
+                return None
+            shift = align(enc, orig)
+            if shift is not None:
+                break
+        if shift is None:
+            return None
+        frames = min(len(enc) - max(0, -shift), len(orig) - max(0, shift))
+        metric = 'libvmaf=n_subsample=2:n_threads=%d:log_fmt=json:log_path=%s' % (_vmaf_threads(), log_name)
+        if not vmaf_compare(encoded, original, start, length, metric, shift, frames, (v['width'], v['height']), stop, end,
+                            cwd=work):
+            return None
+        with open(os.path.join(work, log_name), encoding='utf-8') as f:
+            return round(float(json.load(f)['pooled_metrics']['vmaf']['mean']), 2)
+    except VmafStop as e:
+        log('note de qualite laissee au hub : %s' % e)
+    except Exception as e:      # jamais d'echec d'un encodage a cause de la mesure
+        log('note de qualite impossible ici, laissee au hub : %s' % str(e)[:200])
+    return None
 
 
 CHECK_LOCK = threading.Lock()       # un seul controle en arriere-plan a la fois : deux GPU, un seul disque
@@ -2993,6 +3238,8 @@ class Task:
                             return self.fail('annule')
                     try:
                         bad = check_decode(out, gpu, shared)
+                        if not bad and not ka.cancel.is_set():
+                            self.rate(ka)
                     finally:
                         CHECK_LOCK.release()
                 else:
@@ -3004,6 +3251,27 @@ class Task:
             return True
         except Exception as e:
             return self.fail(str(e)[:250])
+
+    def rate(self, ka):
+        """Note de qualite mesuree ici si le hub la demande (agent 1.20.0). Seulement en arriere-plan : la carte
+        encode deja le fichier suivant et n'attend pas cette mesure."""
+        want = self.job.get('vmaf')
+        if not isinstance(want, dict) or not self.downloaded:
+            return
+
+        def stop():
+            if ka.cancel.is_set() or STOP.is_set():
+                return 'fichier annule'
+            return 'jeu en cours' if STATE.get('game') else ''
+        t0 = time.time()
+        s = measure_vmaf(self.out, self.src, self.job.get('duration') or 0, want.get('seconds'), stop, self.work)
+        if s is None:
+            return
+        log('job %d : VMAF %.1f (%d s)' % (self.job['id'], s, time.time() - t0))
+        try:
+            call('POST', '/api/agent/jobs/%d/quality' % self.job['id'], {'vmaf': s}, timeout=15, job=self.job)
+        except Exception as e:
+            log('note de qualite non transmise, laissee au hub : %s' % e)
 
     def send(self):
         job = self.job

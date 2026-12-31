@@ -575,6 +575,15 @@ Pour un PC GPU partagé avec d'autres programmes, qui dort quand personne n'en a
   veille ne déclenche pas d'alerte « hors ligne » ; un PC qui ne se réveille pas (3 min sans réponse) envoie une
   alerte, une fois par jour au plus.
 
+### Hub 1.51.0 / agent 1.20.0 : qualité contrôlée par le PC qui encode
+
+- La note VMAF est mesurée par le PC qui vient d'encoder, sur son processeur, en priorité basse et sur la moitié des
+  cœurs, pendant que la carte encode déjà le fichier suivant. Le hub n'a plus ce calcul à faire.
+- Le hub mesure lui-même si le PC n'envoie pas de note (ancien agent, FFmpeg sans libvmaf, jeu en cours, mesure trop
+  longue, lecture directe sur le partage), si la note est sous le minimum, et pour un fichier sur 20. Un écart de plus
+  de 2 points est signalé au Journal, et la note du hub est gardée.
+- Réglages d'un host, case « Contrôler la qualité sur ce PC », cochée par défaut.
+
 ### Hub 1.50.7 / agent 1.19.5 : « PC inutilisé » reconnu sous Windows
 
 - La condition « PC verrouillé ou inutilisé depuis N min » ne voyait que le verrouillage : pour la session de l'écran,

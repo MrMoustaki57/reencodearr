@@ -89,8 +89,8 @@ if FF and shutil.which('ffprobe'):
     started.clear()
     t0 = time.time()
     assert agent.measure_vmaf(B, A, 26, 12, lambda: 'jeu en cours', TMP) is None
-    assert time.time() - t0 < 10 and all(p.poll() is not None for p in started)
-    assert any('laissee au hub : jeu en cours' in x for x in LOG) or all(p.returncode == 0 for p in started), LOG
+    assert time.time() - t0 < 10 and len(started) == 1 and started[0].poll() is not None
+    assert any('laissee au hub : jeu en cours' in x for x in LOG), LOG
 
     # une mesure figee ne doit pas retenir l'agent
     try:

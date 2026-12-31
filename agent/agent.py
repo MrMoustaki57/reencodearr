@@ -1526,11 +1526,13 @@ class VmafWatch:
         return self
 
     def run(self):
-        while not self.done.wait(0.5):
+        while True:             # un premier controle tout de suite : une etape peut durer moins d'une demi-seconde
             why = self.stop() or ('mesure trop longue' if time.time() > self.end else '')
             if why:
                 self.why = why
                 self.kill()
+                return
+            if self.done.wait(0.5):
                 return
 
     def kill(self):

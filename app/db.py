@@ -133,6 +133,13 @@ CREATE TABLE IF NOT EXISTS originals(
   id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER, path TEXT NOT NULL, new_path TEXT NOT NULL, dest TEXT NOT NULL,
   size INTEGER, moved REAL, stuck INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS originals_moved ON originals(moved);
+CREATE TABLE IF NOT EXISTS holds(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, arr_id INTEGER NOT NULL, path TEXT NOT NULL,
+  series TEXT NOT NULL, size INTEGER, mtime INTEGER, probe TEXT, reason TEXT, report_id TEXT, accept TEXT,
+  status TEXT NOT NULL, outcome TEXT, created REAL, updated REAL, hold_until REAL, new_arr_id INTEGER, new_name TEXT,
+  last_check TEXT, refusals INTEGER DEFAULT 0, requeue INTEGER DEFAULT 0);
+CREATE UNIQUE INDEX IF NOT EXISTS holds_live ON holds(path) WHERE status IN ('active','checking');
+CREATE INDEX IF NOT EXISTS holds_series ON holds(series, status);
 CREATE UNIQUE INDEX IF NOT EXISTS damaged_live ON damaged(path) WHERE status IN ('open','replacing','checking');
 CREATE INDEX IF NOT EXISTS damaged_series ON damaged(series, status);
 """
@@ -190,6 +197,9 @@ def init(path):
         _conn.execute('ALTER TABLE jobs ADD COLUMN trial INTEGER DEFAULT 0')
     if 'vmaf_pc' not in {r[1] for r in _conn.execute('PRAGMA table_info(jobs)')}:     # hub 1.51.0 : note mesuree par le PC
         _conn.execute('ALTER TABLE jobs ADD COLUMN vmaf_pc REAL')
+    if 'src_tracks' not in {r[1] for r in _conn.execute('PRAGMA table_info(jobs)')}:  # hub 1.52.0
+        # pistes de l'original (type, codec, langue, titre...), notees juste avant son remplacement
+        _conn.execute('ALTER TABLE jobs ADD COLUMN src_tracks TEXT')
     if 'better' not in {r[1] for r in _conn.execute('PRAGMA table_info(jobs)')}:      # hub 1.50.0 : 2e essai
         # 1 : note VMAF trop basse au premier essai, reencode une fois en meilleure qualite
         _conn.execute('ALTER TABLE jobs ADD COLUMN better INTEGER DEFAULT 0')

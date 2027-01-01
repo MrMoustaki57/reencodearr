@@ -117,6 +117,7 @@ def tidy(now=None):
 # ------------------------------------------------------------------ blocage du reencodage
 def blocker(series):
     """Fonction chemin -> raison de ne pas reencoder ('' : rien) pour les fichiers de cette serie / ce film."""
+    from . import holds
     from .jobs import _ep_key
     rows = db.q('SELECT path,status,defect,hold_until FROM damaged WHERE series=? AND status IN %s' % LIVE_SQL, (series,))
     now, paths, keys = time.time(), set(), set()
@@ -127,7 +128,14 @@ def blocker(series):
         if busy:            # le nouveau fichier peut arriver sous un autre nom avant l'annonce
             keys.add(_ep_key(r['path']))
     keys.discard(None)
-    return lambda path: HOLD_MSG if path in paths or (keys and _ep_key(path) in keys) else ''
+    hpaths, hkeys = holds.blocked(series, now)
+
+    def why(path):
+        key = _ep_key(path) if keys or hkeys else None
+        if path in paths or key in keys:
+            return HOLD_MSG
+        return holds.MSG if path in hpaths or key in hkeys else ''
+    return why
 
 
 # ------------------------------------------------------------------ annonces de Leanarr
@@ -138,21 +146,28 @@ def _row(did):
     return r
 
 
+def clear_queue(path, series, msg, now):
+    """Retire de la file cet episode / ce film, meme sous un autre nom. 409 s'il est deja en cours d'encodage.
+    Renvoie le nombre de fichiers retires."""
+    from .jobs import _ep_key
+    key = _ep_key(path)
+    same = [j for j in db.q('SELECT id,path,status FROM jobs WHERE series=? AND status IN %s' % publicapi.ACTIVE_SQL,
+                            (series,)) if j['path'] == path or (key and _ep_key(j['path']) == key)]
+    if any(j['status'] != 'queued' for j in same):
+        raise DamagedError(409, 'encodage en cours sur ce fichier, reessayez apres')
+    for j in same:
+        db.run("UPDATE jobs SET status='canceled',error=?,finished=? WHERE id=?", (msg, now, j['id']))
+    return len(same)
+
+
 def replacing(did):
     """« Je m'en occupe » : bloque le reencodage pour HOLD_S ; rappeler pour prolonger."""
-    from .jobs import _ep_key
     now = time.time()
     with db.tx():
         r = _row(did)
         if r['status'] not in ('open', 'replacing'):
             raise DamagedError(409, 'deja traite (%s)' % r['status'])
-        key = _ep_key(r['path'])
-        same = [j for j in db.q('SELECT id,path,status FROM jobs WHERE series=? AND status IN %s' % publicapi.ACTIVE_SQL,
-                                (r['series'],)) if j['path'] == r['path'] or (key and _ep_key(j['path']) == key)]
-        if any(j['status'] != 'queued' for j in same):
-            raise DamagedError(409, 'encodage en cours sur ce fichier, reessayez apres')
-        for j in same:
-            db.run("UPDATE jobs SET status='canceled',error=?,finished=? WHERE id=?", (HOLD_MSG, now, j['id']))
+        clear_queue(r['path'], r['series'], HOLD_MSG, now)
         db.run("UPDATE damaged SET status='replacing',hold_until=?,updated=? WHERE id=?", (now + HOLD_S, now, did))
     if r['status'] == 'open':
         journal.info('damaged', '%s : Leanarr s en occupe, reencodage bloque' % r['path'])
@@ -181,7 +196,7 @@ def ignore(did):
 
 
 # ------------------------------------------------------------------ controle du nouveau fichier
-def _find_new(r):
+def find_new(r):
     """(fiche episodes du nouveau fichier, '') ou (None, raison)."""
     from .jobs import _ep_key
     if r['new_arr_id']:
@@ -205,33 +220,24 @@ def _find_new(r):
     return rows[0], ''
 
 
-_LANG = {'fr': 'fre', 'fra': 'fre', 'en': 'eng', 'de': 'ger', 'deu': 'ger', 'es': 'spa', 'it': 'ita', 'ja': 'jpn',
-         'pt': 'por', 'nl': 'dut', 'nld': 'dut', 'zh': 'chi', 'zho': 'chi', 'ko': 'kor', 'ru': 'rus'}
-
-
 def _langs(probe):
-    out = set()
-    for x in (probe or {}).get('alangs') or []:
-        x = str(x or '').strip().lower().split('-')[0]
-        if x not in ('', 'und'):
-            out.add(_LANG.get(x, x))
-    return out
+    return library.langs((probe or {}).get('alangs'))
 
 
 def inspect(path, before):
-    """(defaut ou None, avertissements, part manquante) du fichier, compare a l'analyse de l'ancien."""
+    """(defaut ou None, avertissements, part manquante, resume ffprobe) du fichier, compare a l'analyse de l'ancien."""
     share = pretest.holes(path)
     if share:
-        return pretest.holes_text(share), [], share
+        return pretest.holes_text(share), [], share, None
     d = library.ffprobe(path)
     s = library.summarize(d) if d and d.get('streams') else None
     if not s or not s['codec']:
-        return 'illisible ou sans piste video', [], None
+        return 'illisible ou sans piste video', [], None, None
     old = (before or {}).get('duration') or 0
     if old and s['duration'] < old * MIN_DURATION:
-        return 'trop court : %d min au lieu de %d' % (s['duration'] // 60, old // 60), [], None
+        return 'trop court : %d min au lieu de %d' % (s['duration'] // 60, old // 60), [], None, s
     lost = sorted(_langs(before) - _langs(s))
-    return None, ['langue(s) absente(s) du nouveau fichier : ' + ', '.join(lost)] if lost else [], None
+    return None, ['langue(s) absente(s) du nouveau fichier : ' + ', '.join(lost)] if lost else [], None, s
 
 
 def _finish(r, status, result, detail, warnings=(), new=None, defect=None, share=None):
@@ -270,12 +276,12 @@ def check_once():
     library.refresh()
     for r in rows:
         try:
-            new, why = _find_new(r)
+            new, why = find_new(r)
             if not new:
                 _finish(r, 'replacing', 'missing', why)
                 journal.warn('damaged', '%s : remplacement annonce, mais %s' % (r['path'], why))
                 continue
-            defect, warnings, share = inspect(library.abs_path(new['path']), json.loads(r['probe'] or 'null'))
+            defect, warnings, share, _ = inspect(library.abs_path(new['path']), json.loads(r['probe'] or 'null'))
         except Exception as e:      # Sonarr muet, fichier retire pendant la lecture... : Leanarr refera l'annonce
             _finish(r, 'replacing', 'error', 'controle impossible : %s' % e)
             journal.warn('damaged', '%s : controle impossible : %s' % (r['path'], e))
@@ -379,15 +385,21 @@ def listing(status=None):
 
 
 # ------------------------------------------------------------------ boucle
+def wake():
+    """Controle demande : la boucle repart sans attendre son prochain passage."""
+    _wake.set()
+
+
 def loop():
+    from . import holds
     time.sleep(90)
     while True:
         _wake.clear()
-        for step in (check_once, tidy, sync_failures, library_once, link_once):
+        for step in (check_once, holds.check_once, tidy, holds.tidy, sync_failures, library_once, link_once):
             try:
                 step()
             except Exception as e:
-                journal.error('system', 'fichiers abimes (%s) : %s' % (step.__name__, e))
+                journal.error('system', 'fichiers abimes (%s) : %s' % (step.__module__ + '.' + step.__name__, e))
         _wake.wait(EVERY_S)
 
 

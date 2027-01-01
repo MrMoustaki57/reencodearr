@@ -156,6 +156,39 @@ remplace. Le hub ne l'appelle jamais : c'est l'outil qui lit la liste, toutes le
   relit pas tout le fichier : un défaut plus fin, ou moins de 2 à 3 % de vide, peut lui échapper.
 - `badFiles` : toutes les versions abîmées déjà vues, à ne pas remettre en place.
 
+### Réparer un titre signalé
+
+Un membre signale un problème (langue absente, mauvais fichier) : un outil tiers cherche un meilleur fichier. Le hub ne
+télécharge et ne remplace rien. Il dit ce qu'il sait du fichier, ne le réencode pas pendant la réparation, puis accepte
+ou refuse le remplaçant.
+
+| Route | Clé | Réponse |
+| --- | --- | --- |
+| `GET /api/v1/files/{source}/{arrId}` | lecture ou écriture | Fiche d'un fichier, réencodé ou non : pistes, langues, défauts, blocage. `source` : `sonarr` (`episodeFileId`) ou `radarr` (`movieId`) |
+| `POST /api/v1/holds` | écriture | Bloque le réencodage 48 h. **201**, ou **200** avec le blocage déjà en cours. **409** pendant un encodage |
+| `GET /api/v1/holds` | lecture ou écriture | Blocages en cours. `?status=all` ou `?status=<état>` |
+| `GET /api/v1/holds/{id}` | lecture ou écriture | Un blocage, pour suivre le contrôle |
+| `POST /api/v1/holds/{id}/renew` | écriture | Prolonge de 48 h, 14 jours au plus depuis le début. Le corps peut changer les langues exigées |
+| `POST /api/v1/holds/{id}/replaced` | écriture | Remplaçant en place : **202**, le contrôle suit. Corps facultatif : `arrId` (nouvel identifiant) ou `fileName` |
+| `POST /api/v1/holds/{id}/release` | écriture | Libère sans contrôle. Corps facultatif : `outcome`, `repaired` ou `abandoned` |
+
+```json
+{"source": "sonarr", "arrId": 501, "reason": "français absent", "reportId": "42",
+ "accept": [{"audio": ["jpn", "fre"]}, {"audio": ["jpn"], "subtitles": ["fre"]}]}
+```
+
+- `accept` : combinaisons de langues acceptées, une seule suffit (ici, japonais et français, ou japonais sous-titré
+  français). Pour une seule combinaison, `requiredAudio` et `requiredSubtitles` suffisent. Sans langue exigée, une langue
+  perdue donne seulement un avertissement.
+- `status` : `active`, `checking`, `healthy` (remplaçant accepté, blocage levé), `released`, `expired` (48 h sans nouvelles).
+- `lastCheck.result` : `healthy`, `damaged`, `missing_language` (refusés : le blocage reste, `refusals` compte les refus),
+  `missing` (fichier introuvable) ou `error` (refaire l'annonce). L'outil garde l'ancien fichier jusqu'à `healthy`.
+- Le contrôle lit l'étiquette des pistes, pas la voix. Une piste sans étiquette est comptée à part
+  (`unlabelledAudio`, `unlabelledSubtitles`) : elle peut contenir la langue cherchée.
+- Un fichier qui attendait dans la file en est retiré, puis y retourne à la fin du blocage, sauf s'il est en HEVC.
+- Fiche d'un fichier : `reencoded.tracksBefore` donne les pistes de l'original (réencodages faits depuis le hub 1.52.0),
+  `seeding` dit s'il est encore partagé par un torrent, `tracks` vaut `null` si le fichier n'a pas pu être relu.
+
 Les erreurs répondent `{"detail": "..."}` avec le code HTTP : 401 (clé absente ou fausse), 403 (clé lecture sur une
 route d'écriture), 400 (paramètre invalide), 404, 409.
 

@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import agents, arrguard, backup, bandwidth, config, damaged, db, disks, jobs, journal, library, metrics, notify, originals, posters, pretest, publicapi, radarr, retry, security, sonarr, space, truenas, vmaf, wake
+from . import agents, arrguard, backup, bandwidth, config, damaged, db, disks, holds, jobs, journal, library, metrics, notify, originals, posters, pretest, publicapi, radarr, retry, security, sonarr, space, truenas, vmaf, wake
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AGENT_FILE = os.path.join(os.path.dirname(HERE), 'agent', 'agent.py')
@@ -775,7 +775,7 @@ async def failures_hand_over(request: Request, user=Depends(ui)):
 # ------------------------------------------------------------------ fichiers abimes suivis avec Leanarr
 @app.get('/api/damaged')
 def damaged_list(user=Depends(ui)):
-    return {'items': damaged.listing(), 'library': damaged.library_progress()}
+    return {'items': damaged.listing(), 'library': damaged.library_progress(), 'holds': holds.listing()}
 
 
 @app.post('/api/damaged/{did}/ignore')
@@ -785,6 +785,16 @@ def damaged_ignore(did: int, user=Depends(ui)):
     except damaged.DamagedError as e:
         raise _req_error(e)
     journal.info('action', '%s ecarte %s de la liste des fichiers abimes' % (user, v['path']))
+    return v
+
+
+@app.post('/api/holds/{hid}/release')
+def hold_release(hid: int, user=Depends(ui)):
+    try:
+        v = holds.release(hid)
+    except damaged.DamagedError as e:
+        raise _req_error(e)
+    journal.info('action', '%s libere %s (reparation)' % (user, v['path']))
     return v
 
 
@@ -1034,16 +1044,82 @@ def v1_damaged_replacing(did: int, who=Depends(writer)):
 @app.post('/api/v1/damaged/{did}/replaced')
 async def v1_damaged_replaced(did: int, request: Request, who=Depends(writer)):
     """Le nouveau fichier est en place : controle en arriere-plan, resultat dans GET /api/v1/damaged/{id}."""
-    b = await _json(request, strict=False)
+    arr_id, name = _new_file(await _json(request, strict=False))
+    try:
+        return JSONResponse(await run_in_threadpool(damaged.replaced, did, arr_id, name), status_code=202)
+    except damaged.DamagedError as e:
+        raise _req_error(e)
+
+
+def _new_file(b):
+    """(arrId, fileName) facultatifs du corps d'une annonce « c'est remplace »."""
     arr_id, name = b.get('arrId'), b.get('fileName')
     if arr_id is not None and (type(arr_id) is not int or not 0 < arr_id < 2 ** 63):
         raise HTTPException(400, 'arrId : nombre entier (episodeFileId Sonarr ou movieId Radarr)')
     if name is not None and (not isinstance(name, str) or not name or len(name) > 1000):
         raise HTTPException(400, 'fileName : nom du nouveau fichier, sans dossier')
+    return arr_id, name
+
+
+# ------------------------------------------------------------------ titres en reparation (signalements)
+async def _v1(fn, *args):
     try:
-        return JSONResponse(await run_in_threadpool(damaged.replaced, did, arr_id, name), status_code=202)
-    except damaged.DamagedError as e:
+        return await run_in_threadpool(fn, *args)
+    except (damaged.DamagedError, publicapi.RequestError) as e:
         raise _req_error(e)
+
+
+def _arr(source, arr_id):
+    source = str(source or '').lower()
+    if source not in ('radarr', 'sonarr'):
+        raise HTTPException(400, 'source : radarr ou sonarr')
+    if type(arr_id) is not int or not 0 < arr_id < 2 ** 63:
+        raise HTTPException(400, 'arrId : nombre entier (episodeFileId Sonarr ou movieId Radarr)')
+    return source, arr_id
+
+
+@app.get('/api/v1/files/{source}/{arr_id}')
+async def v1_file(source: str, arr_id: int, who=Depends(reader)):
+    """Ce que le hub sait d'un fichier de la videotheque, reencode ou non."""
+    return await _v1(holds.file_card, *_arr(source, arr_id))
+
+
+@app.get('/api/v1/holds')
+def v1_holds(request: Request, who=Depends(reader)):
+    st = request.query_params.get('status') or None
+    if st not in (None, 'all') + holds.STATUSES:
+        raise HTTPException(400, 'status : all, ' + ', '.join(holds.STATUSES))
+    return holds.listing(st)
+
+
+@app.post('/api/v1/holds')
+async def v1_hold_create(request: Request, who=Depends(writer)):
+    """Un outil tiers repare ce titre : plus de reencodage pendant 48 h."""
+    b = await _json(request)
+    view, created = await _v1(holds.create, *_arr(b.get('source'), b.get('arrId')), b)
+    return JSONResponse(view, status_code=201 if created else 200)
+
+
+@app.get('/api/v1/holds/{hid}')
+async def v1_hold(hid: int, who=Depends(reader)):
+    return await _v1(holds.view, hid)
+
+
+@app.post('/api/v1/holds/{hid}/renew')
+async def v1_hold_renew(hid: int, request: Request, who=Depends(writer)):
+    return await _v1(holds.renew, hid, await _json(request, strict=False))
+
+
+@app.post('/api/v1/holds/{hid}/release')
+async def v1_hold_release(hid: int, request: Request, who=Depends(writer)):
+    return await _v1(holds.release, hid, (await _json(request, strict=False)).get('outcome'))
+
+
+@app.post('/api/v1/holds/{hid}/replaced')
+async def v1_hold_replaced(hid: int, request: Request, who=Depends(writer)):
+    """Le remplacant est en place : controle en arriere-plan, resultat dans GET /api/v1/holds/{id}."""
+    arr_id, name = _new_file(await _json(request, strict=False))
+    return JSONResponse(await _v1(holds.replaced, hid, arr_id, name), status_code=202)
 
 
 @app.get('/api/requests')

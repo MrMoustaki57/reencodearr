@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import threading
 import time
+from collections import Counter
 
 from . import bandwidth, config, damaged, db, disks, journal, library, naming, vmaf
 
@@ -901,7 +902,7 @@ CAUSES = [
      ('original introuvable', 'original modifie', 'source introuvable', 'http error 404', 'http error 410')),
     ('check', 'Résultat refusé à la vérification', "Le fichier encodé ne correspondait pas à l'original (durée, "
      "pistes, langues) ou ne se décodait pas. Souvent une source abîmée : regardez le fichier avant de relancer.",
-     ('duree differente', 'nombre de pistes', 'langues audio', 'n est pas en hevc', 'erreur au decodage du resultat',
+     ('duree differente', 'nombre de pistes', 'langues audio', 'langues des sous-titres', 'n est pas en hevc', 'erreur au decodage du resultat',
       'illisible par ffprobe')),
     ('name', 'Fichier déjà présent', "Un fichier du même nom existe déjà à côté de l'original. Retirez le doublon "
      "puis relancez.", ('meme nom existe deja',)),
@@ -1170,6 +1171,15 @@ def _subs_out(sa, sb):
     return sb['subs'] + min(sb.get('unnamed_subs') or 0, max(0, (sa.get('arib') or 0) - (sb.get('arib') or 0)))
 
 
+def _subs_check(sa, sb):
+    """Langues des sous-titres du resultat : les memes que dans l'original. Une piste ARIB que le ffprobe du hub ne
+    sait pas nommer peut manquer a la liste (voir _subs_out). None si c'est bon, sinon la raison."""
+    a, b = (Counter(library.lang(x) for x in s['slangs']) for s in (sa, sb))
+    if b - a or sum((a - b).values()) > _subs_out(sa, sb) - sb['subs']:
+        return 'langues des sous-titres differentes'
+    return None
+
+
 def same_lang(code):
     """Langue d'une piste, pour comparer la source et le resultat : sans langue, « und » (indeterminee) et « zxx »
     se valent (un MP4 dit « und », le Matroska ecrit par ffmpeg n'ecrit alors aucune langue), et « fre » vaut « fra »."""
@@ -1217,9 +1227,11 @@ def finalize(job_id):
     for label, na, nb in (('video', sa['video'], sb['video']), ('sous-titres', sa['subs'], _subs_out(sa, sb))):
         if na != nb:
             return _fail_final(job_id, 'nombre de pistes %s different (%d -> %d)' % (label, na, nb))
-    bad = _audio_check(sa, sb)
+    bad = _audio_check(sa, sb) or _subs_check(sa, sb)
     if bad:
         return _fail_final(job_id, bad)
+    # ce que contenait l'original : rien d'autre ne le dira une fois qu'il sera efface
+    db.run('UPDATE jobs SET src_tracks=? WHERE id=?', (json.dumps(library.tracks(a)), job_id))
     if sb['codec'] not in config.HEVC_CODECS:
         return _fail_final(job_id, 'la video n est pas en HEVC')
     # HDR : un resultat en 8 bits ou sans transfert PQ/HLG serait lu comme du SDR (couleurs fausses)

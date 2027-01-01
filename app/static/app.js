@@ -626,12 +626,17 @@ async function loadDamaged() {
     <p class="hint">Leanarr consulte cette liste, choisit une autre version et la remplace. Le hub contrôle ensuite le nouveau fichier. ${left > 0 ? `Recherche des fichiers troués : ${lib.checked} sur ${lib.total} vérifiés.` : `Recherche des fichiers troués : les ${lib.total} fichiers sont vérifiés.`}</p>
     ${d.items.length ? `<table class="tbl"><tr><th>Série / film</th><th>Fichier</th><th>Défaut</th><th>État</th><th>Repéré</th><th></th></tr>${d.items.map(x => `<tr><td>${x.type === 'movie' ? '<span class="kind" title="Film">🎬</span> ' : ''}${esc(x.title)}</td><td>${esc(x.path.split('/').pop())}</td><td><div class="ep-issue">${esc(x.detail)}</div></td>
       <td>${esc(DMG[x.status] || x.status)}${x.status === 'replacing' && x.holdUntil ? ` <small class="muted">jusqu'au ${fd(x.holdUntil)}</small>` : ''}${x.lastCheck ? `<br><small class="muted">dernier contrôle : ${esc(x.lastCheck.detail)}</small>` : ''}</td>
-      <td>${fd(x.foundAt)}</td><td><button class="btn small" data-dmg-ignore="${x.id}" title="Fausse alerte : le fichier n'est plus signalé à Leanarr tant qu'il ne change pas">Retirer</button></td></tr>`).join('')}</table>` : ''}</div>`;
+      <td>${fd(x.foundAt)}</td><td><button class="btn small" data-dmg-ignore="${x.id}" title="Fausse alerte : le fichier n'est plus signalé à Leanarr tant qu'il ne change pas">Retirer</button></td></tr>`).join('')}</table>` : ''}</div>`
+    + (d.holds.length ? `<div class="card"><h3>Titres en réparation <span class="pill">${d.holds.length}</span></h3>
+    <p class="hint">Un problème a été signalé sur ces titres et un autre outil s'en occupe. Ils ne sont pas réencodés d'ici là, et le hub contrôle le fichier de remplacement.</p>
+    <table class="tbl"><tr><th>Série / film</th><th>Fichier</th><th>Problème</th><th>État</th><th></th></tr>${d.holds.map(x => `<tr><td>${x.type === 'movie' ? '<span class="kind" title="Film">🎬</span> ' : ''}${esc(x.title)}</td><td>${esc(x.path.split('/').pop())}</td><td>${esc(x.reason || '')}</td>
+      <td>${x.status === 'checking' ? 'contrôle en cours' : 'réparation en cours'}${x.holdUntil ? ` <small class="muted">jusqu'au ${fd(x.holdUntil)}</small>` : ''}${x.lastCheck ? `<br><small class="muted">dernier contrôle : ${esc(x.lastCheck.detail)}</small>` : ''}</td>
+      <td><button class="btn small" data-hold-release="${x.id}" title="Le fichier pourra de nouveau être réencodé">Libérer</button></td></tr>`).join('')}</table></div>` : '');
 }
 $('#damagedList').onclick = async e => {
-  const id = e.target.dataset.dmgIgnore;
-  if (!id) return;
-  try { await api('POST', `/api/damaged/${id}/ignore`); toast('Retiré de la liste'); } catch (err) { toast('Erreur : ' + err.message, 6000); }
+  const id = e.target.dataset.dmgIgnore, hold = e.target.dataset.holdRelease;
+  if (!id && !hold) return;
+  try { await api('POST', hold ? `/api/holds/${hold}/release` : `/api/damaged/${id}/ignore`); toast('Retiré de la liste'); } catch (err) { toast('Erreur : ' + err.message, 6000); }
   S.hash.damaged = ''; loadDamaged().catch(() => {});
 };
 async function failAct(kind, ids) {

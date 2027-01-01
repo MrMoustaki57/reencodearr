@@ -192,7 +192,7 @@ def summarize(d):
             'arib': len([s for s in subs if s.get('codec_name') == 'arib_caption']),
             'unnamed_subs': len([s for s in st if s['codec_type'] == 'subtitle'
                                  and s.get('codec_name') in ('unknown', 'none', '', None)]),
-            'alangs': [stream_lang(s) for s in audio],
+            'alangs': [stream_lang(s) for s in audio], 'slangs': [stream_lang(s) for s in subs],
             'acodecs': [s.get('codec_name') for s in audio], 'compat': compat_plan(audio)}
 
 
@@ -212,6 +212,44 @@ def stream_lang(s):
                 return v
             found = found or v
     return found
+
+
+# codes d'une meme langue (ISO 639-1 et 639-2 T) ramenes au code a trois lettres de Matroska (639-2 B)
+_LANG_B = {'fra': 'fre', 'deu': 'ger', 'nld': 'dut', 'zho': 'chi', 'ces': 'cze', 'ell': 'gre', 'fas': 'per',
+           'ron': 'rum', 'slk': 'slo', 'sqi': 'alb', 'hye': 'arm', 'eus': 'baq', 'mya': 'bur', 'kat': 'geo',
+           'isl': 'ice', 'mkd': 'mac', 'mri': 'mao', 'msa': 'may', 'bod': 'tib', 'cym': 'wel',
+           'fr': 'fre', 'en': 'eng', 'de': 'ger', 'es': 'spa', 'it': 'ita', 'ja': 'jpn', 'pt': 'por', 'nl': 'dut',
+           'zh': 'chi', 'ko': 'kor', 'ru': 'rus', 'ar': 'ara', 'pl': 'pol', 'tr': 'tur', 'sv': 'swe', 'da': 'dan',
+           'no': 'nor', 'fi': 'fin', 'cs': 'cze', 'el': 'gre', 'he': 'heb', 'hi': 'hin', 'hu': 'hun', 'ro': 'rum',
+           'th': 'tha', 'vi': 'vie', 'uk': 'ukr', 'id': 'ind', 'bg': 'bul', 'hr': 'hrv', 'sk': 'slo', 'sl': 'slv',
+           'sr': 'srp', 'ca': 'cat', 'fa': 'per', 'is': 'ice', 'ms': 'may', 'et': 'est', 'lv': 'lav', 'lt': 'lit'}
+
+
+def lang(code):
+    """Langue d'une piste sous une forme unique ; 'und' si elle n'est pas indiquee."""
+    c = str(code or '').strip().lower().split('-')[0]
+    return 'und' if c in ('', 'und', 'zxx', 'mis') else _LANG_B.get(c, c)
+
+
+def langs(codes):
+    """Ensemble des langues indiquees."""
+    return {lang(x) for x in codes or []} - {'und'}
+
+
+def tracks(d):
+    """Pistes d'un ffprobe, telles que dans le fichier (les sous-titres que le MKV ne sait pas contenir compris)."""
+    out = []
+    for s in d['streams']:
+        kind, disp, tags = s.get('codec_type'), s.get('disposition') or {}, s.get('tags') or {}
+        if kind not in ('video', 'audio', 'subtitle') or disp.get('attached_pic'):
+            continue
+        t = {'type': kind, 'codec': s.get('codec_name'), 'language': lang(stream_lang(s)),
+             'title': str(tags.get('title') or '')[:200] or None,
+             'default': bool(disp.get('default')), 'forced': bool(disp.get('forced'))}
+        if kind == 'audio':
+            t['channels'] = s.get('channels')
+        out.append(t)
+    return out
 
 
 def compat_plan(audio):

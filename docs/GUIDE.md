@@ -575,6 +575,14 @@ Pour un PC GPU partagé avec d'autres programmes, qui dort quand personne n'en a
   veille ne déclenche pas d'alerte « hors ligne » ; un PC qui ne se réveille pas (3 min sans réponse) envoie une
   alerte, une fois par jour au plus.
 
+### Hub 1.52.0 : réparation d'un titre signalé
+
+- Un outil tiers peut demander la fiche d'un fichier, bloquer son réencodage pendant une réparation et faire contrôler le
+  remplaçant, avec des langues exigées : voir « Réparer un titre signalé » dans le README. L'onglet Échecs montre les
+  titres en réparation, avec un bouton pour les libérer.
+- Les pistes de l'original (langues, formats, titres) sont notées à chaque réencodage, avant son remplacement.
+- Un résultat dont les langues des sous-titres diffèrent de l'original est refusé. Seul leur nombre était comparé.
+
 ### Hub 1.51.0 / agent 1.20.0 : qualité contrôlée par le PC qui encode
 
 - La note VMAF est mesurée par le PC qui vient d'encoder, sur son processeur, en priorité basse et sur la moitié des
